@@ -99,6 +99,41 @@ describe('WhatsApp browser-safe text parser', () => {
     )
   })
 
+  it('parses Spanish "a. m." and "p. m." period markers, including the no-break space WhatsApp writes', async () => {
+    const android = [
+      '20/6/2017 8:28\u00A0p.\u00A0m. - Michelle: test',
+      '20/6/2017 12:05 a. m. - Alice: after midnight',
+      '20/6/2017 12:30 p.m. - Bob: noon',
+      '',
+    ].join('\n')
+    const androidResult = await parseWhatsAppText(android, 'WhatsApp Chat with Michelle.txt')
+    assert.deepEqual(
+      androidResult.messages.map((message) => [message.senderPlatformId, message.timestamp, message.content]),
+      [
+        ['Michelle', localTs('2017-06-20T20:28:00'), 'test'],
+        ['Alice', localTs('2017-06-20T00:05:00'), 'after midnight'],
+        ['Bob', localTs('2017-06-20T12:30:00'), 'noon'],
+      ]
+    )
+    assert.equal(androidResult.skippedLines, 0)
+
+    const iphone = [
+      '[20/6/17 8:28:00\u202Fp.\u00A0m.] Michelle: test',
+      '[20/6/17 8:29:00 p. m.] Alice: reply',
+      '',
+    ].join('\n')
+    assert.equal(detectWhatsAppText(iphone, '_chat.txt'), true)
+    const iphoneResult = await parseWhatsAppText(iphone, '_chat.txt')
+    assert.deepEqual(
+      iphoneResult.messages.map((message) => [message.senderPlatformId, message.timestamp]),
+      [
+        ['Michelle', localTs('2017-06-20T20:28:00')],
+        ['Alice', localTs('2017-06-20T20:29:00')],
+      ]
+    )
+    assert.equal(iphoneResult.skippedLines, 0)
+  })
+
   it('switches the date order only when the preferred month cannot be a month', async () => {
     const content = [
       '12/25/2024, 10:30 AM - Alice: month-first date with a long year',
