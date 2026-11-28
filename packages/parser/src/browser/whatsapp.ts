@@ -8,7 +8,7 @@ export const WHATSAPP_HEAD_SIGNATURES = [
   /訊息與通話已受端對端加密保護/,
   /Messages and calls are end-to-end encrypted/i,
   /你发送给自己的消息已进行端到端加密/,
-  /(?:\d{1,4}\/\d{1,2}\/\d{2,4}|\d{1,4}\.\d{1,2}\.\d{2,4}),?\s+\d{1,2}:\d{2}(?::\d{2})?(?:[\s\u2009\u202F]*(?:AM|PM|A\.M\.|P\.M\.|\u4e0a午|\u4e0b午|\u5348前|\u5348後|오전|오후))?\s+- /i,
+  /(?:\d{1,4}\/\d{1,2}\/\d{2,4}|\d{1,4}\.\d{1,2}\.\d{2,4}),?\s+\d{1,2}:\d{2}(?::\d{2})?(?:[\s\u2009\u202F]*(?:AM|PM|A\.\s?M\.|P\.\s?M\.|\u4e0a午|\u4e0b午|\u5348前|\u5348後|오전|오후))?\s+- /i,
   /\[(?:\d{1,4}\/\d{1,2}\/\d{1,4}|\d{1,4}\.\d{1,2}\.\d{2,4})[\s,].*\d{1,2}:\d{2}(?::\d{2})?.*\] /,
 ]
 
@@ -54,7 +54,7 @@ interface TimestampCandidates {
 }
 
 const MESSAGE_LINE_REGEX_V1 =
-  /^((?:\d{1,4}\/\d{1,2}\/\d{2,4}|\d{1,4}\.\d{1,2}\.\d{2,4}),?\s+\d{1,2}:\d{2}(?::\d{2})?(?:[\s\u2009\u202F]*(?:AM|PM|A\.M\.|P\.M\.|\u4e0a午|\u4e0b午|\u5348前|\u5348後|오전|오후))?) - (.+)$/i
+  /^((?:\d{1,4}\/\d{1,2}\/\d{2,4}|\d{1,4}\.\d{1,2}\.\d{2,4}),?\s+\d{1,2}:\d{2}(?::\d{2})?(?:[\s\u2009\u202F]*(?:AM|PM|A\.\s?M\.|P\.\s?M\.|\u4e0a午|\u4e0b午|\u5348前|\u5348後|오전|오후))?) - (.+)$/i
 const MESSAGE_LINE_REGEX_V2 = /^\[([^\]]+)\] (.+)$/
 const SENDER_CONTENT_REGEX = /^(.+?):[\s\u200E]*(.*)$/
 
@@ -93,18 +93,18 @@ const SYSTEM_MESSAGE_REGEX = new RegExp(SYSTEM_MESSAGE_PATTERNS.map((pattern) =>
 
 const TIMESTAMP_SPACING = String.raw`(?:\s|\u2009|\u202F|\uFEFF|\u200E|\u200F|\u200B|\u200C|\u200D|\u2060)`
 const COMMON_TIMESTAMP_REGEX = new RegExp(
-  String.raw`^${TIMESTAMP_SPACING}*(\d{1,4})([\/.])(\d{1,2})\2(\d{1,4})(?:,|${TIMESTAMP_SPACING})+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:${TIMESTAMP_SPACING}+(AM|PM|A\.M\.|P\.M\.|上午|下午|午前|午後|오전|오후))?${TIMESTAMP_SPACING}*$`,
+  String.raw`^${TIMESTAMP_SPACING}*(\d{1,4})([\/.])(\d{1,2})\2(\d{1,4})(?:,|${TIMESTAMP_SPACING})+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:${TIMESTAMP_SPACING}+(AM|PM|A\.\s?M\.|P\.\s?M\.|上午|下午|午前|午後|오전|오후))?${TIMESTAMP_SPACING}*$`,
   'i'
 )
 
 const AMPM_MARKERS: [RegExp, boolean][] = [
   [/\bPM\b/i, true],
-  [/\bP\.M\.(?!\w)/i, true],
+  [/\bP\.\s?M\.(?!\w)/i, true],
   [/下午/, true],
   [/午後/, true],
   [/오후/, true],
   [/\bAM\b/i, false],
-  [/\bA\.M\.(?!\w)/i, false],
+  [/\bA\.\s?M\.(?!\w)/i, false],
   [/上午/, false],
   [/午前/, false],
   [/오전/, false],
@@ -352,7 +352,7 @@ function parseFlexibleTimestampCandidates(raw: string): TimestampCandidates | nu
 
 function parseAmPm(marker: string | undefined): boolean | null {
   if (!marker) return null
-  return /^(?:PM|P\.M\.|下午|午後|오후)$/i.test(marker)
+  return /^(?:PM|P\.\s?M\.|下午|午後|오후)$/i.test(marker)
 }
 
 function normalizeYear(rawYear: number): number | null {
@@ -366,7 +366,7 @@ function normalizeYear(rawYear: number): number | null {
 // ordinary message text and must stay a continuation line. Like the timestamp parser, CJK
 // markers may touch the hour ("\u4E0B\u53483:06") while Latin AM/PM need a separator.
 const HEADER_PREFIX_REGEX = new RegExp(
-  String.raw`^${TIMESTAMP_SPACING}*\d{1,4}([/.])\d{1,2}\1\d{1,4}(?:,|${TIMESTAMP_SPACING})+(?:(?:AM|PM|A\.M\.|P\.M\.)${TIMESTAMP_SPACING}+|(?:\u4E0A\u5348|\u4E0B\u5348|\u5348\u524D|\u5348\u5F8C|\uC624\uC804|\uC624\uD6C4)${TIMESTAMP_SPACING}*)?\d{1,2}:\d{2}`,
+  String.raw`^${TIMESTAMP_SPACING}*\d{1,4}([/.])\d{1,2}\1\d{1,4}(?:,|${TIMESTAMP_SPACING})+(?:(?:AM|PM|A\.\s?M\.|P\.\s?M\.)${TIMESTAMP_SPACING}+|(?:\u4E0A\u5348|\u4E0B\u5348|\u5348\u524D|\u5348\u5F8C|\uC624\uC804|\uC624\uD6C4)${TIMESTAMP_SPACING}*)?\d{1,2}:\d{2}`,
   'i'
 )
 
