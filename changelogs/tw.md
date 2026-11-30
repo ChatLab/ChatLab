@@ -1,5 +1,18 @@
 # 更新日誌
 
+## v0.37.9 (2026-11-30)
+
+> 修正 WhatsApp 匯入與訊息歸屬問題，強化 AI 內容顯示和 CLI Web 存取安全。
+
+### 🐛 修復
+
+- 根據整份 WhatsApp TXT 紀錄統一判斷日月順序，避免兩位數與四位數年份混用時造成訊息日期錯亂 (by [@AyhamJo7](https://github.com/AyhamJo7))
+- 改善 WhatsApp 無效日期與多行訊息的處理，避免異常紀錄的後續文字混入其他訊息，並保留內文中的日期文字 (by [@AyhamJo7](https://github.com/AyhamJo7))
+- 支援 WhatsApp 西班牙語匯出中含空格的上午、下午標記，修正檔案無法辨識或訊息漏匯的問題 (by [@goranai](https://github.com/goranai))
+- 修正 WhatsApp 一般訊息因含有新增、移除等關鍵字而被誤判為系統通知的問題，保留傳送者歸屬並改善已刪除訊息的辨識 (by [@goranai](https://github.com/goranai))
+- AI 對話和 SQL 結果解讀中的 Markdown 圖片改以文字顯示，不再自動載入外部圖片
+- 【CLI Web】強化本機服務的存取檢查，監聽非回送位址時（包括 Docker）預設須使用權杖登入
+
 ## v0.37.8 (2026-11-19)
 
 > 修正 WhatsApp 日期解析問題，並完善遠端資料來源擷取失敗時的進度保護與錯誤提示。

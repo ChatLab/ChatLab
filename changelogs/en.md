@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.37.9 (2026-11-30)
+
+> Fix WhatsApp imports and sender attribution, and improve the security of AI content rendering and CLI Web access.
+
+### 🐛 Bug Fixes
+
+- Infer the day/month order consistently across each WhatsApp TXT export to avoid incorrect dates when two- and four-digit years are mixed. (by [@AyhamJo7](https://github.com/AyhamJo7))
+- Improve handling of invalid dates and multiline WhatsApp messages so text from malformed records is not appended to another message, while preserving dates written in message text. (by [@AyhamJo7](https://github.com/AyhamJo7))
+- Support spaced AM/PM markers in Spanish WhatsApp exports, fixing unrecognized files and missing messages. (by [@goranai](https://github.com/goranai))
+- Fix ordinary WhatsApp messages containing words such as 'added' or 'removed' being mistaken for system notices. Preserve sender attribution and improve deleted-message detection. (by [@goranai](https://github.com/goranai))
+- Display Markdown images as text in AI chats and SQL result explanations instead of automatically loading external images.
+- [CLI Web] Tighten local server access checks and require token authentication by default when listening on non-loopback addresses, including Docker deployments.
+
 ## v0.37.8 (2026-11-19)
 
 > Fix WhatsApp date parsing and improve sync progress protection and error reporting when remote data pulls fail.
