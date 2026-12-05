@@ -9,7 +9,12 @@
  */
 
 import type { DatabaseAdapter, PreparedStatement } from '@openchatlab/core'
-import { generateSessionIndex, generateIncrementalSessionIndex, getSessionIndexStats } from '@openchatlab/core'
+import {
+  generateSessionIndex,
+  generateIncrementalSessionIndex,
+  getSessionIndexStats,
+  getSessionMeta,
+} from '@openchatlab/core'
 import {
   streamParseFile,
   detectFormat,
@@ -114,7 +119,7 @@ interface ExistingMessageLookup {
   db: DatabaseAdapter
   maxMessageId: number
   hasFallbackOnlyMessages: boolean
-  consumedFallbackOnlyOccurrenceCounts: Map<string, number>
+  consumedExistingOccurrenceCounts: Map<string, number>
   bridgedPlatformMessageIds: Set<string>
   consumedFallbackOccurrenceCounts: Map<string, number>
   candidateStatement: PreparedStatement
@@ -165,7 +170,7 @@ function createExistingMessageLookup(db: DatabaseAdapter): ExistingMessageLookup
     db,
     maxMessageId,
     hasFallbackOnlyMessages,
-    consumedFallbackOnlyOccurrenceCounts: new Map<string, number>(),
+    consumedExistingOccurrenceCounts: new Map<string, number>(),
     bridgedPlatformMessageIds: new Set<string>(),
     consumedFallbackOccurrenceCounts: new Map<string, number>(),
     candidateStatement: db.prepare(
@@ -237,7 +242,8 @@ function isExistingMessageDuplicate(
   message: DedupMessage,
   existingBatchPlatformIds: Set<string>,
   candidateCache: CandidateCache,
-  preserveFallbackMultiplicity: boolean
+  preserveFallbackMultiplicity: boolean,
+  crossSourceAppend: boolean
 ): boolean {
   if (
     message.platformMessageId &&
@@ -249,19 +255,26 @@ function isExistingMessageDuplicate(
 
   const fallbackKey = generateFallbackMessageKey(message)
   if (message.platformMessageId) {
-    if (!lookup.hasFallbackOnlyMessages) return false
-    const matchingFallbackOnlyCount = getExistingCandidates(lookup, message, candidateCache).filter(
-      (candidate) => !candidate.platform_message_id && candidateFallbackKey(message, candidate) === fallbackKey
+    // A different exporting account numbers its platform message IDs in its own namespace,
+    // so an unseen ID no longer proves the message is new. Compare the content fingerprint
+    // against every existing candidate instead, consuming matching occurrences one for one
+    // so genuinely repeated messages survive.
+    if (!lookup.hasFallbackOnlyMessages && !crossSourceAppend) return false
+    const matchingCount = getExistingCandidates(lookup, message, candidateCache).filter(
+      (candidate) =>
+        (crossSourceAppend || !candidate.platform_message_id) &&
+        candidateFallbackKey(message, candidate) === fallbackKey
     ).length
-    const consumedCount = lookup.consumedFallbackOnlyOccurrenceCounts.get(fallbackKey) ?? 0
-    const matchesFallbackOnly = preserveFallbackMultiplicity
-      ? consumedCount < matchingFallbackOnlyCount
-      : consumedCount === 0 && matchingFallbackOnlyCount > 0
-    if (matchesFallbackOnly) {
-      lookup.consumedFallbackOnlyOccurrenceCounts.set(fallbackKey, consumedCount + 1)
+    const consumedCount = lookup.consumedExistingOccurrenceCounts.get(fallbackKey) ?? 0
+    const matchesExisting =
+      preserveFallbackMultiplicity || crossSourceAppend
+        ? consumedCount < matchingCount
+        : consumedCount === 0 && matchingCount > 0
+    if (matchesExisting) {
+      lookup.consumedExistingOccurrenceCounts.set(fallbackKey, consumedCount + 1)
       lookup.bridgedPlatformMessageIds.add(message.platformMessageId)
     }
-    return matchesFallbackOnly
+    return matchesExisting
   }
 
   const matchingCount = getExistingCandidates(lookup, message, candidateCache).filter(
@@ -281,13 +294,35 @@ function isDuplicate(
   message: DedupMessage,
   existingBatchPlatformIds: Set<string>,
   candidateCache: CandidateCache,
-  preserveFallbackMultiplicity: boolean
+  preserveFallbackMultiplicity: boolean,
+  crossSourceAppend: boolean
 ): boolean {
   if (
-    isExistingMessageDuplicate(lookup, message, existingBatchPlatformIds, candidateCache, preserveFallbackMultiplicity)
+    isExistingMessageDuplicate(
+      lookup,
+      message,
+      existingBatchPlatformIds,
+      candidateCache,
+      preserveFallbackMultiplicity,
+      crossSourceAppend
+    )
   )
     return true
   return registerMessageAndCheckDuplicate(message, incomingState)
+}
+
+/**
+ * True when the file comes from a different exporting account than the target session.
+ * Each account numbers its own platform message IDs, so cross-source appends must dedupe by
+ * content fingerprint instead of trusting ID equality.
+ */
+function isCrossSourceOwner(
+  fileOwnerId: string | null | undefined,
+  sessionOwnerId: string | null | undefined,
+  mapPlatformId: (platformId: string) => string
+): boolean {
+  const mappedFileOwnerId = fileOwnerId ? mapPlatformId(fileOwnerId) : null
+  return Boolean(mappedFileOwnerId && sessionOwnerId && mappedFileOwnerId !== sessionOwnerId)
 }
 
 export function normalizeImportTimestamp(timestamp: unknown): number | null {
@@ -324,7 +359,9 @@ export async function analyzeIncrementalImport(
 
   try {
     const existingLookup = createExistingMessageLookup(db)
+    const sessionOwnerId = getSessionMeta(db)?.ownerId
     const incomingState = createMessageDedupState([], [], [], { preserveFallbackMultiplicity })
+    let crossSourceAppend = false
 
     await streamParseFile(
       filePath,
@@ -332,6 +369,7 @@ export async function analyzeIncrementalImport(
         formatOptions: options?.chatIndex === undefined ? undefined : { chatIndex: options.chatIndex },
         onMeta: (meta) => {
           platform = meta.platform
+          crossSourceAppend = isCrossSourceOwner(meta.ownerId, sessionOwnerId, mapPlatformId)
         },
         onMembers: () => {},
         onProgress: (progress: ParseProgress) => {
@@ -360,7 +398,8 @@ export async function analyzeIncrementalImport(
                 { ...msg, timestamp },
                 existingBatchPlatformIds,
                 candidateCache,
-                preserveFallbackMultiplicity
+                preserveFallbackMultiplicity,
+                crossSourceAppend
               )
             ) {
               duplicateCount++
@@ -406,7 +445,9 @@ export async function incrementalImport(
 
   try {
     const existingLookup = createExistingMessageLookup(db)
+    const sessionOwnerId = getSessionMeta(db)?.ownerId
     const incomingState = createMessageDedupState([], [], [], { preserveFallbackMultiplicity })
+    let crossSourceAppend = false
 
     const memberIdMap = new Map<string, number>()
     const existingMembers = db.prepare('SELECT id, platform_id FROM member').all() as Array<{
@@ -480,12 +521,14 @@ export async function incrementalImport(
       {
         formatOptions: options?.chatIndex === undefined ? undefined : { chatIndex: options.chatIndex },
         onMeta: (meta) => {
+          crossSourceAppend = isCrossSourceOwner(meta.ownerId, sessionOwnerId, mapPlatformId)
           if (metaUpdateMode === 'none') return
           updateMeta.run(
             meta.name || '',
             meta.groupId || '',
             meta.groupAvatar || '',
-            meta.ownerId ? mapPlatformId(meta.ownerId) : '',
+            // owner_id records who "I" am in this session; another account's export must not flip it.
+            crossSourceAppend || !meta.ownerId ? '' : mapPlatformId(meta.ownerId),
             Math.floor(Date.now() / 1000)
           )
           metaUpdated = true
@@ -552,7 +595,8 @@ export async function incrementalImport(
                 { ...msg, timestamp },
                 existingBatchPlatformIds,
                 candidateCache,
-                preserveFallbackMultiplicity
+                preserveFallbackMultiplicity,
+                crossSourceAppend
               )
             ) {
               duplicateCount++

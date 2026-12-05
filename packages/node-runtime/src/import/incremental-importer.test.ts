@@ -157,6 +157,64 @@ function createDeps(dbPath: string): IncrementalImportDeps {
   }
 }
 
+interface WeFlowSideMessage {
+  id: string
+  ts: number
+  sender: string
+  content: string
+  isSend: 0 | 1
+}
+
+function writeWeFlowExport(filePath: string, messages: WeFlowSideMessage[]): void {
+  fs.writeFileSync(
+    filePath,
+    JSON.stringify({
+      weflow: { version: '1.0.0' },
+      session: { wxid: 'wxid_bob', displayName: 'Bob', type: '私聊' },
+      messages: messages.map((message, index) => ({
+        localId: index + 1,
+        platformMessageId: message.id,
+        createTime: message.ts,
+        type: '文本消息',
+        content: message.content,
+        isSend: message.isSend,
+        senderUsername: message.sender,
+        senderDisplayName: message.sender,
+      })),
+    })
+  )
+}
+
+function seedOwnedSession(dbPath: string, ownerId: string, messages: WeFlowSideMessage[]): void {
+  const db = openBetterSqliteDatabase(dbPath, { nativeBinding })
+  db.exec(CHAT_DB_SCHEMA)
+  db.prepare(
+    `INSERT INTO meta (name, platform, type, owner_id, imported_at, schema_version)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  ).run('Bob', 'wechat', 'private', ownerId, 1780330000, 6)
+  const memberIds = new Map<string, number>()
+  for (const sender of new Set(messages.map((message) => message.sender))) {
+    db.prepare('INSERT INTO member (platform_id, account_name) VALUES (?, ?)').run(sender, sender)
+    const row = db.prepare('SELECT id FROM member WHERE platform_id = ?').get(sender) as { id: number }
+    memberIds.set(sender, row.id)
+  }
+  const insertMessage = db.prepare(
+    `INSERT INTO message (sender_id, ts, type, content, platform_message_id) VALUES (?, ?, ?, ?, ?)`
+  )
+  for (const message of messages) {
+    insertMessage.run(memberIds.get(message.sender)!, message.ts, 0, message.content, message.id)
+  }
+  db.close()
+}
+
+// The same private chat as both participants export it: identical timestamps, senders and
+// content, but each exporting account numbers its platform message IDs in its own namespace.
+const CROSS_SOURCE_SHARED: Array<Omit<WeFlowSideMessage, 'id'>> = [
+  { ts: 1780330832, sender: 'wxid_alice', content: 'hello', isSend: 0 },
+  { ts: 1780330833, sender: 'wxid_bob', content: 'hi', isSend: 1 },
+  { ts: 1780330834, sender: 'wxid_alice', content: 'how are you', isSend: 0 },
+]
+
 test('imports ChatLab JSONL messages with numeric string timestamps consistently with analysis', async (t) => {
   const tempDir = makeTempDir()
   t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }))
@@ -564,6 +622,124 @@ test('bridges stable IDs to repeated fallback-only occurrences one for one', asy
     rows.map((row) => row.platform_message_id),
     [null, null, 'msg-3']
   )
+})
+
+test('deduplicates an append from a different exporting account by content fingerprint', async (t) => {
+  const tempDir = makeTempDir()
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }))
+
+  const dbPath = path.join(tempDir, 'session.db')
+  const filePath = path.join(tempDir, 'bob-export.json')
+  // Alice owns the session; Bob's export of the same chat carries his own message IDs
+  // plus one message Alice's copy never saw.
+  seedOwnedSession(
+    dbPath,
+    'wxid_alice',
+    CROSS_SOURCE_SHARED.map((message, index) => ({ ...message, id: `alice-${index + 1}` }))
+  )
+  writeWeFlowExport(filePath, [
+    ...CROSS_SOURCE_SHARED.map((message, index) => ({ ...message, id: `bob-${index + 1}` })),
+    { id: 'bob-4', ts: 1780330835, sender: 'wxid_bob', content: 'bye', isSend: 1 },
+  ])
+
+  const deps = createDeps(dbPath)
+  assert.deepEqual(await analyzeIncrementalImport('session', filePath, deps, { formatId: 'weflow' }), {
+    newMessageCount: 1,
+    duplicateCount: 3,
+    totalInFile: 4,
+    platform: 'weixin',
+  })
+
+  const result = await incrementalImport('session', filePath, deps, { formatId: 'weflow' })
+  assert.equal(result.success, true)
+  assert.equal(result.newMessageCount, 1)
+  assert.equal(result.batch?.duplicateCount, 3)
+
+  const db = openBetterSqliteDatabase(dbPath, { readonly: true, nativeBinding })
+  const rows = db.prepare('SELECT content FROM message ORDER BY ts, id').all() as Array<{ content: string }>
+  const meta = db.prepare('SELECT owner_id FROM meta LIMIT 1').get() as { owner_id: string | null }
+  db.close()
+
+  assert.deepEqual(
+    rows.map((row) => row.content),
+    ['hello', 'hi', 'how are you', 'bye']
+  )
+  // The session keeps its own owner so "me" does not flip to the other account.
+  assert.equal(meta.owner_id, 'wxid_alice')
+})
+
+test('keeps trusting stable IDs when the exporting account owns the session', async (t) => {
+  // Same-namespace IDs stay authoritative: message-deduplicator.ts only bridges ID-bearing copies
+  // to fallback-only ones, since "Comparing this key against other ID-bearing messages would
+  // incorrectly merge distinct platform messages". This test pins that existing rule, not a bug.
+  const tempDir = makeTempDir()
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }))
+
+  const dbPath = path.join(tempDir, 'session.db')
+  const filePath = path.join(tempDir, 'alice-reexport.json')
+  // Alice owns both sides, so an unseen ID still proves the message is new.
+  seedOwnedSession(
+    dbPath,
+    'wxid_alice',
+    CROSS_SOURCE_SHARED.map((message, index) => ({ ...message, id: `alice-${index + 1}` }))
+  )
+  writeWeFlowExport(
+    filePath,
+    // Alice's own export marks her messages as sent, which makes her the inferred owner.
+    CROSS_SOURCE_SHARED.map((message, index) => ({
+      ...message,
+      id: `alice-export-${index + 1}`,
+      isSend: (message.sender === 'wxid_alice' ? 1 : 0) as 0 | 1,
+    }))
+  )
+
+  const deps = createDeps(dbPath)
+  const result = await incrementalImport('session', filePath, deps, { formatId: 'weflow' })
+
+  assert.equal(result.success, true)
+  assert.equal(result.newMessageCount, 3)
+  assert.equal(result.batch?.duplicateCount, 0)
+
+  const db = openBetterSqliteDatabase(dbPath, { readonly: true, nativeBinding })
+  const count = db.prepare('SELECT COUNT(*) AS count FROM message').get() as { count: number }
+  db.close()
+  assert.equal(count.count, 6)
+})
+
+test('keeps one occurrence per incoming copy when a cross-source file repeats a fingerprint', async (t) => {
+  const tempDir = makeTempDir()
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }))
+
+  const dbPath = path.join(tempDir, 'session.db')
+  const filePath = path.join(tempDir, 'bob-repeat-export.json')
+  // Alice's session holds Bob's message once, with the ID her export gave it. Bob's own export
+  // numbers that same message twice in his own namespace, so both copies carry fingerprint F.
+  seedOwnedSession(dbPath, 'wxid_alice', [
+    { id: 'alice-1', ts: 1780330832, sender: 'wxid_bob', content: 'hello', isSend: 0 },
+  ])
+  writeWeFlowExport(filePath, [
+    { id: 'bob-1', ts: 1780330832, sender: 'wxid_bob', content: 'hello', isSend: 1 },
+    { id: 'bob-2', ts: 1780330832, sender: 'wxid_bob', content: 'hello', isSend: 1 },
+  ])
+
+  const deps = createDeps(dbPath)
+  const result = await incrementalImport('session', filePath, deps, { formatId: 'weflow' })
+
+  assert.equal(result.success, true)
+  assert.equal(result.newMessageCount, 1)
+  assert.equal(result.batch?.duplicateCount, 1)
+
+  const db = openBetterSqliteDatabase(dbPath, { readonly: true, nativeBinding })
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS count FROM message msg
+       JOIN member m ON msg.sender_id = m.id
+       WHERE m.platform_id = ? AND msg.ts = ? AND msg.content = ?`
+    )
+    .get('wxid_bob', 1780330832, 'hello') as { count: number }
+  db.close()
+  // The existing occurrence absorbs one copy; the second one must still be stored.
+  assert.equal(row.count, 2)
 })
 
 test('deduplicates repeated input across parser message batches', async (t) => {
