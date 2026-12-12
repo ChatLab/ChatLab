@@ -338,7 +338,8 @@ export function registerAnalyticsRoutes(server: FastifyInstance, ctx: AnalyticsR
       const id = request.params.id
       const filter = parseTimeFilter(request.query)
       return cached('night-owl', id, { ...filter }, () => getNightOwlAnalysis(adapter.ensureReadonly(id), filter), {
-        dailyInvalidate: true,
+        // Streaks expire at local midnight, and changing time zones can regroup the same messages.
+        extraVersion: `${Intl.DateTimeFormat().resolvedOptions().timeZone}:${new Date().toDateString()}`,
       })
     }
   )
