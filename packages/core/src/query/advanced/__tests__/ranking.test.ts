@@ -215,6 +215,34 @@ describe('ranking analytics (ported algorithms)', () => {
     assert.deepEqual(owl.hourlyBreakdown, { h23: 1, h0: 1, h1: 1, h2: 0, h3to4: 0 })
   })
 
+  it('groups local nights across midnight and starts the next attendance day at 05:00', (t) => {
+    process.env.TZ = 'Asia/Shanghai'
+    t.after(() => {
+      process.env.TZ = 'UTC'
+    })
+    const db = makeDb(
+      [
+        { id: 1, name: 'A' },
+        { id: 2, name: 'B' },
+      ],
+      [
+        { id: 1, senderId: 1, ts: Date.parse('2024-01-01T23:00:00+08:00') / 1000 },
+        { id: 2, senderId: 1, ts: Date.parse('2024-01-02T00:01:00+08:00') / 1000 },
+        { id: 3, senderId: 1, ts: Date.parse('2024-01-02T04:59:59+08:00') / 1000 },
+        { id: 4, senderId: 2, ts: Date.parse('2024-01-02T05:00:00+08:00') / 1000 },
+      ]
+    )
+    t.after(() => db.close())
+
+    const result = getNightOwlAnalysis(db)
+    assert.equal(result.totalDays, 2)
+    assert.equal(result.consecutiveRecords[0].maxConsecutiveDays, 1)
+    assert.equal(result.nightOwlRank[0].totalNightMessages, 3)
+    for (const rank of [result.firstSpeakerRank, result.lastSpeakerRank]) {
+      assert.deepEqual(Object.fromEntries(rank.map((item) => [item.name, item.count])), { A: 1, B: 1 })
+    }
+  })
+
   it('getRepeatAnalysis detects repeat chains with originator/initiator/breaker', () => {
     // A,B,C 复读 "haha" 形成长度 3 的链，D 用 "bye" 打断
     const db = makeDb(

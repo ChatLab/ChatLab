@@ -149,6 +149,26 @@ describe('analytics routes', () => {
     assert.deepEqual(second.json(), firstBody)
   })
 
+  it('refreshes the current night streak at local midnight even when the UTC date is unchanged', async (t) => {
+    const previousTZ = process.env.TZ
+    process.env.TZ = 'Asia/Shanghai'
+    t.after(() => {
+      if (previousTZ === undefined) delete process.env.TZ
+      else process.env.TZ = previousTZ
+    })
+    const url = `/_web/sessions/${SESSION_ID}/analytics/night-owl`
+    raw.prepare('UPDATE message SET ts = ? WHERE id = 1').run(Date.parse('2024-01-01T23:00:00+08:00') / 1000)
+    t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2024-01-02T23:59:00+08:00') })
+    const before = await app.inject({ method: 'GET', url })
+    assert.equal(before.statusCode, 200)
+    assert.equal(before.json().consecutiveRecords[0].currentStreak, 1)
+
+    t.mock.timers.tick(60_000)
+    const after = await app.inject({ method: 'GET', url })
+    assert.equal(after.statusCode, 200)
+    assert.equal(after.json().consecutiveRecords[0].currentStreak, 0)
+  })
+
   it('recomputes after the db file changes (cache invalidation)', async () => {
     const first = await app.inject({ method: 'GET', url: MEMBER_ACTIVITY_URL })
     assert.equal(first.statusCode, 200)

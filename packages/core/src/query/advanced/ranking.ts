@@ -603,13 +603,9 @@ function computeNightOwl(
     return '守夜冠军'
   }
 
-  function getAdjustedDate(ts: number): string {
-    const date = new Date(ts * 1000)
-    const hour = date.getHours()
-    if (hour < 5) {
-      date.setDate(date.getDate() - 1)
-    }
-    return date.toISOString().split('T')[0]
+  function localDayNumber(date: Date): number {
+    // Encode the local calendar fields as consecutive integers, even across DST changes.
+    return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86_400_000
   }
 
   function formatMinutes(minutes: number): string {
@@ -623,8 +619,8 @@ function computeNightOwl(
     number,
     { total: number; h23: number; h0: number; h1: number; h2: number; h3to4: number; totalMessages: number }
   >()
-  const dailyMessages = new Map<string, Array<{ senderId: number; ts: number; hour: number; minute: number }>>()
-  const memberNightDays = new Map<number, Set<string>>()
+  const dailyMessages = new Map<number, Array<{ senderId: number; ts: number; hour: number; minute: number }>>()
+  const memberNightDays = new Map<number, Set<number>>()
 
   for (const msg of messages) {
     if (!memberInfo.has(msg.senderId)) {
@@ -634,7 +630,7 @@ function computeNightOwl(
     const date = new Date(msg.ts * 1000)
     const hour = date.getHours()
     const minute = date.getMinutes()
-    const adjustedDate = getAdjustedDate(msg.ts)
+    const adjustedDate = localDayNumber(date) - (hour < 5 ? 1 : 0)
 
     if (!nightStats.has(msg.senderId)) {
       nightStats.set(msg.senderId, { total: 0, h23: 0, h0: 0, h1: 0, h2: 0, h3to4: 0, totalMessages: 0 })
@@ -747,18 +743,16 @@ function computeNightOwl(
   firstSpeakerRank.sort((a, b) => b.count - a.count)
 
   const consecutiveRecords: ConsecutiveNightRecord[] = []
+  const today = localDayNumber(new Date())
   for (const [memberId, nightDaysSet] of memberNightDays.entries()) {
     if (nightDaysSet.size === 0) continue
     const info = memberInfo.get(memberId)!
-    const sortedNightDays = Array.from(nightDaysSet).sort()
+    const sortedNightDays = Array.from(nightDaysSet).sort((a, b) => a - b)
 
     let maxStreak = 1
     let currentStreak = 1
     for (let i = 1; i < sortedNightDays.length; i++) {
-      const prevDate = new Date(sortedNightDays[i - 1])
-      const currDate = new Date(sortedNightDays[i])
-      const diffDays = (currDate.getTime() - prevDate.getTime()) / (1000 * 60 * 60 * 24)
-      if (diffDays === 1) {
+      if (sortedNightDays[i] - sortedNightDays[i - 1] === 1) {
         currentStreak++
         maxStreak = Math.max(maxStreak, currentStreak)
       } else {
@@ -767,9 +761,7 @@ function computeNightOwl(
     }
 
     const lastNightDay = sortedNightDays[sortedNightDays.length - 1]
-    const today = new Date().toISOString().split('T')[0]
-    const yesterday = new Date(Date.now() - 86400000).toISOString().split('T')[0]
-    const isCurrentStreak = lastNightDay === today || lastNightDay === yesterday
+    const isCurrentStreak = lastNightDay === today || lastNightDay === today - 1
 
     consecutiveRecords.push({
       memberId,
