@@ -24,10 +24,29 @@ const program = new Command()
 program.name('clb').description('ChatLab - Chat history analysis tool').version(getVersion(), '-v, --version')
 
 program.hook('preAction', async (_thisCommand, actionCommand) => {
+  if (actionCommand.name() === 'doctor') return
+  initAppLogger(getSystemLogsDir())
   if (actionCommand.name() === 'update' || actionCommand.parent?.name() === 'runtime') return
   const { checkForUpdatesInteractive } = await import('./update-checker')
   await checkForUpdatesInteractive()
 })
+
+program
+  .command('doctor', { hidden: true })
+  .description('Check the installed CLI without opening user data')
+  .requiredOption('--installation', 'Verify Node.js, SQLite, sqlite-vec and CLI Web')
+  .action(async () => {
+    console.log(`ChatLab ${getVersion()} · ${process.argv[1]}`)
+    console.log(`Node.js ${process.version} · ABI ${process.versions.modules} · ${process.platform}/${process.arch}`)
+    try {
+      const { checkInstallation } = await import('./installation-check')
+      const { sqlite, vector, assets } = await checkInstallation()
+      console.log(`OK: SQLite ${sqlite}, sqlite-vec ${vector}, CLI Web (index.html + ${assets} assets)`)
+    } catch (error) {
+      console.error('Installation check failed:', error instanceof Error ? error.message : error)
+      process.exitCode = 1
+    }
+  })
 
 program
   .command('update')
@@ -309,8 +328,6 @@ function openBrowser(url: string): void {
 
 /** CLI entry function */
 export function run(argv?: string[]): void {
-  // Logs go to ~/.chatlab/logs/app.log regardless of configured user data dir.
-  initAppLogger(getSystemLogsDir())
   process.on('uncaughtException', (error) => {
     console.error('Uncaught Exception:', error)
     appLogger.error('crash', 'uncaughtException', error)
