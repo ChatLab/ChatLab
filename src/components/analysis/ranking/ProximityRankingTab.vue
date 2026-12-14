@@ -282,7 +282,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="mx-auto h-full max-w-[920px] p-2 sm:p-4">
+  <div class="mx-auto h-full p-2 sm:p-4">
     <ThemeCard class="flex h-full flex-col">
       <!-- 顶部工具栏 -->
       <div

@@ -267,6 +267,12 @@
     "description": "消息时间分布、活跃周期变化趋势等可视化内容"
   },
   "charts": {
+    "rankingWidth": {
+      "label": "榜单宽度",
+      "standard": "标准",
+      "wide": "宽屏",
+      "full": "全宽"
+    },
     "rankListPro": {
       "fullRanking": "完整排行",
       "memberCount": "共 {count} 位成员"

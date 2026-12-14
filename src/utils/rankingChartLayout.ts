@@ -5,6 +5,8 @@ export type RankingWidthMode = 'standard' | 'wide' | 'full'
 
 interface RankingLayoutConfig {
   contentClass: string
+  modalClass: string
+  nameClass: string
   gridLeft: number
   labelMaxLength: number
 }
@@ -19,16 +21,22 @@ export const RANKING_WIDTH_MODE_KEY: InjectionKey<Ref<RankingWidthMode>> = Symbo
 export const RANKING_LAYOUTS: Record<RankingWidthMode, RankingLayoutConfig> = {
   standard: {
     contentClass: 'max-w-3xl',
+    modalClass: 'md:w-full max-w-4xl',
+    nameClass: 'w-32 truncate',
     gridLeft: 110 + RANK_AVATAR_AXIS_GUTTER,
     labelMaxLength: 8,
   },
   wide: {
     contentClass: 'max-w-5xl',
+    modalClass: 'md:w-full max-w-5xl',
+    nameClass: 'w-64 truncate',
     gridLeft: 180 + RANK_AVATAR_AXIS_GUTTER,
     labelMaxLength: 16,
   },
   full: {
     contentClass: 'max-w-none',
+    modalClass: 'w-[calc(100%-2rem)] max-w-none',
+    nameClass: 'w-[28rem] wrap-anywhere',
     gridLeft: 260 + RANK_AVATAR_AXIS_GUTTER,
     labelMaxLength: 28,
   },
