@@ -17,3 +17,10 @@ export function createServer(options: CliHttpAuthOptions): FastifyInstance {
     },
   })
 }
+
+/** Serve the same packaged SPA in CLI Web and the isolated installation check. */
+export async function registerWebAssets(server: FastifyInstance, webRoot: string): Promise<void> {
+  const fastifyStatic = await import('@fastify/static')
+  await server.register(fastifyStatic.default, { root: webRoot, prefix: '/', wildcard: false })
+  server.setNotFoundHandler((_request, reply) => reply.sendFile('index.html'))
+}

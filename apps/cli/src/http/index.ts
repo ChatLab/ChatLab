@@ -30,7 +30,7 @@ import {
   AIMemoryService,
 } from '@openchatlab/node-runtime'
 import type { SemanticIndexRuntime } from '@openchatlab/node-runtime'
-import { createServer } from './server'
+import { createServer, registerWebAssets } from './server'
 import { registerWebRoutes } from './routes/web'
 import { registerProxyRoutes } from './routes/proxy'
 import { initServerAiLogger, closeServerAiLogger } from '../ai/logger'
@@ -254,16 +254,7 @@ export async function startHttpServer(options?: HttpServerOptions): Promise<{
     // 行为与 vite dev proxy 一致，解决浏览器 CORS 问题（见 vite.cli-web.config.mts）。
     // 必须在 @fastify/static 之前注册，确保显式路由优先于静态文件/SPA fallback。
     registerProxyRoutes(server)
-    const fastifyStatic = await import('@fastify/static')
-    await server.register(fastifyStatic.default, {
-      root: options.webRoot,
-      prefix: '/',
-      wildcard: false,
-    })
-    // SPA fallback: 所有非 API/非静态文件路由返回 index.html
-    server.setNotFoundHandler(async (_request, reply) => {
-      return reply.sendFile('index.html')
-    })
+    await registerWebAssets(server, options.webRoot)
   }
 
   if (socket) {
