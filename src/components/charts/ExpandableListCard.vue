@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import CaptureButton from '@/components/common/CaptureButton.vue'
 import { SectionCard } from '@/components/UI'
+import { useRankingLayout } from '@/utils/rankingChartLayout'
 
 defineProps<{
   title: string
@@ -12,6 +13,7 @@ defineProps<{
 }>()
 
 const isOpen = ref(false)
+const layout = useRankingLayout()
 const modalBodyRef = ref<HTMLElement | null>(null)
 </script>
 
@@ -35,7 +37,7 @@ const modalBodyRef = ref<HTMLElement | null>(null)
     </div>
 
     <div v-if="showViewAll" class="no-capture px-3 pb-3 pt-1">
-      <UModal v-model:open="isOpen" :ui="{ content: 'md:w-full max-w-4xl' }">
+      <UModal v-model:open="isOpen" :ui="{ content: layout.modalClass }">
         <UButton
           color="neutral"
           variant="ghost"

@@ -267,6 +267,12 @@
     "description": "メッセージの時間分布や活動周期の変化を可視化します"
   },
   "charts": {
+    "rankingWidth": {
+      "label": "ランキングの幅",
+      "standard": "標準",
+      "wide": "ワイド",
+      "full": "全幅"
+    },
     "rankListPro": {
       "fullRanking": "全順位を表示",
       "memberCount": "全 {count} 名のメンバー"

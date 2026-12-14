@@ -267,6 +267,12 @@
     "description": "Message time distribution, active period trends and other visualizations"
   },
   "charts": {
+    "rankingWidth": {
+      "label": "Ranking width",
+      "standard": "Standard",
+      "wide": "Wide",
+      "full": "Full width"
+    },
     "rankListPro": {
       "fullRanking": "Full Ranking",
       "memberCount": "{count} members"

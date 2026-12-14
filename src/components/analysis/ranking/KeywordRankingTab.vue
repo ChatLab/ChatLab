@@ -7,10 +7,12 @@ import { ListPro } from '@/components/charts'
 import type { RankItem } from '@/components/charts'
 import { LoadingState } from '@/components/UI'
 import { formatRankNumber, getRankNumberClass } from '@/utils'
+import { useRankingLayout } from '@/utils/rankingChartLayout'
 import { usePromptStore } from '@/stores/prompt'
 import type { TimeFilter } from '@openchatlab/shared-types'
 
 const { t } = useI18n()
+const layout = useRankingLayout()
 
 // 扩展基础模板类型，添加组件内使用的字段
 interface KeywordTemplate extends BaseKeywordTemplate {
@@ -565,14 +567,16 @@ watch(
         </span>
 
         <!-- 名字 -->
-        <div class="w-32 shrink-0">
-          <p class="truncate font-medium text-gray-900 dark:text-white">
-            {{ member.name }}
-          </p>
-        </div>
+        <p
+          class="min-w-0 max-w-[45%] font-medium text-gray-900 dark:text-white"
+          :class="layout.nameClass"
+          :title="member.name"
+        >
+          {{ member.name }}
+        </p>
 
         <!-- 堆叠进度条 -->
-        <div class="flex flex-1 items-center">
+        <div class="flex min-w-0 flex-1 items-center">
           <div class="flex h-2 w-full overflow-hidden rounded-full bg-gray-100 dark:bg-white/5">
             <div
               v-for="segment in getStackedWidths(member, index)"
