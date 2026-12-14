@@ -397,8 +397,39 @@ async function getRendererSnapshot(client) {
   )
 }
 
+async function checkProximityWidth(client) {
+  // The viewport must stay fixed while the ranking container expands and shrinks.
+  await client.send('Emulation.setDeviceMetricsOverride', {
+    width: 1600,
+    height: 900,
+    deviceScaleFactor: 1,
+    mobile: false,
+  })
+  await evaluate(
+    client,
+    `location.hash = '#/group-chat/${SESSION_ID}?tab=ranking&groupRankingTab=proximity&timeMode=recent&timeDays=0'`
+  )
+
+  const controls = '[role="group"][aria-label] > button[aria-pressed]'
+  const width = () =>
+    evaluate(
+      client,
+      `(() => {
+        const matrix = document.querySelector('[data-testid="proximity-matrix"]')
+        const canvas = matrix?.querySelector('canvas')
+        return canvas && canvas.clientWidth === matrix.clientWidth ? canvas.clientWidth : 0
+      })()`
+    )
+  const standard = await waitFor(width, 10000, 'Proximity matrix')
+  await evaluate(client, `document.querySelector('${controls}:last-child').click()`)
+  await waitFor(async () => (await width()) > standard, 3000, 'Matrix expands to full width')
+  await evaluate(client, `document.querySelector('${controls}:first-child').click()`)
+  await waitFor(async () => (await width()) === standard, 3000, 'Matrix returns to standard width')
+  await client.send('Emulation.clearDeviceMetricsOverride')
+}
+
 test(
-  'E2E smoke: seeded chart conversation renders inside Electron AI chat',
+  'E2E smoke: Electron renders AI charts and resizes the proximity matrix',
   { skip: !shouldRunSmoke, timeout: 120000 },
   async () => {
     const tempRoot = createTempRoot()
@@ -511,6 +542,7 @@ test(
       assert.ok(chartState.canvasCount >= 1, 'expected at least one chart canvas')
       assert.ok(chartState.width >= 200, `expected chart width >= 200, got ${chartState.width}`)
       assert.ok(chartState.height >= 150, `expected chart height >= 150, got ${chartState.height}`)
+      await checkProximityWidth(client)
     } finally {
       if (client) {
         client.close()
