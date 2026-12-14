@@ -5,7 +5,7 @@
  */
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useColorMode } from '@vueuse/core'
+import { useColorMode, useResizeObserver } from '@vueuse/core'
 import * as echarts from 'echarts/core'
 import { HeatmapChart } from 'echarts/charts'
 import { TooltipComponent, GridComponent, VisualMapComponent } from 'echarts/components'
@@ -225,9 +225,7 @@ function initChart() {
   updateChart()
 }
 
-function handleResize() {
-  chartInstance?.resize()
-}
+useResizeObserver(chartRef, () => chartInstance?.resize())
 
 watch(viewMode, async (newMode, oldMode) => {
   if (oldMode === 'matrix' && chartInstance) {
@@ -268,14 +266,12 @@ watch(
 )
 
 onMounted(() => {
-  window.addEventListener('resize', handleResize)
   if (viewMode.value === 'matrix') {
     nextTick(() => initChart())
   }
 })
 
 onUnmounted(() => {
-  window.removeEventListener('resize', handleResize)
   chartInstance?.dispose()
   chartInstance = null
 })
@@ -374,7 +370,7 @@ onUnmounted(() => {
 
         <!-- 矩阵热力图 -->
         <div v-else-if="viewMode === 'matrix'" class="h-full">
-          <div ref="chartRef" class="w-full h-full" />
+          <div ref="chartRef" data-testid="proximity-matrix" class="w-full h-full" />
         </div>
 
         <!-- 成员视图 -->
