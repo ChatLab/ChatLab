@@ -10,7 +10,7 @@ import {
   getMentionAnalysis as queryMentionAnalysis,
   getGroupRelationshipGalaxy as queryGroupRelationshipGalaxy,
   getAvailableYears as queryAvailableYears,
-  getDailyActivity as queryDailyActivity,
+  getDailyOverview,
   getHourlyActivity as queryHourlyActivity,
   getLongMessageCount as queryLongMessageCount,
   getMemberActivity as queryMemberActivity,
@@ -31,7 +31,7 @@ import {
   writeParseResultToDb,
   type ClusterGraphData,
   type ClusterGraphOptions,
-  type DailyActivity,
+  type DailyOverview,
   type HourlyActivity,
   type MemberActivity,
   type MemberMonthlyTrend,
@@ -315,14 +315,12 @@ export class BrowserSessionRuntime {
     )
   }
 
-  async getDailyActivity(id: string, filter?: BrowserTimeFilter): Promise<DailyActivity[]> {
+  async getDailyActivity(id: string, filter?: BrowserTimeFilter): Promise<DailyOverview[]> {
     validateSessionId(id)
     const session = await this.catalog.get(id)
     if (!session) throw new WebRuntimeError('SESSION_NOT_FOUND', `Session ${id} was not found`)
 
-    return this.database.withDatabase(sessionDatabaseFilename(id), CHAT_DB_TABLES, (db) =>
-      queryDailyActivity(db, filter)
-    )
+    return this.database.withDatabase(sessionDatabaseFilename(id), CHAT_DB_TABLES, (db) => getDailyOverview(db, filter))
   }
 
   async getWeekdayActivity(id: string, filter?: BrowserTimeFilter): Promise<WeekdayActivity[]> {

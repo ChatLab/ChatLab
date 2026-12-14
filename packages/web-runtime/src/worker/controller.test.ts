@@ -168,7 +168,9 @@ class FakeSessionRuntime implements WorkerSessionRuntime {
 
   async getDailyActivity(id: string, filter?: BrowserTimeFilter) {
     this.dailyCalls.push({ id, filter })
-    return id === this.session.id ? [{ date: '2024-01-02', messageCount: 2 }] : []
+    return id === this.session.id
+      ? [{ date: '2024-01-02', messageCount: 2, textCount: 2, imageCount: 0, emojiCount: 0, characterCount: 2 }]
+      : []
   }
 
   async getWeekdayActivity(id: string, filter?: BrowserTimeFilter) {
@@ -723,7 +725,9 @@ describe('WebRuntimeWorkerController', () => {
       Array.from({ length: 24 }, (_, hour) => ({ hour, messageCount: hour === 8 ? 2 : 0 }))
     )
     assert.deepEqual(sessions.hourlyCalls[0], { id: 'session-one', filter: { startTs: 1 } })
-    assert.deepEqual(daily.type === 'result' ? daily.payload.result : null, [{ date: '2024-01-02', messageCount: 2 }])
+    assert.deepEqual(daily.type === 'result' ? daily.payload.result : null, [
+      { date: '2024-01-02', messageCount: 2, textCount: 2, imageCount: 0, emojiCount: 0, characterCount: 2 },
+    ])
     assert.deepEqual(sessions.dailyCalls[0], { id: 'session-one', filter: { startTs: 1 } })
     assert.deepEqual(
       weekday.type === 'result' ? weekday.payload.result : null,

@@ -9,7 +9,7 @@ import {
   getAvailableYears,
   getMemberActivity,
   getHourlyActivity,
-  getDailyActivity,
+  getDailyOverview,
   getWeekdayActivity,
   getMessageTypeStats,
   getMonthlyActivity,
@@ -92,7 +92,7 @@ export function registerAnalyticsRoutes(server: FastifyInstance, ctx: AnalyticsR
     async (request) => {
       const id = request.params.id
       const filter = parseTimeFilter(request.query)
-      return cached('daily', id, { ...filter }, () => getDailyActivity(adapter.ensureReadonly(id), filter))
+      return cached('daily-overview', id, { ...filter }, () => getDailyOverview(adapter.ensureReadonly(id), filter))
     }
   )
 

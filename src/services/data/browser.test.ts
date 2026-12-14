@@ -54,7 +54,16 @@ describe('BrowserDataAdapter', () => {
               : type === 'analysis.hourly'
                 ? Array.from({ length: 24 }, (_, hour) => ({ hour, messageCount: hour === 8 ? 2 : 0 }))
                 : type === 'analysis.daily'
-                  ? [{ date: '2024-01-02', messageCount: 2 }]
+                  ? [
+                      {
+                        date: '2024-01-02',
+                        messageCount: 2,
+                        textCount: 2,
+                        imageCount: 0,
+                        emojiCount: 0,
+                        characterCount: 2,
+                      },
+                    ]
                   : type === 'analysis.weekday'
                     ? Array.from({ length: 7 }, (_, index) => ({
                         weekday: index + 1,
@@ -121,7 +130,7 @@ describe('BrowserDataAdapter', () => {
     assert.equal((await adapter.getSession('session-one'))?.id, 'session-one')
     assert.equal((await adapter.getHourlyActivity('session-one', { startTs: 1 }))[8].messageCount, 2)
     assert.deepEqual(await adapter.getDailyActivity('session-one', { startTs: 1 }), [
-      { date: '2024-01-02', messageCount: 2 },
+      { date: '2024-01-02', messageCount: 2, textCount: 2, imageCount: 0, emojiCount: 0, characterCount: 2 },
     ])
     assert.equal((await adapter.getWeekdayActivity('session-one', { endTs: 2 }))[1].messageCount, 2)
     assert.deepEqual(await adapter.getTimeRange('session-one'), { start: 1, end: 2 })

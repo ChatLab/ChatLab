@@ -5,7 +5,6 @@ import DailyTrendCard from '@/components/analysis/Overview/DailyTrendCard.vue'
 import OverviewIdentityCard from '@/components/analysis/Overview/OverviewIdentityCard.vue'
 import { EChartPie, type EChartPieData } from '@/components/charts'
 import { SectionCard } from '@/components/UI'
-import { useDailyTrend } from '@/composables/analysis/useDailyTrend'
 import type { DailyActivity, HourlyActivity, MemberActivity } from '@/types/analysis'
 import { getMessageTypeName, type AnalysisSession, type MessageType } from '@/types/base'
 
@@ -22,8 +21,6 @@ const props = defineProps<{
   filteredMemberCount: number
   timeFilter?: { startTs?: number; endTs?: number }
 }>()
-
-const { dailyChartData } = useDailyTrend(() => props.dailyActivity)
 
 const typeChartData = computed<EChartPieData>(() => ({
   labels: props.messageTypes.map((item) => getMessageTypeName(item.type, t)),
@@ -74,6 +71,6 @@ const memberChartData = computed<EChartPieData>(() => {
       </SectionCard>
     </div>
 
-    <DailyTrendCard :daily-activity="dailyActivity" :daily-chart-data="dailyChartData" :capturable="false" />
+    <DailyTrendCard :daily-activity="dailyActivity" :capturable="false" />
   </div>
 </template>

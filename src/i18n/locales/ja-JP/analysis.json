@@ -113,12 +113,15 @@
       "lateNightRatio": "全メッセージの {ratio}%"
     },
     "dailyTrend": {
-      "title": "日別メッセージトレンド"
+      "title": "日別メッセージトレンド",
+      "all": "すべて",
+      "stickers": "スタンプ"
     },
     "identity": {
       "privateChat": "プライベートチャット",
       "groupChat": "グループチャット",
       "totalMessages": "メッセージ総数",
+      "totalCharacters": "総文字数",
       "durationDays": "期間日数",
       "activeDays": "アクティブ日数",
       "dailyAvgMessages": "日平均メッセージ"

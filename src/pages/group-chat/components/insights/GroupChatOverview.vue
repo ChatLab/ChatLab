@@ -7,7 +7,6 @@ import type { MemberActivity, HourlyActivity, DailyActivity } from '@/types/anal
 import { EChartPie } from '@/components/charts'
 import type { EChartPieData } from '@/components/charts'
 import { SectionCard } from '@/components/UI'
-import { useDailyTrend } from '@/composables/analysis/useDailyTrend'
 import OverviewIdentityCard from '@/components/analysis/Overview/OverviewIdentityCard.vue'
 import DailyTrendCard from '@/components/analysis/Overview/DailyTrendCard.vue'
 
@@ -24,8 +23,6 @@ const props = defineProps<{
   filteredMemberCount: number
   timeFilter?: { startTs?: number; endTs?: number }
 }>()
-
-const { dailyChartData } = useDailyTrend(() => props.dailyActivity)
 
 // 消息类型图表数据
 const typeChartData = computed<EChartPieData>(() => {
@@ -88,6 +85,6 @@ const memberChartData = computed<EChartPieData>(() => {
     </div>
 
     <!-- 每日消息趋势 -->
-    <DailyTrendCard :daily-activity="dailyActivity" :daily-chart-data="dailyChartData" />
+    <DailyTrendCard :daily-activity="dailyActivity" />
   </div>
 </template>

@@ -62,6 +62,14 @@ const {
   maxConsecutiveDays,
 } = useOverviewStatistics(props, weekdayActivity)
 
+const totalCharacters = computed(() => props.dailyActivity.reduce((total, day) => total + day.characterCount, 0))
+const characterLabel = computed(() =>
+  totalCharacters.value.toLocaleString(locale.value, {
+    notation: totalCharacters.value >= 10000 ? 'compact' : 'standard',
+    maximumFractionDigits: 1,
+  })
+)
+
 // ==================== 热力图 ====================
 
 const chartRef = ref<HTMLElement | null>(null)
@@ -273,7 +281,7 @@ onUnmounted(() => {
         {{ session.name }}
       </h2>
 
-      <div class="mt-4 flex flex-col gap-5 sm:flex-row sm:flex-wrap sm:items-start sm:gap-x-24">
+      <div class="mt-4 flex flex-col gap-5 sm:flex-row sm:flex-wrap sm:items-start sm:gap-x-12">
         <div class="min-w-0 flex shrink-0 flex-col gap-2 text-sm font-medium text-gray-500 dark:text-gray-400">
           <div class="flex items-center gap-2">
             <div class="flex h-6 w-6 shrink-0 items-center justify-center">
@@ -299,8 +307,8 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <div class="grid grid-cols-2 gap-x-8 gap-y-4 sm:flex sm:shrink-0 sm:gap-6">
-          <div class="flex flex-col gap-1 text-center">
+        <div class="grid grid-cols-6 gap-y-4 sm:flex sm:flex-wrap sm:gap-6">
+          <div class="col-span-3 flex flex-col gap-1 text-center">
             <span class="text-2xl font-black font-mono tracking-tight text-gray-900 dark:text-white">
               {{ displayMessageCount.toLocaleString() }}
             </span>
@@ -309,7 +317,16 @@ onUnmounted(() => {
             </span>
           </div>
 
-          <div class="flex flex-col gap-1 text-center">
+          <div class="col-span-3 flex flex-col gap-1 text-center" :title="totalCharacters.toLocaleString(locale)">
+            <span class="text-2xl font-black font-mono tracking-tight text-gray-900 dark:text-white">
+              {{ characterLabel }}
+            </span>
+            <span class="text-xs font-medium text-gray-500 dark:text-gray-400">
+              {{ t('analysis.overview.identity.totalCharacters') }}
+            </span>
+          </div>
+
+          <div class="col-span-2 flex flex-col gap-1 text-center">
             <span class="text-2xl font-black font-mono tracking-tight text-gray-900 dark:text-white">
               {{ durationDays.toLocaleString() }}
             </span>
@@ -318,7 +335,7 @@ onUnmounted(() => {
             </span>
           </div>
 
-          <div class="flex flex-col gap-1 text-center">
+          <div class="col-span-2 flex flex-col gap-1 text-center">
             <span class="text-2xl font-black font-mono tracking-tight text-gray-900 dark:text-white">
               {{ activeDays.toLocaleString() }}
             </span>
@@ -327,7 +344,7 @@ onUnmounted(() => {
             </span>
           </div>
 
-          <div class="flex flex-col gap-1 text-center">
+          <div class="col-span-2 flex flex-col gap-1 text-center">
             <span class="text-2xl font-black font-mono tracking-tight text-gray-900 dark:text-white">
               {{ dailyAvgMessages.toLocaleString() }}
             </span>

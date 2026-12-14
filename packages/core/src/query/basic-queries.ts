@@ -5,7 +5,7 @@
  * 所有函数接收 DatabaseAdapter 参数，不依赖全局状态。
  */
 
-import type { TimeFilter } from '@openchatlab/shared-types'
+import { MessageType, type TimeFilter } from '@openchatlab/shared-types'
 import type { DatabaseAdapter } from '../interfaces'
 import { buildTimeFilter, buildSystemMessageFilter } from './filters'
 
@@ -26,6 +26,13 @@ export interface HourlyActivity {
 export interface DailyActivity {
   date: string
   messageCount: number
+}
+
+export interface DailyOverview extends DailyActivity {
+  textCount: number
+  imageCount: number
+  emojiCount: number
+  characterCount: number
 }
 
 export interface WeekdayActivity {
@@ -197,6 +204,29 @@ export function getDailyActivity(db: DatabaseAdapter, filter?: TimeFilter): Dail
       ORDER BY date`
     )
     .all(...params) as unknown as DailyActivity[]
+}
+
+/** Compute the overview in one pass, without sorting full message bodies for GROUP BY. */
+export function getDailyOverview(db: DatabaseAdapter, filter?: TimeFilter): DailyOverview[] {
+  const { clause, params } = buildTimeFilter(filter, 'msg')
+  // LIMIT -1 keeps SQLite from flattening the projection into the grouping query.
+  return db
+    .prepare(
+      `SELECT date, COUNT(*) AS messageCount,
+        COUNT(*) FILTER (WHERE type = ${MessageType.TEXT}) AS textCount,
+        COUNT(*) FILTER (WHERE type = ${MessageType.IMAGE}) AS imageCount,
+        COUNT(*) FILTER (WHERE type = ${MessageType.EMOJI}) AS emojiCount,
+        SUM(chars) AS characterCount
+      FROM (
+        SELECT strftime('%Y-%m-%d', msg.ts, 'unixepoch', 'localtime') AS date, msg.type,
+          CASE WHEN msg.type = ${MessageType.TEXT} THEN COALESCE(LENGTH(msg.content), 0) ELSE 0 END AS chars
+        FROM message msg JOIN member m ON msg.sender_id = m.id
+        ${buildSystemMessageFilter(clause)}
+        LIMIT -1
+      )
+      GROUP BY date ORDER BY date`
+    )
+    .all(...params) as unknown as DailyOverview[]
 }
 
 /**

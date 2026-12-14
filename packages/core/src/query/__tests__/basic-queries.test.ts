@@ -11,7 +11,13 @@
 import { describe, it, beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
-import { getTextStats, getLongMessageCount, getMemberMonthlyTrend, getTextLengthPercentiles } from '../basic-queries'
+import {
+  getDailyOverview,
+  getTextStats,
+  getLongMessageCount,
+  getMemberMonthlyTrend,
+  getTextLengthPercentiles,
+} from '../basic-queries'
 import type { DatabaseAdapter, PreparedStatement, RunResult } from '../../interfaces'
 
 class Stmt implements PreparedStatement {
@@ -85,6 +91,25 @@ describe('basic-queries text/length stats', () => {
     } catch {
       /* already closed */
     }
+  })
+
+  it('counts text characters and message types per active day in the selected scope', () => {
+    const nextDay = TS + 86400
+    raw
+      .prepare('INSERT INTO message (sender_id, ts, type, content) VALUES (1, ?, 0, ?), (1, ?, 5, ?), (2, ?, 1, NULL)')
+      .run(TS, '你好🙂', nextDay, '[Sticker]', nextDay)
+    const days = getDailyOverview(db)
+    assert.deepEqual(
+      days.map(({ date, ...counts }) => counts),
+      [
+        { messageCount: 7, textCount: 6, imageCount: 1, emojiCount: 0, characterCount: 64 },
+        { messageCount: 2, textCount: 0, imageCount: 1, emojiCount: 1, characterCount: 0 },
+      ]
+    )
+    assert.deepEqual(getDailyOverview(db, { memberId: 1, startTs: TS, endTs: TS }), [
+      { date: days[0]!.date, messageCount: 5, textCount: 4, imageCount: 1, emojiCount: 0, characterCount: 52 },
+    ])
+    assert.deepEqual(getDailyOverview(db, { memberId: 99 }), [])
   })
 
   it('getTextStats aggregates text-only, excludes system messages', () => {
