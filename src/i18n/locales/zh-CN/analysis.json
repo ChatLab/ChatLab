@@ -113,12 +113,15 @@
       "lateNightRatio": "占总消息 {ratio}%"
     },
     "dailyTrend": {
-      "title": "每日消息趋势"
+      "title": "每日消息趋势",
+      "all": "全部消息",
+      "stickers": "表情包"
     },
     "identity": {
       "privateChat": "私聊",
       "groupChat": "群聊",
       "totalMessages": "消息总数",
+      "totalCharacters": "总字数",
       "durationDays": "跨度天数",
       "activeDays": "活跃天数",
       "dailyAvgMessages": "日均消息"

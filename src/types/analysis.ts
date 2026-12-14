@@ -42,10 +42,7 @@ export interface HourlyActivity {
 /**
  * 日期活跃度统计
  */
-export interface DailyActivity {
-  date: string // YYYY-MM-DD
-  messageCount: number
-}
+export type { DailyOverview as DailyActivity } from '@openchatlab/core'
 
 /**
  * 星期活跃度统计

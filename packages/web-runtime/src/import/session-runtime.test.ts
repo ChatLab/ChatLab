@@ -985,7 +985,13 @@ describe('BrowserSessionRuntime', () => {
         runtime.getLongMessageCount('overview-query-session'),
         runtime.getTextLengthPercentiles('overview-query-session'),
       ])
-    assert.ok(daily.length > 0)
+    assert.deepEqual(
+      daily.map((day) => [day.messageCount, day.textCount, day.characterCount]),
+      [
+        [2, 2, 6],
+        [1, 1, 5],
+      ]
+    )
     assert.ok(weekday.some((item) => item.messageCount > 0))
     if (!timeRange) assert.fail('time range query should return imported session bounds')
     assert.ok(timeRange.start && timeRange.end)

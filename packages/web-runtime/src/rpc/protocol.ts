@@ -1,7 +1,7 @@
 import type { BrowserImportFormatId, BrowserParseSource } from '../import/browser-parser'
 import type { BrowserSessionCatalogItem } from '../import/session-catalog'
 import type {
-  DailyActivity,
+  DailyOverview,
   HourlyActivity,
   MemberActivity,
   MemberMonthlyTrend,
@@ -104,7 +104,7 @@ export interface WebRuntimeTaskMap {
   }
   'analysis.daily': {
     payload: { sessionId: string; filter?: BrowserTimeFilter }
-    result: DailyActivity[]
+    result: DailyOverview[]
   }
   'analysis.weekday': {
     payload: { sessionId: string; filter?: BrowserTimeFilter }

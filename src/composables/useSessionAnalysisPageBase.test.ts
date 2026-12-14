@@ -84,7 +84,9 @@ test('only the latest analysis load may update results and loading state', async
 
   memberLoads[0]!.resolve([createMember('stale')])
   hourlyLoads[0]!.resolve([{ hour: 1, messageCount: 1 }])
-  dailyLoads[0]!.resolve([{ date: '2026-01-01', messageCount: 1 }])
+  dailyLoads[0]!.resolve([
+    { date: '2026-01-01', messageCount: 1, textCount: 1, imageCount: 0, emojiCount: 0, characterCount: 1 },
+  ])
   typeLoads[0]!.resolve([{ type: MessageType.TEXT, count: 1 }])
   await staleLoad
 
@@ -94,7 +96,9 @@ test('only the latest analysis load may update results and loading state', async
 
   memberLoads[1]!.resolve([createMember('latest')])
   hourlyLoads[1]!.resolve([{ hour: 2, messageCount: 2 }])
-  dailyLoads[1]!.resolve([{ date: '2026-02-02', messageCount: 2 }])
+  dailyLoads[1]!.resolve([
+    { date: '2026-02-02', messageCount: 2, textCount: 2, imageCount: 0, emojiCount: 0, characterCount: 2 },
+  ])
   typeLoads[1]!.resolve([{ type: MessageType.IMAGE, count: 2 }])
   await latestLoad
 
