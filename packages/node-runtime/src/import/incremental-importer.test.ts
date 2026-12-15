@@ -742,6 +742,69 @@ test('keeps one occurrence per incoming copy when a cross-source file repeats a 
   assert.equal(row.count, 2)
 })
 
+test('keeps a repeated message when a later cross-source append also contains its imported copy', async (t) => {
+  const repeated = { ts: 1780330835, sender: 'wxid_bob', content: 'bye', isSend: 1 as const }
+  const imported = { ...repeated, id: 'bob-1' }
+  const unseen = { ...repeated, id: 'bob-2' }
+  // One full parser batch, so the two copies are not resolved together.
+  const filler = Array.from({ length: 5000 }, (_, index) => ({
+    id: 'bob-filler-' + index,
+    ts: 1780340000 + index,
+    sender: 'wxid_bob',
+    content: 'filler',
+    isSend: 1 as const,
+  }))
+  const cases = [
+    { name: 'imported copy first', messages: [imported, unseen], newMessageCount: 1 },
+    { name: 'imported copy last', messages: [unseen, imported], newMessageCount: 1 },
+    { name: 'imported copy in a later batch', messages: [unseen, ...filler, imported], newMessageCount: 5001 },
+  ]
+
+  for (const { name, messages, newMessageCount } of cases) {
+    await t.test(name, async (t) => {
+      const tempDir = makeTempDir()
+      t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }))
+
+      const dbPath = path.join(tempDir, 'session.db')
+      const firstPath = path.join(tempDir, 'bob-first.json')
+      const secondPath = path.join(tempDir, 'bob-second.json')
+      seedOwnedSession(
+        dbPath,
+        'wxid_alice',
+        CROSS_SOURCE_SHARED.map((message, index) => ({ ...message, id: 'alice-' + index }))
+      )
+      writeWeFlowExport(firstPath, [imported])
+      writeWeFlowExport(secondPath, messages)
+
+      const deps = createDeps(dbPath)
+      const first = await incrementalImport('session', firstPath, deps, { formatId: 'weflow' })
+      assert.equal(first.newMessageCount, 1)
+
+      const analysis = await analyzeIncrementalImport('session', secondPath, deps, { formatId: 'weflow' })
+      assert.equal(analysis.newMessageCount, newMessageCount)
+      assert.equal(analysis.duplicateCount, 1)
+
+      const second = await incrementalImport('session', secondPath, deps, { formatId: 'weflow' })
+      assert.equal(second.success, true)
+      assert.equal(second.newMessageCount, newMessageCount)
+      assert.equal(second.batch?.duplicateCount, 1)
+
+      const db = openBetterSqliteDatabase(dbPath, { readonly: true, nativeBinding })
+      const rows = db
+        .prepare('SELECT platform_message_id AS id FROM message WHERE content = ? ORDER BY platform_message_id')
+        .all('bye') as Array<{ id: string }>
+      db.close()
+      // Each copy is stored once under its own ID, so importing the same file again adds nothing.
+      assert.deepEqual(
+        rows.map((row) => row.id),
+        ['bob-1', 'bob-2']
+      )
+      const repeat = await analyzeIncrementalImport('session', secondPath, deps, { formatId: 'weflow' })
+      assert.equal(repeat.newMessageCount, 0)
+    })
+  }
+})
+
 test('deduplicates repeated input across parser message batches', async (t) => {
   const tempDir = makeTempDir()
   t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }))

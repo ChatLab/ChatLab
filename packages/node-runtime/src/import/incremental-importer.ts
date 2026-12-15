@@ -116,11 +116,19 @@ interface ExistingMessageCandidate {
   platform_message_id: string | null
 }
 
+/** Use of the existing rows that share one fingerprint during a cross-source append. */
+interface CrossSourceClaims {
+  claimedCount: number
+  /** Unseen IDs that claimed a row by fingerprint and can still be displaced by its exact ID. */
+  unseenIds: string[]
+}
+
 interface ExistingMessageLookup {
   db: DatabaseAdapter
   maxMessageId: number
   hasFallbackOnlyMessages: boolean
-  consumedExistingOccurrenceCounts: Map<string, number>
+  consumedFallbackOnlyOccurrenceCounts: Map<string, number>
+  crossSourceClaims: Map<string, CrossSourceClaims>
   bridgedPlatformMessageIds: Set<string>
   consumedFallbackOccurrenceCounts: Map<string, number>
   candidateStatement: PreparedStatement
@@ -171,7 +179,8 @@ function createExistingMessageLookup(db: DatabaseAdapter): ExistingMessageLookup
     db,
     maxMessageId,
     hasFallbackOnlyMessages,
-    consumedExistingOccurrenceCounts: new Map<string, number>(),
+    consumedFallbackOnlyOccurrenceCounts: new Map<string, number>(),
+    crossSourceClaims: new Map<string, CrossSourceClaims>(),
     bridgedPlatformMessageIds: new Set<string>(),
     consumedFallbackOccurrenceCounts: new Map<string, number>(),
     candidateStatement: db.prepare(
@@ -243,8 +252,7 @@ function isExistingMessageDuplicate(
   message: DedupMessage,
   existingBatchPlatformIds: Set<string>,
   candidateCache: CandidateCache,
-  preserveFallbackMultiplicity: boolean,
-  crossSourceAppend: boolean
+  preserveFallbackMultiplicity: boolean
 ): boolean {
   if (
     message.platformMessageId &&
@@ -256,26 +264,19 @@ function isExistingMessageDuplicate(
 
   const fallbackKey = generateFallbackMessageKey(message)
   if (message.platformMessageId) {
-    // A different exporting account numbers its platform message IDs in its own namespace,
-    // so an unseen ID no longer proves the message is new. Compare the content fingerprint
-    // against every existing candidate instead, consuming matching occurrences one for one
-    // so genuinely repeated messages survive.
-    if (!lookup.hasFallbackOnlyMessages && !crossSourceAppend) return false
-    const matchingCount = getExistingCandidates(lookup, message, candidateCache).filter(
-      (candidate) =>
-        (crossSourceAppend || !candidate.platform_message_id) &&
-        candidateFallbackKey(message, candidate) === fallbackKey
+    if (!lookup.hasFallbackOnlyMessages) return false
+    const matchingFallbackOnlyCount = getExistingCandidates(lookup, message, candidateCache).filter(
+      (candidate) => !candidate.platform_message_id && candidateFallbackKey(message, candidate) === fallbackKey
     ).length
-    const consumedCount = lookup.consumedExistingOccurrenceCounts.get(fallbackKey) ?? 0
-    const matchesExisting =
-      preserveFallbackMultiplicity || crossSourceAppend
-        ? consumedCount < matchingCount
-        : consumedCount === 0 && matchingCount > 0
-    if (matchesExisting) {
-      lookup.consumedExistingOccurrenceCounts.set(fallbackKey, consumedCount + 1)
+    const consumedCount = lookup.consumedFallbackOnlyOccurrenceCounts.get(fallbackKey) ?? 0
+    const matchesFallbackOnly = preserveFallbackMultiplicity
+      ? consumedCount < matchingFallbackOnlyCount
+      : consumedCount === 0 && matchingFallbackOnlyCount > 0
+    if (matchesFallbackOnly) {
+      lookup.consumedFallbackOnlyOccurrenceCounts.set(fallbackKey, consumedCount + 1)
       lookup.bridgedPlatformMessageIds.add(message.platformMessageId)
     }
-    return matchesExisting
+    return matchesFallbackOnly
   }
 
   const matchingCount = getExistingCandidates(lookup, message, candidateCache).filter(
@@ -289,27 +290,78 @@ function isExistingMessageDuplicate(
   return true
 }
 
-function isDuplicate(
+/**
+ * Match an ID-bearing message from a different exporting account against the existing rows.
+ *
+ * That account numbers its platform message IDs in its own namespace, so an unseen ID does not
+ * prove the message is new. Rows with the same fingerprint absorb incoming copies one for one,
+ * whether a copy matches by exact ID or by fingerprint, so genuinely repeated messages survive.
+ *
+ * Returns the platform message ID to store, or null when an existing row absorbs the message.
+ */
+function claimCrossSourceRow(
+  lookup: ExistingMessageLookup,
+  message: DedupMessage,
+  platformMessageId: string,
+  existingBatchPlatformIds: Set<string>,
+  candidateCache: CandidateCache
+): string | null {
+  if (lookup.bridgedPlatformMessageIds.has(platformMessageId)) return null
+
+  const fallbackKey = generateFallbackMessageKey(message)
+  const matchingRows = getExistingCandidates(lookup, message, candidateCache).filter(
+    (candidate) => candidateFallbackKey(message, candidate) === fallbackKey
+  )
+  const hasExactId = existingBatchPlatformIds.has(platformMessageId)
+  // A known ID stays a duplicate even if its row has other content, and then leaves these rows free.
+  if (hasExactId && !matchingRows.some((row) => row.platform_message_id === platformMessageId)) return null
+
+  let claims = lookup.crossSourceClaims.get(fallbackKey)
+  if (!claims) {
+    claims = { claimedCount: 0, unseenIds: [] }
+    lookup.crossSourceClaims.set(fallbackKey, claims)
+  }
+  if (claims.claimedCount < matchingRows.length) {
+    claims.claimedCount++
+    if (!hasExactId) claims.unseenIds.push(platformMessageId)
+    lookup.bridgedPlatformMessageIds.add(platformMessageId)
+    return null
+  }
+  if (!hasExactId) return platformMessageId
+
+  // A copy with an unseen ID came earlier in the file and took this message's own row. Give the
+  // row back and store the displaced copy instead; the two differ only in their IDs.
+  lookup.bridgedPlatformMessageIds.add(platformMessageId)
+  return claims.unseenIds.pop() ?? null
+}
+
+/** Returns the message to store, or null when it duplicates an existing or earlier incoming one. */
+function resolveNewMessage<T extends DedupMessage>(
   lookup: ExistingMessageLookup,
   incomingState: MessageDedupState,
-  message: DedupMessage,
+  message: T,
   existingBatchPlatformIds: Set<string>,
   candidateCache: CandidateCache,
   preserveFallbackMultiplicity: boolean,
   crossSourceAppend: boolean
-): boolean {
-  if (
-    isExistingMessageDuplicate(
+): T | null {
+  let newMessage = message
+  if (crossSourceAppend && message.platformMessageId) {
+    const platformMessageId = claimCrossSourceRow(
       lookup,
       message,
+      message.platformMessageId,
       existingBatchPlatformIds,
-      candidateCache,
-      preserveFallbackMultiplicity,
-      crossSourceAppend
+      candidateCache
     )
-  )
-    return true
-  return registerMessageAndCheckDuplicate(message, incomingState)
+    if (!platformMessageId) return null
+    newMessage = { ...message, platformMessageId }
+  } else if (
+    isExistingMessageDuplicate(lookup, message, existingBatchPlatformIds, candidateCache, preserveFallbackMultiplicity)
+  ) {
+    return null
+  }
+  return registerMessageAndCheckDuplicate(newMessage, incomingState) ? null : newMessage
 }
 
 /**
@@ -395,21 +447,17 @@ export async function analyzeIncrementalImport(
             const timestamp = normalizeImportTimestamp(msg.timestamp)
             if (timestamp === null) continue
 
-            if (
-              isDuplicate(
-                existingLookup,
-                incomingState,
-                { ...msg, timestamp },
-                existingBatchPlatformIds,
-                candidateCache,
-                preserveFallbackMultiplicity,
-                crossSourceAppend
-              )
-            ) {
-              duplicateCount++
-            } else {
-              newMessageCount++
-            }
+            const newMessage = resolveNewMessage(
+              existingLookup,
+              incomingState,
+              { ...msg, timestamp },
+              existingBatchPlatformIds,
+              candidateCache,
+              preserveFallbackMultiplicity,
+              crossSourceAppend
+            )
+            if (newMessage) newMessageCount++
+            else duplicateCount++
           }
         },
       },
@@ -595,17 +643,16 @@ export async function incrementalImport(
               continue
             }
 
-            if (
-              isDuplicate(
-                existingLookup,
-                incomingState,
-                { ...msg, timestamp },
-                existingBatchPlatformIds,
-                candidateCache,
-                preserveFallbackMultiplicity,
-                crossSourceAppend
-              )
-            ) {
+            const newMessage = resolveNewMessage(
+              existingLookup,
+              incomingState,
+              { ...msg, timestamp },
+              existingBatchPlatformIds,
+              candidateCache,
+              preserveFallbackMultiplicity,
+              crossSourceAppend
+            )
+            if (!newMessage) {
               duplicateCount++
               continue
             }
@@ -645,7 +692,7 @@ export async function incrementalImport(
               msg.type,
               msg.content || null,
               msg.replyToMessageId || null,
-              msg.platformMessageId || null
+              newMessage.platformMessageId || null
             )
 
             if (timestamp < minWrittenTs) minWrittenTs = timestamp
