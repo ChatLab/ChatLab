@@ -6,6 +6,9 @@ import { spawn } from 'node:child_process'
 const fault = process.argv[2]
 const input = createInterface({ input: process.stdin })
 const send = (frame) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\n')
+const jsonl = (timestamp) =>
+  '{"_type":"header","chatlab":{"version":"0.0.2","exportedAt":1},"meta":{"name":"Test","type":"private","platform":"sample"}}\n' +
+  `{"_type":"message","sender":"a","accountName":"A","timestamp":${timestamp},"type":0,"content":"Synthetic"}\n`
 let state
 input.on('line', (line) => {
   const { method, id, params } = JSON.parse(line)
@@ -46,14 +49,20 @@ input.on('line', (line) => {
       return
     }
     if (fault === 'error') return send({ id, error: { code: -32810, message: params.context.secrets.value } })
+    if (fault === 'split-files' || fault === 'split-pages' || fault === 'ordered-pages') {
+      const files = fault === 'split-files' ? ['a.jsonl', 'b.jsonl'] : ['a.jsonl']
+      const hasMore = fault !== 'split-files' && !params.cursor
+      const timestamp = fault === 'ordered-pages' && params.cursor ? 2 : 1
+      for (const name of files) writeFileSync(join(params.outputDir, name), jsonl(timestamp))
+      return send({
+        id,
+        result: { files, hasMore, nextCursor: hasMore ? 'page2' : 'done', stats: { exportedMessages: files.length } },
+      })
+    }
     const file = join(params.outputDir, 'bad.jsonl')
     const outside = join(state, 'outside.jsonl')
     if (fault === 'symlink' || fault === 'escape') {
-      writeFileSync(
-        outside,
-        '{"_type":"header","chatlab":{"version":"0.0.2","exportedAt":1},"meta":{"name":"Test","type":"private","platform":"sample"}}\n' +
-          '{"_type":"message","sender":"a","accountName":"A","timestamp":1,"type":0,"content":"Synthetic"}\n'
-      )
+      writeFileSync(outside, jsonl(1))
       if (fault === 'symlink') symlinkSync(outside, file)
     }
     if (fault === 'invalid') writeFileSync(file, '{"_type":"message","timestamp":1700000000000}\n')

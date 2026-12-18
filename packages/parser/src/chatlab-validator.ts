@@ -454,8 +454,10 @@ async function validateJson(filePath: string, fileSize: number): Promise<ChatLab
   return finalizeState(state, true)
 }
 
-async function validateJsonl(filePath: string, fileSize: number): Promise<ChatLabValidationReport> {
-  const state = createState('jsonl', fileSize)
+// Capture file boundaries during validation so ordered exports need no second pass.
+export async function validateChatLabJsonl(filePath: string) {
+  const state = createState('jsonl', (await stat(filePath)).size)
+  let firstTimestamp: number | undefined
   const input = createReadStream(filePath, { encoding: 'utf8' })
   const lines = createInterface({ input, crlfDelay: Infinity })
   let lineNumber = 0
@@ -518,6 +520,7 @@ async function validateJsonl(filePath: string, fileSize: number): Promise<ChatLa
       case 'message':
         sawMessage = true
         validateMessage(state, value, `line[${lineNumber}]`, { line: lineNumber })
+        firstTimestamp ??= state.lastTimestamp
         break
       default:
         addIssue(state, 'error', 'UNKNOWN_LINE_TYPE', 'Expected _type to be header, member, or message.', {
@@ -527,15 +530,15 @@ async function validateJsonl(filePath: string, fileSize: number): Promise<ChatLa
     }
   }
 
-  return finalizeState(state, false)
+  return { report: finalizeState(state, false), firstTimestamp, lastTimestamp: state.lastTimestamp }
 }
 
 export async function validateChatLabFile(filePath: string): Promise<ChatLabValidationReport> {
-  const fileStat = await stat(filePath)
   const extension = extname(filePath).toLowerCase()
+  if (extension === '.jsonl') return (await validateChatLabJsonl(filePath)).report
 
+  const fileStat = await stat(filePath)
   if (extension === '.json') return validateJson(filePath, fileStat.size)
-  if (extension === '.jsonl') return validateJsonl(filePath, fileStat.size)
 
   const state = createState('unknown', fileStat.size)
   addIssue(state, 'error', 'UNSUPPORTED_EXTENSION', 'Expected a .json or .jsonl file.')
