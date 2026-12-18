@@ -5,7 +5,7 @@
  * Pure setInterval logic, no platform dependencies.
  */
 
-import { NOOP_LOGGER } from './types'
+import { isConnectorSource, NOOP_LOGGER } from './types'
 import type { DataSource, SyncLogger } from './types'
 import type { DataSourceManager } from './data-source-manager'
 import type { PullEngine } from './pull-engine'
@@ -23,9 +23,19 @@ let _dsManager: DataSourceManager
 let _pullEngine: PullEngine
 let _logger: SyncLogger
 
+function canSchedule(ds: DataSource): boolean {
+  return (
+    ds.enabled &&
+    ds.syncMode === 'scheduled' &&
+    ds.intervalMinutes >= 1 &&
+    ds.sessions.length > 0 &&
+    (!isConnectorSource(ds) || _pullEngine.isConnectorAvailable(ds.connectorId))
+  )
+}
+
 function startTimer(ds: DataSource, skipInitialPull = false): void {
   stopTimer(ds.id)
-  if (!ds.enabled || ds.intervalMinutes < 1 || ds.sessions.length === 0) return
+  if (!canSchedule(ds)) return
 
   const intervalMs = ds.intervalMinutes * 60 * 1000
 
@@ -38,7 +48,7 @@ function startTimer(ds: DataSource, skipInitialPull = false): void {
   const timer = setInterval(() => {
     try {
       const current = _dsManager.loadAll().find((s) => s.id === ds.id)
-      if (!current || !current.enabled || current.sessions.length === 0) {
+      if (!current || !canSchedule(current)) {
         stopTimer(ds.id)
         return
       }
@@ -53,7 +63,7 @@ function startTimer(ds: DataSource, skipInitialPull = false): void {
 
   timers.set(ds.id, timer)
   _logger.info(
-    `[Pull] Timer started for source ${ds.baseUrl} (${ds.sessions.length} sessions, every ${ds.intervalMinutes}min)`
+    '[Pull] Timer started for ' + ds.id + ' (' + ds.sessions.length + ' sessions, every ' + ds.intervalMinutes + 'min)'
   )
 }
 
@@ -80,13 +90,9 @@ export function initScheduler(options: SchedulerOptions): void {
     return
   }
   initialized = true
-  for (const ds of sources) {
-    if (ds.enabled && ds.sessions.length > 0) {
-      startTimer(ds)
-    }
-  }
+  for (const ds of sources) startTimer(ds)
 
-  _logger.info(`[Pull] Initialized with ${sources.filter((s) => s.enabled).length} active sources`)
+  _logger.info(`[Pull] Initialized with ${timers.size} active sources`)
 }
 
 export function stopAllTimers(): void {

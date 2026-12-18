@@ -26,6 +26,28 @@ function createFixture(t: TestContext) {
   return { file: path.join(root, 'data-sources.json'), dsManager, source, pulls, pullEngine }
 }
 
+test('manual or unavailable connectors never auto-run, including after a mode change or uninstall', (t) => {
+  const { dsManager, source, pulls, pullEngine } = createFixture(t)
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const local = dsManager.addConnector({ connectorId: 'example.sample', accountKey: 'owner', intervalMinutes: 1 })
+  dsManager.addSessions(local.id, [{ name: 'Test chat', remoteSessionId: 'group' }])
+  let installed = true
+  pullEngine.isConnectorAvailable = () => installed
+  initScheduler({ dsManager, pullEngine })
+  assert.deepEqual(pulls, [source.id])
+  dsManager.update(local.id, { syncMode: 'scheduled' })
+  reloadTimer(local.id)
+  t.mock.timers.tick(60_000)
+  assert.deepEqual(pulls, [source.id, local.id, source.id, local.id])
+  installed = false
+  t.mock.timers.tick(60_000)
+  installed = true
+  dsManager.update(local.id, { syncMode: 'manual' })
+  reloadTimer(local.id)
+  t.mock.timers.tick(60_000)
+  assert.deepEqual(pulls.slice(4), [source.id, source.id])
+})
+
 test('corrupt config pauses scheduler initialization without blocking the host and can be retried after repair', (t) => {
   const { file, dsManager, source, pulls, pullEngine } = createFixture(t)
   const original = fs.readFileSync(file, 'utf-8')

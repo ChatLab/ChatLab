@@ -4,7 +4,8 @@
  * Migrated to @openchatlab/sync shared package.
  */
 
-import { ipcMain } from 'electron'
+import { app, ipcMain } from 'electron'
+import { getDesktopAppVersion } from '../runtime/compat'
 import type { IpcContext } from './types'
 import * as apiServer from '../api'
 import { setConfigManager } from '../api'
@@ -12,7 +13,12 @@ import { getSettingsDir, getSystemDataDir } from '../paths/locations'
 import { apiLogger } from '../api/logger'
 import { getImportingStatus } from '../api/routes/import'
 import { getInternalDbManager } from '../internal-api/server'
-import { PreferencesManager, createDatabaseManagerAdapter, ownerProfileService } from '@openchatlab/node-runtime'
+import {
+  ConnectorSyncProvider,
+  PreferencesManager,
+  createDatabaseManagerAdapter,
+  ownerProfileService,
+} from '@openchatlab/node-runtime'
 import { ElectronFetcher, WorkerImporter, BrowserWindowNotifier } from '../api/adapters'
 import { ConfigManager, DataSourceManager, PullEngine, initScheduler, stopAllTimers } from '@openchatlab/sync'
 
@@ -35,6 +41,11 @@ function ensureInstances(): void {
   setConfigManager(configManager)
 
   pullEngine = new PullEngine({
+    connector: new ConnectorSyncProvider(getSystemDataDir(), {
+      platform: 'desktop',
+      appVersion: getDesktopAppVersion(app.getVersion()),
+      locale: app.getLocale(),
+    }),
     fetcher: new ElectronFetcher(),
     importer: new WorkerImporter(syncLogger),
     notifier: new BrowserWindowNotifier(),
@@ -51,7 +62,7 @@ function ensureInstances(): void {
         localSessionId
       )
       if (result.applied) {
-        syncLogger.info(`[Pull] Applied owner profile to session ${localSessionId} (owner: ${result.ownerId})`)
+        syncLogger.info(`[Pull] Applied owner profile to session ${localSessionId}`)
       }
     },
   })
@@ -135,7 +146,12 @@ export async function initApiServer(ctx: IpcContext): Promise<void> {
   })
 }
 
-export async function cleanupApiServer(): Promise<void> {
+export function stopConnectorSync() {
   stopAllTimers()
+  return pullEngine?.stopConnectorPulls()
+}
+
+export async function cleanupApiServer(): Promise<void> {
+  await stopConnectorSync()
   await apiServer.stop()
 }

@@ -4,7 +4,7 @@ import { optimizer, platform } from '@electron-toolkit/utils'
 import { checkUpdate } from './update/manager'
 import mainIpcMain, { cleanup } from './ipc'
 import { startInternalServer, stopInternalServer, registerInternalApiIpc } from './internal-api/server'
-import { getDataSourceManager, getPullEngine } from './ipc/api'
+import { getDataSourceManager, getPullEngine, stopConnectorSync } from './ipc/api'
 import { getPathProvider } from './paths/provider'
 import { initAnalytics } from './analytics'
 import { logger } from './logger'
@@ -148,7 +148,13 @@ class MainProcess {
         markAppQuitting()
       })
 
-      app.on('will-quit', () => {
+      app.on('will-quit', (event) => {
+        const stopped = stopConnectorSync()
+        if (stopped) {
+          event.preventDefault()
+          void stopped.then(() => app.quit())
+          return
+        }
         destroyWindowsTray()
         stopInternalServer().catch(() => {})
         cleanup()

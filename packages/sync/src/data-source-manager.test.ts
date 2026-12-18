@@ -23,7 +23,8 @@ test('missing config can be created and existing subscriptions survive updates a
 
   const reloaded = new DataSourceManager(root).get(source.id)
   assert.equal(reloaded?.name, 'Renamed source')
-  assert.equal(reloaded?.token, sourceInput.token)
+  assert.ok(reloaded && 'token' in reloaded)
+  assert.equal(reloaded.token, sourceInput.token)
   assert.equal(reloaded?.sessions[0].targetSessionId, 'local-1')
   assert.equal(reloaded?.sessions[0].lastPullAt, 123)
   assert.deepEqual(fs.readdirSync(root), [path.basename(file)])
@@ -31,8 +32,17 @@ test('missing config can be created and existing subscriptions survive updates a
   // Older configurations without pullLimit still use the established default.
   const legacy = JSON.parse(fs.readFileSync(file, 'utf-8'))
   delete legacy[0].pullLimit
+  delete legacy[0].connectorId
+  delete legacy[0].syncMode
   fs.writeFileSync(file, JSON.stringify(legacy))
-  assert.equal(manager.get(source.id)?.pullLimit, 1000)
+  const current = manager.get(source.id)
+  assert.equal(current?.pullLimit, 1000)
+  assert.equal(current?.connectorId, 'builtin.http-pull')
+  assert.equal(current?.syncMode, 'scheduled')
+  assert.equal(current?.sessions[0].lastPullAt, 123)
+  assert.ok(current && 'token' in current)
+  assert.equal(current.token, sourceInput.token)
+  assert.equal(fs.readFileSync(file, 'utf8'), JSON.stringify(legacy))
 })
 
 test('corrupt or incompatible config is reported and cannot be replaced by CRUD operations', (t) => {
@@ -68,7 +78,7 @@ test('read failures are not treated as missing config', (t) => {
   assert.throws(() => manager.add(sourceInput))
   readMock.mock.restore()
   assert.equal(fs.readFileSync(file, 'utf-8'), original)
-  assert.equal(manager.get(source.id)?.token, sourceInput.token)
+  assert.deepEqual(manager.get(source.id), source)
 })
 
 for (const failure of ['partial-write', 'rename'] as const) {

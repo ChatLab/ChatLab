@@ -618,6 +618,7 @@ describe('registerSharedRoutes smoke tests', () => {
         loadAll: () => [ds],
         get: (id: string) => (id === ds.id ? ds : null),
         add: (source: Record<string, unknown>) => ({ id: 'new-source', sessions: [], ...source }),
+        addConnector: () => assert.fail('Unexpected connector creation'),
         update: () => null,
         delete: () => false,
         addSessions: () => [],
@@ -627,6 +628,9 @@ describe('registerSharedRoutes smoke tests', () => {
         },
       },
       pullEngine: {
+        isConnectorAvailable: () => false,
+        cancelConnectorPulls: async () => 0,
+        triggerAddedSessions: async () => undefined,
         triggerPull: async () => ({ success: true, newMessageCount: 0 }),
         triggerPullAll: async () => ({ success: true, newMessageCount: 0 }),
         getProgress: () => [],

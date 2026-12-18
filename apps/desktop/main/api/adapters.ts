@@ -91,31 +91,14 @@ export class WorkerImporter implements DataImporter {
 
     const dbPath = path.join(worker.getDbDirectory(), `${sessionId}.db`)
     if (!fs.existsSync(dbPath)) return false
+    // Only a missing file warrants a full pull. Never delete an unreadable or locked database.
+    const db = openDatabase(sessionId, true)
+    if (!db) return false
     try {
-      const db = openDatabase(sessionId, true)
-      if (!db) return false
-      const row = db
-        .prepare("SELECT COUNT(*) as cnt FROM sqlite_master WHERE type='table' AND name='message'")
-        .get() as { cnt: number }
-      db.close()
-      if (row.cnt === 0) {
-        this.logger.warn(`[Pull] DB file exists but has no message table: ${sessionId}, removing`)
-        try {
-          fs.unlinkSync(dbPath)
-        } catch {
-          /* ignore */
-        }
-        return false
-      }
+      db.prepare('SELECT 1 FROM message LIMIT 0').get()
       return true
-    } catch {
-      this.logger.warn(`[Pull] Cannot validate DB file: ${sessionId}, removing`)
-      try {
-        fs.unlinkSync(dbPath)
-      } catch {
-        /* ignore */
-      }
-      return false
+    } finally {
+      db.close()
     }
   }
 
@@ -123,6 +106,7 @@ export class WorkerImporter implements DataImporter {
     if (targetSessionId && this.sessionExists(targetSessionId)) {
       return this.incrementalImportFile(targetSessionId, tempFile)
     }
+    if (targetSessionId) return { success: false, newMessageCount: 0, needFullResync: true }
     return this.fullImportFile(tempFile, externalId)
   }
 

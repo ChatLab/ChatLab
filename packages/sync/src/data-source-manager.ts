@@ -10,8 +10,8 @@
 import fs from 'node:fs'
 import * as path from 'path'
 import * as crypto from 'crypto'
-import { NOOP_LOGGER } from './types'
-import type { DataSource, DataSourceUpdatable, ImportSession, SyncLogger } from './types'
+import { HTTP_PULL_CONNECTOR_ID, isConnectorSource, NOOP_LOGGER } from './types'
+import type { ConnectorDataSource, DataSource, DataSourceUpdatable, ImportSession, SyncLogger, SyncMode } from './types'
 
 const CONFIG_FILE = 'data-sources.json'
 
@@ -73,6 +73,11 @@ export class DataSourceManager {
         throw new Error('Invalid data source config format. Restore or repair the file before making changes.')
       }
       for (const ds of parsed) {
+        ds.connectorId ??= HTTP_PULL_CONNECTOR_ID
+        ds.syncMode ??= isConnectorSource(ds) ? 'manual' : 'scheduled'
+        if (isConnectorSource(ds) && (!ds.accountKey?.trim() || !ds.connectorId.trim())) {
+          throw new Error('Missing connector or account identity.')
+        }
         if (!ds.pullLimit) ds.pullLimit = 1000
       }
       return parsed
@@ -120,11 +125,48 @@ export class DataSourceManager {
     const sources = this.loadAll()
     const ds: DataSource = {
       id: generateId('src'),
+      connectorId: HTTP_PULL_CONNECTOR_ID,
+      syncMode: 'scheduled',
       name: partial.name || '',
       baseUrl: normalizeBaseUrl(partial.baseUrl),
       token: partial.token,
       intervalMinutes: partial.intervalMinutes,
       pullLimit: partial.pullLimit || 1000,
+      enabled: true,
+      createdAt: Math.floor(Date.now() / 1000),
+      sessions: [],
+    }
+    sources.push(ds)
+    this.saveAll(sources)
+    return ds
+  }
+
+  // Account identity is immutable: changing it would reuse a different account's cursors and database.
+  addConnector(input: {
+    connectorId: string
+    accountKey: string
+    name?: string
+    syncMode?: SyncMode
+    intervalMinutes: number
+    pullLimit?: number
+  }): ConnectorDataSource {
+    if (
+      !input.accountKey?.trim() ||
+      input.accountKey.includes('\0') ||
+      !input.connectorId?.trim() ||
+      input.connectorId.startsWith('builtin.')
+    ) {
+      throw new Error('Expected an installed connector and a stable account key.')
+    }
+    const sources = this.loadAll()
+    const ds: ConnectorDataSource = {
+      id: generateId('src'),
+      connectorId: input.connectorId,
+      accountKey: input.accountKey,
+      name: input.name || '',
+      syncMode: input.syncMode ?? 'manual',
+      intervalMinutes: input.intervalMinutes,
+      pullLimit: input.pullLimit || 1000,
       enabled: true,
       createdAt: Math.floor(Date.now() / 1000),
       sessions: [],
@@ -140,8 +182,12 @@ export class DataSourceManager {
     if (idx === -1) return null
     const ds = sources[idx]
     if (updates.name !== undefined) ds.name = updates.name
-    if (updates.baseUrl !== undefined) ds.baseUrl = normalizeBaseUrl(updates.baseUrl)
-    if (updates.token !== undefined) ds.token = updates.token
+    if (isConnectorSource(ds)) {
+      if (updates.syncMode === 'manual' || updates.syncMode === 'scheduled') ds.syncMode = updates.syncMode
+    } else {
+      if (updates.baseUrl !== undefined) ds.baseUrl = normalizeBaseUrl(updates.baseUrl)
+      if (updates.token !== undefined) ds.token = updates.token
+    }
     if (updates.intervalMinutes !== undefined) ds.intervalMinutes = updates.intervalMinutes
     if (updates.pullLimit !== undefined) ds.pullLimit = updates.pullLimit
     if (updates.enabled !== undefined) ds.enabled = updates.enabled

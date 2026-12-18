@@ -13,11 +13,7 @@ import type { HttpFetcher, DataImporter, SyncNotifier, ImportResult, FetchParams
 import { NOOP_LOGGER } from '@openchatlab/sync'
 import { buildPullUrl } from '@openchatlab/sync'
 import type { DatabaseManager } from '@openchatlab/node-runtime'
-import {
-  DataDirCompatibilityError,
-  getChatLabTempScopeDir,
-  IMPORT_IN_PROGRESS_ERROR_KEY,
-} from '@openchatlab/node-runtime'
+import { getChatLabTempScopeDir, IMPORT_IN_PROGRESS_ERROR_KEY } from '@openchatlab/node-runtime'
 import { streamImport, incrementalImport } from '../import/stream-import'
 
 function getTempFilePath(ext: string): string {
@@ -64,32 +60,13 @@ export class DirectImporter implements DataImporter {
   sessionExists(sessionId: string): boolean {
     const dbPath = this.dbManager.getDbPath(sessionId)
     if (!fs.existsSync(dbPath)) return false
+    // Only a missing file warrants a full pull. Never delete an unreadable or locked database.
+    const db = this.dbManager.openRawSessionDatabase(sessionId, { readonly: true })
     try {
-      const db = this.dbManager.openRawSessionDatabase(sessionId, { readonly: true })
-      const row = db
-        .prepare("SELECT COUNT(*) as cnt FROM sqlite_master WHERE type='table' AND name='message'")
-        .get() as { cnt: number }
-      db.close()
-      if (row.cnt === 0) {
-        this.logger.warn(`[DirectImporter] DB file exists but has no message table: ${sessionId}, removing`)
-        try {
-          fs.unlinkSync(dbPath)
-        } catch {
-          /* ignore */
-        }
-        return false
-      }
+      db.prepare('SELECT 1 FROM message LIMIT 0').get()
       return true
-    } catch (error) {
-      if (error instanceof DataDirCompatibilityError) throw error
-
-      this.logger.warn(`[DirectImporter] Cannot validate DB file: ${sessionId}, removing`)
-      try {
-        fs.unlinkSync(dbPath)
-      } catch {
-        /* ignore */
-      }
-      return false
+    } finally {
+      db.close()
     }
   }
 

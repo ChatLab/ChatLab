@@ -7,9 +7,11 @@
 
 import * as fs from 'fs'
 import * as crypto from 'crypto'
-import { NOOP_LOGGER } from './types'
+import { isConnectorSource, NOOP_LOGGER } from './types'
 import type {
   DataSource,
+  ConnectorDataSource,
+  ConnectorProvider,
   ImportSession,
   HttpFetcher,
   DataImporter,
@@ -42,6 +44,11 @@ export function buildPullUrl(baseUrl: string, remoteSessionId: string, params: F
 export function deriveLocalSessionId(baseUrl: string, remoteSessionId: string): string {
   const hash = crypto.createHash('sha256').update(`${baseUrl}\0${remoteSessionId}`).digest('hex').slice(0, 12)
   return `remote_${hash}`
+}
+
+export function deriveConnectorLocalSessionId(connectorId: string, accountKey: string, remoteSessionId: string) {
+  const hash = crypto.createHash('sha256').update([connectorId, accountKey, remoteSessionId].join('\0')).digest('hex')
+  return 'conn_' + hash.slice(0, 12)
 }
 
 export function parseSyncFromFile(filePath: string): SyncMeta | null {
@@ -184,6 +191,7 @@ function describeSourceUnavailableError(error: unknown): string | null {
 
 export interface PullEngineOptions {
   fetcher: HttpFetcher
+  connector?: ConnectorProvider
   importer: DataImporter
   notifier: SyncNotifier
   dsManager: DataSourceManager
@@ -199,6 +207,12 @@ export interface PullEngineOptions {
 }
 
 export class PullEngine {
+  private readonly connector?: ConnectorProvider
+  private readonly connectorRuns = new Map<
+    string,
+    { sourceId: string; sessionId: string; controller: AbortController; task: Promise<PullSessionResult> }
+  >()
+  private stopping = false
   private fetcher: HttpFetcher
   private importer: DataImporter
   private notifier: SyncNotifier
@@ -206,11 +220,12 @@ export class PullEngine {
   private logger: SyncLogger
   private isImporting: (sessionId: string | undefined) => boolean
   private onSessionImported?: (localSessionId: string) => void
-  private pullingSourceIds = new Set<string>()
+  private batches = new Map<string, { connector: boolean; pending: Map<string, ImportSession> }>()
   private progressMap = new Map<string, PullProgress>()
   private sourceUnavailableLogs = new Map<string, { detail: string; lastLoggedAt: number }>()
 
   constructor(options: PullEngineOptions) {
+    this.connector = options.connector
     this.fetcher = options.fetcher
     this.importer = options.importer
     this.notifier = options.notifier
@@ -224,13 +239,41 @@ export class PullEngine {
     return Array.from(this.progressMap.values())
   }
 
+  isConnectorAvailable(id: string): boolean {
+    return !this.stopping && !!this.connector?.isAvailable(id)
+  }
+
+  async cancelConnectorPulls(sourceId?: string, sessionId?: string) {
+    let queued = 0
+    for (const [id, batch] of this.batches) {
+      if (!batch.connector || (sourceId && sourceId !== id)) continue
+      if (sessionId) {
+        if (batch.pending.delete(sessionId)) queued++
+      } else {
+        queued += batch.pending.size
+        batch.pending.clear()
+      }
+    }
+    const runs = [...this.connectorRuns.values()].filter(
+      (run) => (!sourceId || run.sourceId === sourceId) && (!sessionId || run.sessionId === sessionId)
+    )
+    for (const run of runs) run.controller.abort()
+    await Promise.allSettled(runs.map((run) => run.task))
+    return queued + runs.length
+  }
+
+  stopConnectorPulls() {
+    this.stopping = true
+    return this.connectorRuns.size ? this.cancelConnectorPulls() : undefined
+  }
+
   private async importTempFile(baseUrl: string, sess: ImportSession, tempFile: string): Promise<ImportResult> {
     let targetId = sess.targetSessionId
     if (!targetId) {
       const derived = deriveLocalSessionId(baseUrl, sess.remoteSessionId)
       if (this.importer.sessionExists(derived)) {
         targetId = derived
-        this.logger.info(`[Pull] Reusing existing local session ${derived} for "${sess.name}"`)
+        this.logger.info(`[Pull] Reusing existing local session ${derived} for ${sess.id}`)
       }
     }
 
@@ -240,21 +283,41 @@ export class PullEngine {
 
   private deferRetryableImport(sess: ImportSession, error?: string): PullSessionResult {
     const errMsg = error || 'Import deferred'
-    this.logger.info(`[Pull] Deferring "${sess.name}": ${errMsg}`)
+    this.logger.info(`[Pull] Deferring ${sess.id}: ${errMsg}`)
     this.markProgressDone(sess.id)
     return { success: false, newMessageCount: 0, error: errMsg }
   }
 
   async executePullSession(sourceId: string, ds: DataSource, sess: ImportSession): Promise<PullSessionResult> {
     const currentDs = this.dsManager.get(sourceId)
-    if (!currentDs || !currentDs.sessions.some((s) => s.id === sess.id)) {
-      this.logger.info(`[Pull] Skipping "${sess.name}": session no longer exists`)
+    const current = currentDs?.sessions.find((s) => s.id === sess.id)
+    if (!currentDs || !current) {
+      this.logger.info(`[Pull] Skipping ${sess.id}: session no longer exists`)
       return { success: true, newMessageCount: 0 }
     }
 
+    if (isConnectorSource(currentDs)) {
+      const localId = deriveConnectorLocalSessionId(
+        currentDs.connectorId,
+        currentDs.accountKey,
+        current.remoteSessionId
+      )
+      if (this.stopping) return { success: false, newMessageCount: 0, error: 'CANCELLED' }
+      if (this.connectorRuns.has(localId) || this.isImporting(localId))
+        return { success: false, newMessageCount: 0, error: 'Import in progress' }
+      const controller = new AbortController()
+      const task = this.pullConnector(currentDs, current, localId, controller.signal)
+      this.connectorRuns.set(localId, { sourceId, sessionId: current.id, controller, task })
+      try {
+        return await task
+      } finally {
+        this.connectorRuns.delete(localId)
+      }
+    }
+    if (isConnectorSource(ds)) return { success: false, newMessageCount: 0, error: 'Source changed' }
     const importStatusSessionId = sess.targetSessionId || deriveLocalSessionId(ds.baseUrl, sess.remoteSessionId)
     if (this.isImporting(importStatusSessionId)) {
-      this.logger.info(`[Pull] Skipping "${sess.name}": import in progress`)
+      this.logger.info(`[Pull] Skipping ${sess.id}: import in progress`)
       return { success: false, newMessageCount: 0, error: 'Import in progress' }
     }
 
@@ -278,7 +341,7 @@ export class PullEngine {
 
         try {
           const stat = fs.statSync(tempFile)
-          this.logger.info(`[Pull] "${sess.name}" page ${pageCount}: fetched ${stat.size} bytes`)
+          this.logger.info(`[Pull] ${sess.id} page ${pageCount}: fetched ${stat.size} bytes`)
 
           const sync0 = parseSyncFromFile(tempFile)
           if (stat.size < 1024) {
@@ -290,7 +353,7 @@ export class PullEngine {
               let retryHasMore = false
               for (let ri = 0; ri < retryDelays.length; ri++) {
                 this.logger.info(
-                  `[Pull] "${sess.name}" page ${pageCount} got empty response, retry ${ri + 1}/${retryDelays.length} after ${retryDelays[ri]}ms`
+                  `[Pull] ${sess.id} page ${pageCount} got empty response, retry ${ri + 1}/${retryDelays.length} after ${retryDelays[ri]}ms`
                 )
                 await new Promise((r) => setTimeout(r, retryDelays[ri]))
                 const retryFile = await this.fetcher.fetchToTempFile(ds.baseUrl, sess.remoteSessionId, ds.token, {
@@ -299,7 +362,7 @@ export class PullEngine {
                   limit: ds.pullLimit,
                 })
                 const retryStat = fs.statSync(retryFile)
-                this.logger.info(`[Pull] "${sess.name}" retry ${ri + 1}: fetched ${retryStat.size} bytes`)
+                this.logger.info(`[Pull] ${sess.id} retry ${ri + 1}: fetched ${retryStat.size} bytes`)
                 const retrySync = parseSyncFromFile(retryFile)
                 if (retryStat.size < 1024 && !fileContainsMessages(retryFile) && retrySync?.hasMore === false) {
                   // 空 retry 页也可能只返回服务端 watermark，跳过导入前仍要推进保存游标。
@@ -313,7 +376,7 @@ export class PullEngine {
 
                 if (retryResult.needFullResync && !resyncAttempted) {
                   resyncAttempted = true
-                  this.logger.info(`[Pull] Resetting since=0 for "${sess.name}" full resync`)
+                  this.logger.info(`[Pull] Resetting since=0 for ${sess.id} full resync`)
                   since = 0
                   offset = undefined
                   nextPullSince = 0
@@ -328,7 +391,7 @@ export class PullEngine {
 
                 if (retryResult.needFullResync) {
                   const errMsg = 'Full resync failed'
-                  this.logger.error(`[Pull] Full resync already attempted for "${sess.name}", aborting`)
+                  this.logger.error(`[Pull] Full resync already attempted for ${sess.id}, aborting`)
                   this.dsManager.updateSession(sourceId, sess.id, {
                     lastStatus: 'error',
                     lastNewMessages: totalNewMessages,
@@ -396,7 +459,7 @@ export class PullEngine {
 
           if (result.needFullResync && !resyncAttempted) {
             resyncAttempted = true
-            this.logger.info(`[Pull] Resetting since=0 for "${sess.name}" full resync`)
+            this.logger.info(`[Pull] Resetting since=0 for ${sess.id} full resync`)
             since = 0
             offset = undefined
             nextPullSince = 0
@@ -409,7 +472,7 @@ export class PullEngine {
 
           if (result.needFullResync) {
             const errMsg = 'Full resync failed'
-            this.logger.error(`[Pull] Full resync already attempted for "${sess.name}", aborting`)
+            this.logger.error(`[Pull] Full resync already attempted for ${sess.id}, aborting`)
             this.dsManager.updateSession(sourceId, sess.id, {
               lastStatus: 'error',
               lastNewMessages: totalNewMessages,
@@ -460,7 +523,7 @@ export class PullEngine {
           } else if (sync.nextOffset !== undefined) {
             offset = sync.nextOffset
           } else {
-            this.logger.warn(`[Pull] "${sess.name}" returned hasMore=true without nextSince or nextOffset, stopping`)
+            this.logger.warn(`[Pull] ${sess.id} returned hasMore=true without nextSince or nextOffset, stopping`)
             break
           }
         } catch (importErr) {
@@ -470,7 +533,7 @@ export class PullEngine {
       }
 
       if (pageCount >= MAX_PAGES_PER_PULL) {
-        this.logger.warn(`[Pull] "${sess.name}" reached page limit (${MAX_PAGES_PER_PULL}), data may be incomplete`)
+        this.logger.warn(`[Pull] ${sess.id} reached page limit (${MAX_PAGES_PER_PULL}), data may be incomplete`)
       }
 
       // 保留 overlap 窗口，但成功拉取未观察到更新游标时不能把已保存游标向后移动。
@@ -481,22 +544,12 @@ export class PullEngine {
         lastNewMessages: totalNewMessages,
         lastError: '',
       })
-      if (totalNewMessages > 0) this.notifier.onSessionListChanged()
-      this.notifier.onPullResult(sourceId, sess.id, 'success', `+${totalNewMessages} messages`)
-      this.markProgressDone(sess.id)
-      if (this.onSessionImported && sess.targetSessionId) {
-        try {
-          this.onSessionImported(sess.targetSessionId)
-        } catch (hookErr) {
-          this.logger.warn(`[Pull] onSessionImported hook failed for "${sess.name}": ${hookErr}`)
-        }
-      }
-      return { success: true, newMessageCount: totalNewMessages }
+      return this.completePull(sourceId, sess.id, sess.targetSessionId, totalNewMessages)
     } catch (error: any) {
       const sourceUnavailable = describeSourceUnavailableError(error)
       const errMsg = sourceUnavailable ?? getErrorMessage(error)
       if (!sourceUnavailable) {
-        this.logger.error(`[Pull] Pull failed for "${sess.name}": ${errMsg}`)
+        this.logger.error(`[Pull] Pull failed for ${sess.id}: ${errMsg}`)
       }
       this.markProgressDone(sess.id)
       try {
@@ -518,47 +571,172 @@ export class PullEngine {
     }
   }
 
+  // Files are imported serially; a failed attempt may leave rows, never a partially advanced cursor.
+  private async pullConnector(
+    ds: ConnectorDataSource,
+    sess: ImportSession,
+    localId: string,
+    signal: AbortSignal
+  ): Promise<PullSessionResult> {
+    const progress = { sourceId: ds.id, sessionId: sess.id, sessionName: sess.name, current: 0, pages: 0, done: false }
+    this.progressMap.set(sess.id, progress)
+    try {
+      if (!this.connector || !this.isConnectorAvailable(ds.connectorId)) throw new Error('NOT_INSTALLED')
+      let target = this.importer.sessionExists(localId) ? localId : undefined
+      let cursor = sess.cursor
+      // A partial rebuild must never make the deleted database's old cursor valid again.
+      const restartFull = () => {
+        if (!this.dsManager.updateSession(ds.id, sess.id, { targetSessionId: '', cursor: undefined })) {
+          throw new Error('CANCELLED')
+        }
+        target = undefined
+        cursor = undefined
+        progress.current = 0
+        progress.pages = 0
+      }
+      if (!target && sess.targetSessionId && cursor !== undefined) restartFull()
+      for (;;) {
+        let resync = false
+        let deferred = false
+        try {
+          const result = await this.connector.exportSession(
+            ds,
+            {
+              mode: cursor === undefined ? 'full' : 'incremental',
+              remoteSessionId: sess.remoteSessionId,
+              cursor,
+              limit: ds.pullLimit,
+            },
+            signal,
+            async (file) => {
+              if (signal.aborted || !this.dsManager.get(ds.id)?.sessions.some((s) => s.id === sess.id))
+                throw new Error('CANCELLED')
+              const imported = await this.importer.importFile(file, target, localId)
+              if (!imported.success) {
+                resync = !!imported.needFullResync && cursor !== undefined
+                deferred = !!imported.retryable
+                throw new Error('IMPORT_FAILED')
+              }
+              target = localId
+              progress.current += imported.newMessageCount
+              progress.pages++
+              return imported.newMessageCount
+            }
+          )
+          if (signal.aborted) throw new Error('CANCELLED')
+          const saved = this.dsManager.updateSession(ds.id, sess.id, {
+            targetSessionId: target ?? '',
+            cursor: result.nextCursor ?? cursor,
+            lastPullAt: Math.floor(Date.now() / 1000),
+            lastStatus: 'success',
+            lastError: '',
+            lastNewMessages: progress.current,
+          })
+          if (!saved) throw new Error('CANCELLED')
+          return this.completePull(ds.id, sess.id, progress.pages ? localId : '', progress.current)
+        } catch (error) {
+          if (signal.aborted) throw new Error('CANCELLED')
+          if (deferred) return this.deferRetryableImport(sess, 'Import in progress')
+          if (!resync) throw error
+          restartFull()
+        }
+      }
+    } catch (error) {
+      this.markProgressDone(sess.id)
+      if (error instanceof DataSourceConfigError) throw error
+      const code = getErrorProp(error, 'code')
+      const detail = typeof code === 'string' ? code : getErrorMessage(error)
+      const message = /^[A-Z_]+$/.test(detail) ? detail : 'CONNECTOR_FAILED'
+      if (message === 'CANCELLED') {
+        // The registry may abort the whole source during uninstall, independently of the caller.
+        if (!signal.aborted) this.batches.get(ds.id)?.pending.clear()
+      } else {
+        this.dsManager.updateSession(ds.id, sess.id, {
+          lastStatus: 'error',
+          lastNewMessages: progress.current,
+          lastError: message,
+        })
+        this.logger.error('[Pull] Connector sync failed for ' + ds.id + ': ' + message)
+        this.notifier.onPullResult(ds.id, sess.id, 'error', message)
+      }
+      return { success: false, newMessageCount: 0, error: message }
+    }
+  }
+
+  private completePull(sourceId: string, sessionId: string, targetId: string, newMessageCount: number) {
+    if (newMessageCount > 0) this.notifier.onSessionListChanged()
+    this.notifier.onPullResult(sourceId, sessionId, 'success', '+' + newMessageCount + ' messages')
+    this.markProgressDone(sessionId)
+    if (targetId && this.onSessionImported) {
+      try {
+        this.onSessionImported(targetId)
+      } catch (error) {
+        this.logger.warn('[Pull] onSessionImported hook failed for ' + sessionId + ': ' + error)
+      }
+    }
+    return { success: true, newMessageCount }
+  }
+
   private markProgressDone(sessionId: string): void {
     const p = this.progressMap.get(sessionId)
     if (p) {
       p.done = true
-      setTimeout(() => this.progressMap.delete(sessionId), 5000)
+      setTimeout(() => {
+        if (this.progressMap.get(sessionId) === p) this.progressMap.delete(sessionId)
+      }, 5000)?.unref?.()
     }
   }
 
   async pullAllSessions(ds: DataSource): Promise<void> {
-    if (this.pullingSourceIds.has(ds.id)) {
-      this.logger.info(`[Pull] Skipping pullAllSessions for "${ds.baseUrl}": pull already in progress`)
-      return
+    await this.pullBatch(ds)
+  }
+
+  // One batch per source. New subscriptions can join a running connector without another process.
+  private async pullBatch(ds: DataSource): Promise<{ success: boolean; error?: string }> {
+    if (this.batches.has(ds.id)) {
+      this.logger.info(`[Pull] Skipping pull for ${ds.id}: pull already in progress`)
+      return isConnectorSource(ds) ? { success: false, error: 'Import in progress' } : { success: true }
     }
-    this.pullingSourceIds.add(ds.id)
+    const pending = new Map(ds.sessions.map((session) => [session.id, session]))
+    this.batches.set(ds.id, { connector: isConnectorSource(ds), pending })
     try {
+      const errors: string[] = []
       let sourceUnavailable = false
-      for (let index = 0; index < ds.sessions.length; index++) {
-        const sess = ds.sessions[index]
+      for (const sess of pending.values()) {
+        pending.delete(sess.id)
         const result = await this.executePullSession(ds.id, ds, sess)
+        if (!result.success && result.error) {
+          errors.push(
+            isConnectorSource(ds) && ds.sessions.length === 1 ? result.error : `${sess.name}: ${result.error}`
+          )
+        }
         if (result.sourceUnavailable && result.error) {
           sourceUnavailable = true
-          this.markRemainingSessionsSourceUnavailable(ds, index + 1, result.error)
-          this.logSourceUnavailable(ds, result.error, ds.sessions.length - index)
+          this.markRemainingSessionsSourceUnavailable(ds.id, pending.values(), result.error)
+          this.logSourceUnavailable(ds, result.error, pending.size + 1)
           break
         }
       }
       if (!sourceUnavailable) this.sourceUnavailableLogs.delete(ds.id)
+      return errors.length ? { success: false, error: errors.join('; ') } : { success: true }
     } finally {
-      this.pullingSourceIds.delete(ds.id)
+      this.batches.delete(ds.id)
     }
   }
 
-  private markRemainingSessionsSourceUnavailable(ds: DataSource, startIndex: number, detail: string): void {
-    for (const sess of ds.sessions.slice(startIndex)) {
+  private markRemainingSessionsSourceUnavailable(
+    sourceId: string,
+    remaining: Iterable<ImportSession>,
+    detail: string
+  ): void {
+    for (const sess of remaining) {
       // Status-only update: do not write lastPullAt from this (possibly stale)
       // snapshot, or it could overwrite a newer cursor written by a concurrent pull.
-      this.dsManager.updateSession(ds.id, sess.id, {
+      this.dsManager.updateSession(sourceId, sess.id, {
         lastStatus: 'error',
         lastError: detail,
       })
-      this.notifier.onPullResult(ds.id, sess.id, 'error', detail)
+      this.notifier.onPullResult(sourceId, sess.id, 'error', detail)
       this.markProgressDone(sess.id)
     }
   }
@@ -570,7 +748,24 @@ export class PullEngine {
       return
     }
     this.sourceUnavailableLogs.set(ds.id, { detail, lastLoggedAt: now })
-    this.logger.warn(`[Pull] Source ${ds.baseUrl} unavailable: ${detail}, skipped ${affectedSessions} sessions`)
+    this.logger.warn(`[Pull] Source ${ds.id} unavailable: ${detail}, skipped ${affectedSessions} sessions`)
+  }
+
+  // A connector shares one working directory across its subscriptions. Keep HTTP discovery pulls independent.
+  async triggerAddedSessions(sourceId: string, added: Array<{ id: string }>): Promise<void> {
+    const ds = this.dsManager.get(sourceId)
+    if (!ds || !added.length) return
+    if (isConnectorSource(ds)) {
+      const ids = new Set(added.map((session) => session.id))
+      const sessions = ds.sessions.filter((session) => ids.has(session.id))
+      const running = this.batches.get(sourceId)
+      if (running) {
+        for (const session of sessions) running.pending.set(session.id, session)
+        return
+      }
+      return this.pullAllSessions({ ...ds, sessions })
+    }
+    await Promise.all(added.map((session) => this.triggerPull(sourceId, session.id)))
   }
 
   async triggerPull(sourceId: string, sessionId?: string): Promise<{ success: boolean; error?: string }> {
@@ -580,39 +775,14 @@ export class PullEngine {
     if (sessionId) {
       const sess = ds.sessions.find((s) => s.id === sessionId)
       if (!sess) return { success: false, error: 'Session not found' }
+      if (isConnectorSource(ds)) return this.pullBatch({ ...ds, sessions: [sess] })
       const result = await this.executePullSession(sourceId, ds, sess)
       if (result.sourceUnavailable && result.error) this.logSourceUnavailable(ds, result.error, 1)
       if (result.success) this.sourceUnavailableLogs.delete(ds.id)
       return { success: result.success, error: result.error }
     }
 
-    if (this.pullingSourceIds.has(sourceId)) {
-      this.logger.info(`[Pull] Skipping triggerPull for source ${sourceId}: pull already in progress`)
-      return { success: true }
-    }
-    this.pullingSourceIds.add(sourceId)
-    try {
-      const errors: string[] = []
-      let sourceUnavailable = false
-      for (let index = 0; index < ds.sessions.length; index++) {
-        const sess = ds.sessions[index]
-        const result = await this.executePullSession(sourceId, ds, sess)
-        if (!result.success && result.error) errors.push(`${sess.name}: ${result.error}`)
-        if (result.sourceUnavailable && result.error) {
-          sourceUnavailable = true
-          this.markRemainingSessionsSourceUnavailable(ds, index + 1, result.error)
-          this.logSourceUnavailable(ds, result.error, ds.sessions.length - index)
-          break
-        }
-      }
-      if (!sourceUnavailable) this.sourceUnavailableLogs.delete(ds.id)
-      if (errors.length > 0) {
-        return { success: false, error: errors.join('; ') }
-      }
-      return { success: true }
-    } finally {
-      this.pullingSourceIds.delete(sourceId)
-    }
+    return this.pullBatch(ds)
   }
 
   async triggerPullAll(sourceId: string): Promise<{ success: boolean; error?: string }> {
