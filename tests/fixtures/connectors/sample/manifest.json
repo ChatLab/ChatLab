@@ -1,0 +1,12 @@
+{
+  "apiVersion": "1",
+  "id": "example.sample",
+  "version": "1.0.0",
+  "name": { "en-US": "Sample connector" },
+  "platforms": ["sample"],
+  "os": ["darwin", "win32", "linux"],
+  "transport": "stdio",
+  "runtime": { "type": "node", "entry": "entry.mjs" },
+  "capabilities": { "incrementalSync": true, "cancel": true },
+  "permissions": []
+}

@@ -4,7 +4,17 @@ import { join, resolve } from 'node:path'
 
 export const CHATLAB_TEMP_ROOT_ENV = 'CHATLAB_TEMP_ROOT'
 
-const CHATLAB_TEMP_SCOPES = new Set(['tests', 'runtime', 'imports', 'merge', 'sync', 'parser', 'build', 'bench'])
+const CHATLAB_TEMP_SCOPES = new Set([
+  'tests',
+  'runtime',
+  'imports',
+  'merge',
+  'sync',
+  'connectors',
+  'parser',
+  'build',
+  'bench',
+])
 
 export function resolveChatLabTempRoot(env = process.env) {
   const configured = env[CHATLAB_TEMP_ROOT_ENV]?.trim()

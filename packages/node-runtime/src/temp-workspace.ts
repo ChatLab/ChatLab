@@ -4,9 +4,28 @@ import * as path from 'node:path'
 
 export const CHATLAB_TEMP_ROOT_ENV = 'CHATLAB_TEMP_ROOT'
 
-const CHATLAB_TEMP_SCOPES = new Set(['tests', 'runtime', 'imports', 'merge', 'sync', 'parser', 'build', 'bench'])
+const CHATLAB_TEMP_SCOPES = new Set([
+  'tests',
+  'runtime',
+  'imports',
+  'merge',
+  'sync',
+  'connectors',
+  'parser',
+  'build',
+  'bench',
+])
 
-export type ChatLabTempScope = 'tests' | 'runtime' | 'imports' | 'merge' | 'sync' | 'parser' | 'build' | 'bench'
+export type ChatLabTempScope =
+  | 'tests'
+  | 'runtime'
+  | 'imports'
+  | 'merge'
+  | 'sync'
+  | 'connectors'
+  | 'parser'
+  | 'build'
+  | 'bench'
 
 export interface ChatLabTempRootOptions {
   env?: NodeJS.ProcessEnv

@@ -15,6 +15,9 @@ export {
   resolveChatLabTempRoot,
 } from './temp-workspace'
 export type { ChatLabTempRootOptions, ChatLabTempScope } from './temp-workspace'
+export { ConnectorService } from './connectors/connector-service'
+export { inspectConnector, ConnectorError } from './connectors/manifest'
+export type { ConnectorOptions, ConnectorProgress } from './connectors/stdio-client'
 
 // Import data writing + perf logging + streaming importer + incremental importer
 export {
