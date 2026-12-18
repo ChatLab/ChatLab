@@ -21,17 +21,20 @@ export interface ImportSession {
   name: string
   remoteSessionId: string
   targetSessionId: string
+  cursor?: string
   lastPullAt: number
   lastStatus: 'idle' | 'success' | 'error'
   lastError: string
   lastNewMessages: number
 }
 
-export interface DataSource {
+export const HTTP_PULL_CONNECTOR_ID = 'builtin.http-pull'
+export type SyncMode = 'manual' | 'scheduled'
+
+interface SourceSettings {
   id: string
   name: string
-  baseUrl: string
-  token: string
+  syncMode: SyncMode
   intervalMinutes: number
   pullLimit: number
   enabled: boolean
@@ -39,8 +42,25 @@ export interface DataSource {
   sessions: ImportSession[]
 }
 
+export interface HttpDataSource extends SourceSettings {
+  connectorId: typeof HTTP_PULL_CONNECTOR_ID
+  baseUrl: string
+  token: string
+}
+
+export interface ConnectorDataSource extends SourceSettings {
+  connectorId: string
+  accountKey: string
+}
+
+export type DataSource = HttpDataSource | ConnectorDataSource
+
+export function isConnectorSource(source: DataSource): source is ConnectorDataSource {
+  return source.connectorId !== HTTP_PULL_CONNECTOR_ID
+}
+
 export type DataSourceUpdatable = Partial<
-  Pick<DataSource, 'name' | 'baseUrl' | 'token' | 'intervalMinutes' | 'pullLimit' | 'enabled'>
+  Pick<HttpDataSource, 'name' | 'baseUrl' | 'token' | 'syncMode' | 'intervalMinutes' | 'pullLimit' | 'enabled'>
 >
 
 // ==================== Remote Discovery ====================
@@ -105,11 +125,23 @@ export interface PullSessionResult {
 }
 
 export interface PullProgress {
+  sourceId?: string
   sessionId: string
   sessionName: string
   current: number
   pages: number
   done: boolean
+}
+
+// The host owns the per-page workspaces and must stop the producer before invoking the writer.
+export interface ConnectorProvider {
+  isAvailable(id: string): boolean
+  exportSession(
+    source: ConnectorDataSource,
+    request: { remoteSessionId: string; mode: 'full' | 'incremental'; cursor?: string; limit: number },
+    signal: AbortSignal,
+    write: (file: string) => Promise<number>
+  ): Promise<{ nextCursor?: string; newMessageCount: number }>
 }
 
 /**

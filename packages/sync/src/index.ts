@@ -6,12 +6,15 @@
  * pull engine, and scheduler.
  */
 
-export { NOOP_LOGGER } from './types'
+export { NOOP_LOGGER, HTTP_PULL_CONNECTOR_ID, isConnectorSource } from './types'
 
 export type {
   ApiServerConfig,
   ImportSession,
   DataSource,
+  ConnectorDataSource,
+  ConnectorProvider,
+  SyncMode,
   DataSourceUpdatable,
   RemoteSession,
   RemoteSessionDiscoveryPage,
@@ -31,7 +34,13 @@ export type {
 export { ConfigManager } from './config-manager'
 export { DataSourceManager, normalizeBaseUrl } from './data-source-manager'
 export { buildRemoteSessionsUrl, parseRemoteSessionsResponse } from './discovery'
-export { PullEngine, buildPullUrl, deriveLocalSessionId, parseSyncFromFile } from './pull-engine'
+export {
+  PullEngine,
+  buildPullUrl,
+  deriveLocalSessionId,
+  deriveConnectorLocalSessionId,
+  parseSyncFromFile,
+} from './pull-engine'
 export type { PullEngineOptions } from './pull-engine'
 export { initScheduler, stopAllTimers, stopTimer, reloadTimer } from './scheduler'
 export type { SchedulerOptions } from './scheduler'

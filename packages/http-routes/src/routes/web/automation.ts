@@ -74,18 +74,40 @@ export function registerAutomationRoutes(server: FastifyInstance, ctx: Automatio
     }
   })
 
-  server.get('/_web/automation/data-sources', async (_request, reply) => {
+  server.get<{ Querystring: { kind?: string } }>('/_web/automation/data-sources', async (request, reply) => {
     const automation = requireAutomation(ctx)
     if (!automation) return reply.code(404).send({ error: 'Automation is not enabled' })
-    return automation.dsManager.loadAll()
+    // The existing settings panel only understands HTTP credentials and URLs.
+    const local = request.query.kind === 'connector'
+    return automation.dsManager.loadAll().filter((source) => !!source.accountKey === local)
   })
 
   server.post<{
-    Body: { name?: string; baseUrl: string; token: string; intervalMinutes: number; pullLimit?: number }
+    Body: { name?: string; intervalMinutes: number; pullLimit?: number } & (
+      | { baseUrl: string; token: string }
+      | { connectorId: string; accountKey: string; allowRun?: boolean; syncMode?: 'manual' | 'scheduled' }
+    )
   }>('/_web/automation/data-sources', async (request, reply) => {
     const automation = requireAutomation(ctx)
     if (!automation) return reply.code(404).send({ error: 'Automation is not enabled' })
-    const ds = automation.dsManager.add(request.body)
+    const body = request.body
+    if ('connectorId' in body) {
+      if (body.allowRun !== true) return reply.code(403).send({ error: 'Connector execution requires confirmation' })
+      if (!automation.pullEngine.isConnectorAvailable(body.connectorId))
+        return reply.code(404).send({ error: 'Connector not installed' })
+      if (
+        typeof body.accountKey !== 'string' ||
+        !body.accountKey.trim() ||
+        body.accountKey.includes('\0') ||
+        !Number.isSafeInteger(body.intervalMinutes) ||
+        body.intervalMinutes < 1 ||
+        (body.syncMode !== undefined && body.syncMode !== 'scheduled' && body.syncMode !== 'manual')
+      ) {
+        return reply.code(400).send({ error: 'Invalid connector source' })
+      }
+      return automation.dsManager.addConnector(body)
+    }
+    const ds = automation.dsManager.add(body)
     automation.reloadTimer?.((ds as { id: string }).id)
     return ds
   })
@@ -99,12 +121,14 @@ export function registerAutomationRoutes(server: FastifyInstance, ctx: Automatio
       intervalMinutes?: number
       pullLimit?: number
       enabled?: boolean
+      syncMode?: 'manual' | 'scheduled'
     }
   }>('/_web/automation/data-sources/:id', async (request, reply) => {
     const automation = requireAutomation(ctx)
     if (!automation) return reply.code(404).send({ error: 'Automation is not enabled' })
     const ds = automation.dsManager.update(request.params.id, request.body)
     if (!ds) return reply.code(404).send({ error: 'Data source not found' })
+    if (request.body.enabled === false) await automation.pullEngine.cancelConnectorPulls(request.params.id)
     automation.reloadTimer?.((ds as { id: string }).id)
     return ds
   })
@@ -113,6 +137,7 @@ export function registerAutomationRoutes(server: FastifyInstance, ctx: Automatio
     const automation = requireAutomation(ctx)
     if (!automation) return reply.code(404).send({ error: 'Automation is not enabled' })
     automation.stopTimer?.(request.params.id)
+    await automation.pullEngine.cancelConnectorPulls(request.params.id)
     const ok = automation.dsManager.delete(request.params.id)
     if (!ok) return reply.code(404).send({ error: 'Data source not found' })
     return { success: true }
@@ -129,9 +154,7 @@ export function registerAutomationRoutes(server: FastifyInstance, ctx: Automatio
       return reply.code(404).send({ error: 'Data source not found' })
     }
     automation.reloadTimer?.(request.params.id, true)
-    for (const sess of added as Array<{ id: string }>) {
-      void automation.pullEngine.triggerPull(request.params.id, sess.id).catch(() => undefined)
-    }
+    void automation.pullEngine.triggerAddedSessions(request.params.id, added).catch(() => undefined)
     return added
   })
 
@@ -141,6 +164,7 @@ export function registerAutomationRoutes(server: FastifyInstance, ctx: Automatio
   }>('/_web/automation/data-sources/:id/sessions/:sessId', async (request, reply) => {
     const automation = requireAutomation(ctx)
     if (!automation) return reply.code(404).send({ error: 'Automation is not enabled' })
+    await automation.pullEngine.cancelConnectorPulls(request.params.id, request.params.sessId)
     const removed = automation.dsManager.removeSession(request.params.id, request.params.sessId)
     if (!removed) return reply.code(404).send({ error: 'Session not found' })
     automation.reloadTimer?.(request.params.id)
@@ -164,6 +188,17 @@ export function registerAutomationRoutes(server: FastifyInstance, ctx: Automatio
     if (!automation) return reply.code(404).send({ error: 'Automation is not enabled' })
     return automation.pullEngine.triggerPullAll(request.params.id)
   })
+
+  server.post<{ Params: { id: string }; Body: { sessionId?: string } }>(
+    '/_web/automation/data-sources/:id/cancel',
+    async (request, reply) => {
+      const automation = requireAutomation(ctx)
+      if (!automation?.dsManager.get(request.params.id)?.accountKey)
+        return reply.code(404).send({ error: 'Connector source not found' })
+      const stopped = await automation.pullEngine.cancelConnectorPulls(request.params.id, request.body?.sessionId)
+      return { success: true, stopped }
+    }
+  )
 
   server.get('/_web/automation/sync-progress', async (_request, reply) => {
     const automation = requireAutomation(ctx)

@@ -273,9 +273,8 @@ export async function stopHttpServer(): Promise<void> {
   if (!server) return
 
   try {
-    await server.close()
+    await Promise.all([cleanupSync(), server.close()])
   } finally {
-    cleanupSync()
     if (aiChatManager) {
       aiChatManager.close()
       aiChatManager = null

@@ -6,22 +6,29 @@
 
 import type { FastifyInstance } from 'fastify'
 import type { DatabaseManager } from '@openchatlab/node-runtime'
-import { PreferencesManager, createDatabaseManagerAdapter, ownerProfileService } from '@openchatlab/node-runtime'
+import {
+  appLogger,
+  ConnectorSyncProvider,
+  PreferencesManager,
+  createDatabaseManagerAdapter,
+  ownerProfileService,
+} from '@openchatlab/node-runtime'
 import type { PathProvider } from '@openchatlab/core'
 import { DataSourceManager, PullEngine, initScheduler, stopAllTimers, reloadTimer, stopTimer } from '@openchatlab/sync'
 import type { SyncLogger } from '@openchatlab/sync'
 import { registerAutomationRoutes } from '@openchatlab/http-routes'
 import type { AutomationRouteContext } from '@openchatlab/http-routes'
 import { NodeFetcher, DirectImporter, NoopNotifier } from './adapters'
+import { getVersion } from '../version'
 
 export interface SyncRouteContext {
   automation: AutomationRouteContext
 }
 
 const syncLogger: SyncLogger = {
-  info: (msg) => console.log(`[Sync] ${msg}`),
-  warn: (msg) => console.warn(`[Sync] ${msg}`),
-  error: (msg, err?) => console.error(`[Sync] ${msg}`, err ?? ''),
+  info: (msg) => appLogger.info('sync', msg),
+  warn: (msg) => appLogger.warn('sync', msg),
+  error: (msg, err) => appLogger.error('sync', msg, err),
 }
 
 let dsManager: DataSourceManager | null = null
@@ -46,6 +53,11 @@ export function initSync(
 
   pullEngine = new PullEngine({
     fetcher,
+    connector: new ConnectorSyncProvider(pathProvider.getSystemDir(), {
+      platform: 'cli-web',
+      appVersion: getVersion(),
+      locale: Intl.DateTimeFormat().resolvedOptions().locale,
+    }),
     importer,
     notifier,
     dsManager,
@@ -54,7 +66,7 @@ export function initSync(
       preferences.invalidateCache()
       const result = ownerProfileService.tryApplyOwnerProfile(sessionAdapter, preferences, localSessionId)
       if (result.applied) {
-        syncLogger.info(`[Pull] Applied owner profile to session ${localSessionId} (owner: ${result.ownerId})`)
+        syncLogger.info(`[Pull] Applied owner profile to session ${localSessionId}`)
       }
     },
   })
@@ -77,8 +89,9 @@ export function initSync(
   })
 }
 
-export function cleanupSync(): void {
+export async function cleanupSync(): Promise<void> {
   stopAllTimers()
+  await pullEngine?.stopConnectorPulls()
   dsManager = null
   pullEngine = null
 }

@@ -50,6 +50,8 @@ async function withImmediateTimers<T>(fn: () => Promise<T>): Promise<T> {
 function createDataSource(): DataSource {
   return {
     id: 'ds_test',
+    connectorId: 'builtin.http-pull',
+    syncMode: 'scheduled',
     name: 'Test Source',
     baseUrl: 'http://example.test/api/v1',
     token: '',
@@ -149,6 +151,89 @@ function createEngine(options: {
 }
 
 describe('PullEngine', () => {
+  it('runs subscriptions added during a manual pull and cancels only the selected session', async (t) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chatlab-pull-queue-'))
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+    const dsManager = new DataSourceManager(root)
+    const { id } = dsManager.addConnector({ connectorId: 'example.sample', accountKey: 'account', intervalMinutes: 1 })
+    const engine = new PullEngine({
+      dsManager,
+      fetcher: { fetchToTempFile: async () => assert.fail('Unexpected HTTP request') },
+      notifier: { onSessionListChanged: () => undefined, onPullResult: () => undefined },
+      importer: { sessionExists: () => false, importFile: async () => assert.fail('Unexpected write') },
+      connector: {
+        isAvailable: () => true,
+        async exportSession(_source, request, signal) {
+          if (request.remoteSessionId === 'first') {
+            await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }))
+          }
+          return { newMessageCount: 0, nextCursor: 'complete' }
+        },
+      },
+    })
+    const first = dsManager.addSessions(id, [{ name: 'First', remoteSessionId: 'first' }])
+    const batch = engine.triggerAddedSessions(id, first)
+    const next = dsManager.addSessions(id, [
+      { name: 'Second', remoteSessionId: 'second' },
+      { name: 'Third', remoteSessionId: 'third' },
+    ])
+    const added = engine.triggerAddedSessions(id, next)
+    await engine.cancelConnectorPulls(id, next[0].id)
+    await engine.cancelConnectorPulls(id, first[0].id)
+    await Promise.all([batch, added])
+    assert.deepEqual(
+      dsManager.get(id)!.sessions.map((s) => s.cursor),
+      [undefined, undefined, 'complete']
+    )
+  })
+
+  it('replays an incomplete rebuild after local deletion and checkpoints empty increments without writing', async (t) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chatlab-pull-rebuild-'))
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+    const dsManager = new DataSourceManager(root)
+    const ds = dsManager.addConnector({ connectorId: 'example.sample', accountKey: 'account', intervalMinutes: 1 })
+    const [session] = dsManager.addSessions(ds.id, [{ name: 'Chat', remoteSessionId: 'group' }])
+    dsManager.updateSession(ds.id, session.id, { lastPullAt: 100, targetSessionId: 'deleted', cursor: 'old' })
+    const read = () => dsManager.get(ds.id)!.sessions[0]
+    const imported = new Set<string>()
+    let interrupted = true
+    const pull = () =>
+      new PullEngine({
+        dsManager,
+        fetcher: { fetchToTempFile: async () => assert.fail('Unexpected HTTP request') },
+        notifier: { onSessionListChanged: () => undefined, onPullResult: () => undefined },
+        importer: {
+          sessionExists: () => imported.size > 0,
+          importFile: async (file) => {
+            if (file === 'part2' && interrupted) return { success: false, newMessageCount: 0 }
+            const before = imported.size
+            imported.add(file)
+            return { success: true, newMessageCount: imported.size - before }
+          },
+        },
+        connector: {
+          isAvailable: () => true,
+          async exportSession(_source, request, _signal, write) {
+            if (request.mode === 'incremental') return { newMessageCount: 0, nextCursor: 'empty' }
+            const newMessageCount = (await write('part1')) + (await write('part2'))
+            return { newMessageCount, nextCursor: 'complete' }
+          },
+        },
+      }).triggerPull(ds.id, session.id)
+
+    assert.equal((await pull()).success, false)
+    assert.deepEqual([...imported], ['part1'])
+    assert.equal(read().lastPullAt, 100)
+    interrupted = false
+    assert.equal((await pull()).success, true)
+    assert.deepEqual([...imported], ['part1', 'part2'])
+    assert.equal(read().cursor, 'complete')
+    assert.equal(read().lastNewMessages, 1)
+    assert.equal((await pull()).success, true)
+    assert.equal(read().cursor, 'empty')
+    assert.equal(read().lastNewMessages, 0)
+  })
+
   it('config write failure reports failure without advancing the cursor or leaving progress running', async (t) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chatlab-pull-config-'))
     t.after(() => fs.rmSync(root, { recursive: true, force: true }))
@@ -604,7 +689,7 @@ describe('PullEngine', () => {
 
     assert.deepEqual(fetchCalls, ['remote_a'])
     assert.equal(warns.length, 1)
-    assert.match(warns[0], /Source http:\/\/example\.test\/api\/v1 unavailable: ECONNREFUSED 127\.0\.0\.1:5031/)
+    assert.ok(!warns[0].includes('example.test'))
     assert.match(warns[0], /skipped 3 sessions/)
     assert.deepEqual(errors, [])
     assert.deepEqual(

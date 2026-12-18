@@ -30,6 +30,9 @@ async function createFixture(t: TestContext) {
     fs.rmSync(settingsDir, { recursive: true, force: true })
   })
   const pullEngine: AutomationRouteContext['pullEngine'] = {
+    isConnectorAvailable: () => false,
+    cancelConnectorPulls: async () => 0,
+    triggerAddedSessions: async () => {},
     triggerPull: async () => ({ success: true, newMessageCount: 0 }),
     triggerPullAll: async () => ({ success: true, newMessageCount: 0 }),
     getProgress: () => [],
