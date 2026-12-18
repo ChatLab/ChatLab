@@ -196,7 +196,8 @@ export default defineConfig({
     host: '127.0.0.1',
     port: 3100,
     proxy: {
-      '/_web': `http://127.0.0.1:${BACKEND_PORT}`,
+      // Connector management compares the browser's Origin with Host, including the dev server port.
+      '/_web': { target: `http://127.0.0.1:${BACKEND_PORT}`, changeOrigin: false },
       '/api': `http://127.0.0.1:${BACKEND_PORT}`,
       '/_proxy/chatlab.fun': {
         target: 'https://chatlab.fun',

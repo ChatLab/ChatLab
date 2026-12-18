@@ -36,7 +36,7 @@
     "next": "次へ",
     "failed": "コネクターの操作に失敗しました。もう一度お試しください。",
     "errors": {
-      "LOCAL_ONLY": "ChatLab を実行中の端末でインストールしてください。",
+      "LOCAL_ONLY": "コネクターのインストールや削除は、ChatLab を実行中の端末で行ってください。",
       "ALREADY_INSTALLED": "インストール済みです。",
       "ALREADY_CONNECTED": "接続済みです。「同期を管理」でチャットを変更してください。",
       "INVALID_PACKAGE": "有効な .clb-plugin ファイルを選択してください。",

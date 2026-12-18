@@ -36,7 +36,7 @@
     "next": "Next",
     "failed": "Connector operation failed. Try again.",
     "errors": {
-      "LOCAL_ONLY": "Install locally on the device running ChatLab.",
+      "LOCAL_ONLY": "Install or uninstall connectors on the device running ChatLab.",
       "ALREADY_INSTALLED": "Connector already installed.",
       "ALREADY_CONNECTED": "Account already connected. Edit chats in Manage sync.",
       "INVALID_PACKAGE": "Select a valid .clb-plugin file.",
