@@ -61,6 +61,38 @@ input.on('line', async (line) => {
         chatlabFormatVersions: ['0.0.2'],
       },
     })
+  } else if (method === 'preflight' && manifest.capabilities.preflight) {
+    send({
+      id,
+      result: {
+        status: 'ready',
+        checks: [],
+        dynamicOptions: { accounts: [{ value: 'work', label: { 'en-US': 'Work' } }] },
+      },
+    })
+  } else if (method === 'setup.step' && manifest.capabilities.setup) {
+    send({
+      id,
+      result:
+        params.action === 'start'
+          ? {
+              status: 'form',
+              stepId: 'verify',
+              title: { 'en-US': 'Verify' },
+              fields: [{ type: 'secret', key: 'code', label: { 'en-US': 'Code' }, required: true }],
+            }
+          : {
+              status: 'done',
+              accountKey: params.context.config.accountKey,
+              secretsPatch: { credential: params.input.code },
+            },
+    })
+  } else if (
+    manifest.capabilities.setup &&
+    (method === 'sessions.list' || method === 'session.export') &&
+    !params.context.secrets.credential
+  ) {
+    send({ id, error: { code: -32801, message: 'Authorization required' } })
   } else if (method === 'sessions.list') {
     send({ id, result: { sessions: sessions.filter((s) => s.name.includes(params.query?.keyword ?? '')) } })
   } else if (method === 'session.export') {

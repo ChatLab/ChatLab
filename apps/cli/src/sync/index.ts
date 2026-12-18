@@ -51,13 +51,14 @@ export function initSync(
   const sessionAdapter = createDatabaseManagerAdapter(dbManager)
   const preferences = new PreferencesManager(pathProvider.getSystemDir())
 
+  const connectors = new ConnectorSyncProvider(pathProvider.getSystemDir(), {
+    platform: 'cli-web',
+    appVersion: getVersion(),
+    locale: Intl.DateTimeFormat().resolvedOptions().locale,
+  })
   pullEngine = new PullEngine({
     fetcher,
-    connector: new ConnectorSyncProvider(pathProvider.getSystemDir(), {
-      platform: 'cli-web',
-      appVersion: getVersion(),
-      locale: Intl.DateTimeFormat().resolvedOptions().locale,
-    }),
+    connector: connectors,
     importer,
     notifier,
     dsManager,
@@ -73,6 +74,7 @@ export function initSync(
 
   registerAutomationRoutes(server, {
     automation: {
+      connectors,
       dsManager,
       pullEngine,
       serverInfo,

@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify'
 import type { AutomationRouteHostContext } from '../../context/automation'
+import { registerConnectorRoutes } from './connectors'
 
 function requireAutomation(ctx: AutomationRouteHostContext) {
   return ctx.automation ?? null
@@ -62,6 +63,7 @@ function parseRemoteSessionsResponse(body: string): {
 }
 
 export function registerAutomationRoutes(server: FastifyInstance, ctx: AutomationRouteHostContext): void {
+  if (ctx.automation?.connectors) registerConnectorRoutes(server, ctx.automation, ctx.automation.connectors)
   server.get('/_web/automation/config', async (_request, reply) => {
     const automation = requireAutomation(ctx)
     if (!automation?.serverInfo) return reply.code(404).send({ error: 'Automation is not enabled' })
@@ -78,6 +80,8 @@ export function registerAutomationRoutes(server: FastifyInstance, ctx: Automatio
     const automation = requireAutomation(ctx)
     if (!automation) return reply.code(404).send({ error: 'Automation is not enabled' })
     // The existing settings panel only understands HTTP credentials and URLs.
+    if (request.query.kind === 'all')
+      return automation.dsManager.loadAll().map(({ id, sessions }) => ({ id, sessions }))
     const local = request.query.kind === 'connector'
     return automation.dsManager.loadAll().filter((source) => !!source.accountKey === local)
   })
@@ -129,7 +133,7 @@ export function registerAutomationRoutes(server: FastifyInstance, ctx: Automatio
     const ds = automation.dsManager.update(request.params.id, request.body)
     if (!ds) return reply.code(404).send({ error: 'Data source not found' })
     if (request.body.enabled === false) await automation.pullEngine.cancelConnectorPulls(request.params.id)
-    automation.reloadTimer?.((ds as { id: string }).id)
+    automation.reloadTimer?.(request.params.id, !!(ds as { accountKey?: string }).accountKey)
     return ds
   })
 
@@ -137,8 +141,10 @@ export function registerAutomationRoutes(server: FastifyInstance, ctx: Automatio
     const automation = requireAutomation(ctx)
     if (!automation) return reply.code(404).send({ error: 'Automation is not enabled' })
     automation.stopTimer?.(request.params.id)
+    const wasConnector = automation.dsManager.get(request.params.id)?.accountKey
     await automation.pullEngine.cancelConnectorPulls(request.params.id)
     const ok = automation.dsManager.delete(request.params.id)
+    if (ok && wasConnector) automation.connectors?.saveCredentials(request.params.id)
     if (!ok) return reply.code(404).send({ error: 'Data source not found' })
     return { success: true }
   })
@@ -167,7 +173,7 @@ export function registerAutomationRoutes(server: FastifyInstance, ctx: Automatio
     await automation.pullEngine.cancelConnectorPulls(request.params.id, request.params.sessId)
     const removed = automation.dsManager.removeSession(request.params.id, request.params.sessId)
     if (!removed) return reply.code(404).send({ error: 'Session not found' })
-    automation.reloadTimer?.(request.params.id)
+    automation.reloadTimer?.(request.params.id, !!automation.dsManager.get(request.params.id)?.accountKey)
     if (request.query.deleteData === 'true' && removed.targetSessionId) {
       automation.deleteSessionData?.(removed.targetSessionId)
     }

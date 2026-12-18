@@ -118,7 +118,7 @@ export class ConnectorRegistry {
   // A CLI and a desktop host can share the same installation. Only a worker's own host stops it.
   async withConnector<T>(
     id: string,
-    options: Omit<ConnectorOptions, 'directory'>,
+    options: Omit<ConnectorOptions, 'directory'> & { checksum?: string },
     run: (service: ConnectorService) => Promise<T>
   ) {
     const { directory, runs, stop } = this.paths(id)
@@ -126,6 +126,7 @@ export class ConnectorRegistry {
     const entry = withFileLock(this.index, () => {
       const item = this.list().find((item) => item.id === id)
       if (!item?.enabled) throw new ConnectorError('NOT_INSTALLED')
+      if (options.checksum && options.checksum !== item.checksum) throw new ConnectorError('PACKAGE_CHANGED')
       if (!fs.lstatSync(directory, { throwIfNoEntry: false })?.isDirectory())
         throw new ConnectorError('PACKAGE_CHANGED')
       prepareRuns(runs, stop)

@@ -4,7 +4,7 @@ import { optimizer, platform } from '@electron-toolkit/utils'
 import { checkUpdate } from './update/manager'
 import mainIpcMain, { cleanup } from './ipc'
 import { startInternalServer, stopInternalServer, registerInternalApiIpc } from './internal-api/server'
-import { getDataSourceManager, getPullEngine, stopConnectorSync } from './ipc/api'
+import { getConnectors, getDataSourceManager, getPullEngine, stopConnectorSync } from './ipc/api'
 import { getPathProvider } from './paths/provider'
 import { initAnalytics } from './analytics'
 import { logger } from './logger'
@@ -82,7 +82,7 @@ class MainProcess {
       if (process.platform === 'win32') app.setAppUserModelId(app.getName())
 
       try {
-        await startInternalServer(getPathProvider(), { getDataSourceManager, getPullEngine })
+        await startInternalServer(getPathProvider(), { getConnectors, getDataSourceManager, getPullEngine })
         registerInternalApiIpc()
         console.log('[Main] Internal API Server ready')
       } catch (error) {

@@ -106,7 +106,7 @@ function outputBytes(dir: string): number {
 export async function callConnector(
   pkg: ConnectorPackage,
   opts: ConnectorOptions,
-  method: 'sessions.list' | 'session.export',
+  method: 'sessions.list' | 'session.export' | 'preflight' | 'setup.step',
   params: Record<string, unknown>
 ) {
   const { signal, stopTimeoutMs = 5000 } = opts

@@ -135,6 +135,7 @@ export interface PullProgress {
 
 // The host owns the per-page workspaces and must stop the producer before invoking the writer.
 export interface ConnectorProvider {
+  stopSetup?(): Promise<unknown> | undefined
   isAvailable(id: string): boolean
   exportSession(
     source: ConnectorDataSource,

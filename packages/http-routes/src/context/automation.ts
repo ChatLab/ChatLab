@@ -1,10 +1,12 @@
 export interface AutomationDataSourceLike {
   id: string
+  connectorId?: string
   accountKey?: string
   sessions: Array<{ id: string; targetSessionId?: string | null }>
 }
 
 export interface AutomationRouteContext {
+  connectors?: import('@openchatlab/node-runtime').ConnectorSyncProvider
   dsManager: {
     loadAll: () => AutomationDataSourceLike[]
     get: (id: string) => AutomationDataSourceLike | null | undefined
@@ -15,14 +17,17 @@ export interface AutomationRouteContext {
       intervalMinutes: number
       pullLimit?: number
     }) => unknown
-    addConnector: (source: {
-      name?: string
-      connectorId: string
-      accountKey: string
-      syncMode?: 'manual' | 'scheduled'
-      intervalMinutes: number
-      pullLimit?: number
-    }) => AutomationDataSourceLike
+    addConnector: (
+      source: {
+        name?: string
+        connectorId: string
+        accountKey: string
+        syncMode?: 'manual' | 'scheduled'
+        intervalMinutes: number
+        pullLimit?: number
+      },
+      setup?: { id: string; sessions: { name: string; remoteSessionId: string }[]; once: boolean }
+    ) => AutomationDataSourceLike
     update: (
       id: string,
       updates: {
@@ -44,7 +49,7 @@ export interface AutomationRouteContext {
     cancelConnectorPulls: (sourceId: string, sessionId?: string) => Promise<number>
     triggerAddedSessions: (sourceId: string, sessions: Array<{ id: string }>) => Promise<void>
     triggerPull: (sourceId: string, sessionId?: string) => Promise<unknown>
-    triggerPullAll: (sourceId: string) => Promise<unknown>
+    triggerPullAll: (sourceId: string) => Promise<{ success: boolean; error?: string }>
     getProgress: () => unknown[]
   }
   serverInfo?: { port: number; host: string; socket?: string; token: string }

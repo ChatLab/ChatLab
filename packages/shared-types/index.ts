@@ -3,6 +3,8 @@
  * 平台无关的共享类型定义，三端（Electron / Node 服务 / Web）统一使用
  */
 
+export type * from './connectors'
+
 // ==================== Plugin identity ====================
 
 /** Stable identity shared by the UI and Node facets of the built-in plugin. */

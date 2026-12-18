@@ -264,7 +264,9 @@ export class PullEngine {
 
   stopConnectorPulls() {
     this.stopping = true
-    return this.connectorRuns.size ? this.cancelConnectorPulls() : undefined
+    const setup = this.connector?.stopSetup?.()
+    const pulls = this.connectorRuns.size ? this.cancelConnectorPulls() : undefined
+    return setup || pulls ? Promise.all([setup, pulls]) : undefined
   }
 
   private async importTempFile(baseUrl: string, sess: ImportSession, tempFile: string): Promise<ImportResult> {
