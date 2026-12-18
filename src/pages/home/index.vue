@@ -2,6 +2,7 @@
 import { ref, computed, inject, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useSessionStore } from '@/stores/session'
+import { useConnectorStore } from '@/stores/connectors'
 import { getChatlabSiteLocalePath } from '@/utils/chatlabSiteLocale'
 import logoSvg from '@/assets/images/logo.svg'
 import LanguageSelectModal from '@/components/home/LanguageSelectModal.vue'
@@ -10,7 +11,7 @@ import { resolvePostLanguageBootstrap } from '@/components/home/onboardingFlow'
 import MigrationModal from './components/MigrationModal.vue'
 import ImportArea from '@/components/import/ImportArea.vue'
 import ConnectorPanel from '@/components/common/Settings/API/ConnectorPanel.vue'
-import ImportTabSelector from './components/import/ImportTabSelector.vue'
+import ImportTabSelector, { type ImportTab } from './components/import/ImportTabSelector.vue'
 import ApiImportCard from './components/import/ApiImportCard.vue'
 import CliImportCard from './components/import/CliImportCard.vue'
 import ChangelogModal from '@/components/home/ChangelogModal.vue'
@@ -20,7 +21,22 @@ import { STARTUP_PAGE_REVEAL_READY_KEY } from '@/bootstrap/startup-page-reveal'
 
 const { t, locale } = useI18n()
 const sessionStore = useSessionStore()
+const connectorStore = useConnectorStore()
 const connectors = ref<InstanceType<typeof ConnectorPanel>>()
+const activeTab = ref<ImportTab>('file')
+const showConnectors = computed(() => connectorStore.installed.length > 0)
+// Uninstalled connectors can retain their subscriptions, but must not light up the tab.
+const connectorSyncError = computed(() =>
+  connectorStore.sources.some(
+    (source) =>
+      connectorStore.installed.some((plugin) => plugin.id === source.connectorId) &&
+      source.sessions.some((session) => session.lastStatus === 'error')
+  )
+)
+
+watch(showConnectors, (visible) => {
+  if (!visible && activeTab.value === 'connectors') activeTab.value = 'file'
+})
 
 function dropPackage(event: DragEvent) {
   const file = Array.from(event.dataTransfer?.files ?? []).find((file) =>
@@ -30,9 +46,6 @@ function dropPackage(event: DragEvent) {
   event.preventDefault()
   void connectors.value?.preview(file)
 }
-
-// 导入方式选中的 Tab 状态
-const activeTab = ref<'file' | 'api' | 'cli'>('file')
 
 // 首页可能在启动遮罩下提前挂载；等待全局揭示信号，避免分层动画在用户看不到时播放完。
 const isMounted = ref(false)
@@ -98,7 +111,6 @@ function openTerms() {
   agreementModalRef.value?.open()
 }
 
-// 三个导入 Tab 共用的底部入口按钮
 const showDemoButton = computed(() => sessionStore.sessions.length === 0)
 
 const tutorialExportUrl = computed(() => {
@@ -128,36 +140,40 @@ const tutorialExportUrl = computed(() => {
 
         <!-- 导入方式切换栏 -->
         <div
-          class="mb-6 transition-all duration-700 ease-out delay-100"
+          class="mb-6 w-full transition-all duration-700 ease-out delay-100"
           :class="isMounted ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-3'"
         >
-          <ImportTabSelector v-model="activeTab" />
+          <ImportTabSelector v-model="activeTab" :show-connectors="showConnectors" :sync-error="connectorSyncError" />
         </div>
 
-        <!-- 内容区域：根据 Tab 条件渲染，整体包裹在入场动效容器中 -->
-        <div
-          class="w-full transition-all duration-700 ease-out delay-200"
-          :class="isMounted ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-3'"
-        >
-          <!-- 文件导入区域 -->
-          <ImportArea v-if="activeTab === 'file'" :backend-features="true" />
+        <!-- Reserve the file import area's height so shorter cards don't move the tab bar. -->
+        <div class="flex w-full flex-col items-center min-h-[298px] sm:min-h-[328px]">
+          <div
+            class="w-full transition-all duration-700 ease-out delay-200"
+            :class="isMounted ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-3'"
+          >
+            <!-- 文件导入区域 -->
+            <ImportArea v-if="activeTab === 'file'" :backend-features="true" />
 
-          <!-- API 导入区域：统一承载自动拉取与 API 推送 -->
-          <ApiImportCard v-else-if="activeTab === 'api'" />
+            <!-- API 导入区域：统一承载自动拉取与 API 推送 -->
+            <ApiImportCard v-else-if="activeTab === 'api'" />
 
-          <!-- CLI 导入区域：Agent Skill 与手动 CLI -->
-          <CliImportCard v-else-if="activeTab === 'cli'" />
-        </div>
-        <ConnectorPanel ref="connectors" />
+            <!-- CLI 导入区域：Agent Skill 与手动 CLI -->
+            <CliImportCard v-else-if="activeTab === 'cli'" />
 
-        <div
-          class="mt-6 flex items-center gap-3 transition-all duration-700 ease-out delay-300"
-          :class="isMounted ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-3'"
-        >
-          <DemoImportButton v-if="showDemoButton" />
-          <UButton :href="tutorialExportUrl" target="_blank" trailing-icon="i-heroicons-chevron-right-20-solid">
-            {{ t('home.quickStart.export') }}
-          </UButton>
+            <!-- Keep package previews available before the first connector is installed. -->
+            <ConnectorPanel ref="connectors" :active="activeTab === 'connectors'" />
+          </div>
+
+          <div
+            class="mt-6 flex items-center gap-3 transition-all duration-700 ease-out delay-300"
+            :class="isMounted ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-3'"
+          >
+            <DemoImportButton v-if="showDemoButton" />
+            <UButton :href="tutorialExportUrl" target="_blank" trailing-icon="i-heroicons-chevron-right-20-solid">
+              {{ t('home.quickStart.export') }}
+            </UButton>
+          </div>
         </div>
       </div>
 
