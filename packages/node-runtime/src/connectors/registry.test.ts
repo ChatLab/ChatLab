@@ -68,6 +68,31 @@ test('preview and confirmation never execute code; confirmation binds all files,
   assert.equal(fs.existsSync(marker), false)
 })
 
+test(
+  'installed archives can run bundled helpers with owner-only permissions',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const { root, system, registry, archive } = workspace(t)
+    const entry = fs.readFileSync(path.join(sample, 'entry.mjs'), 'utf8')
+    writeZipFixture(archive, [
+      { name: 'manifest.json', content: JSON.stringify(manifest) },
+      {
+        name: 'entry.mjs',
+        content: "import { execFileSync } from 'node:child_process'\nexecFileSync('./bin/helper')\n" + entry,
+        unixMode: 0o100644,
+      },
+      { name: 'bin/helper', content: '#!/bin/sh\nexit 0\n', unixMode: 0o104755 },
+    ])
+    const { id, checksum } = await registry.preview(archive)
+    await registry.install(archive, checksum)
+    const dir = path.join(system, 'plugins/connectors', id)
+    assert.equal(fs.statSync(path.join(dir, 'bin/helper')).mode & 0o7777, 0o700)
+    assert.equal(fs.statSync(path.join(dir, 'entry.mjs')).mode & 0o7777, 0o600)
+    const { sessions } = await registry.withConnector(id, { host, workDir: root }, (service) => service.listSessions())
+    assert.ok(sessions.length)
+  }
+)
+
 test('unsafe entries and non-portable paths cannot escape staging or shadow package files', async (t) => {
   const { registry, archive } = workspace(t)
   for (const entry of [

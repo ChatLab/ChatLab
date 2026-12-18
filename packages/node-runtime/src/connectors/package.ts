@@ -61,10 +61,15 @@ export async function stagePackage(input: string, stage: string, appVersion: str
         maxCompressionRatio: 200,
       })
       await zip.visitEntries(async (entry, open) => {
-        const kind = (entry.unixMode ?? 0) & 0o170000
+        const unixMode = entry.unixMode ?? 0
+        const kind = unixMode & 0o170000
         if (kind && kind !== (entry.isDirectory ? 0o040000 : 0o100000)) throw invalid
         const target = destination(entry.name.replace(/\/$/, ''), entry.isDirectory, entry.uncompressedSize)
-        if (!entry.isDirectory) await pipeline(await open(), fs.createWriteStream(target, { flags: 'wx', mode: 0o600 }))
+        if (!entry.isDirectory) {
+          // Keep only the owner's execute bit for bundled helpers.
+          const mode = 0o600 | (unixMode & 0o100)
+          await pipeline(await open(), fs.createWriteStream(target, { flags: 'wx', mode }))
+        }
       })
     } else throw invalid
   } catch {
