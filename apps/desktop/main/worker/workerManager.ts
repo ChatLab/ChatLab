@@ -1102,6 +1102,7 @@ export async function analyzeIncrementalImport(sessionId: string, filePath: stri
  * 导入选项（控制 meta/members 更新行为）
  */
 export interface ImportOptions {
+  preserveFallbackMultiplicity?: boolean
   metaUpdateMode?: 'patch' | 'none'
   memberUpdateMode?: 'upsert' | 'none'
 }

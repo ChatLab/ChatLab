@@ -153,6 +153,9 @@ export interface HttpFetcher {
   fetchToTempFile(baseUrl: string, remoteSessionId: string, token: string, params: FetchParams): Promise<string>
 }
 
+/** Connector snapshots include the entire overlapping second, including identical ID-less messages. */
+export type SyncImportOptions = { preserveFallbackMultiplicity?: boolean }
+
 /**
  * Imports a downloaded temp file into a local session database.
  * Platform implementations: Electron uses worker IPC, Server uses DatabaseManager.
@@ -163,7 +166,12 @@ export interface DataImporter {
    * If `targetSessionId` is provided, attempt incremental import.
    * Otherwise, create a new session (using `externalId` for deterministic naming).
    */
-  importFile(tempFile: string, targetSessionId: string | undefined, externalId: string): Promise<ImportResult>
+  importFile(
+    tempFile: string,
+    targetSessionId: string | undefined,
+    externalId: string,
+    options?: SyncImportOptions
+  ): Promise<ImportResult>
 
   /** Check if a local session database exists */
   sessionExists(sessionId: string): boolean

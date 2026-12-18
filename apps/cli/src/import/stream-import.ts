@@ -59,6 +59,7 @@ export interface StreamImportProgress {
 }
 
 export interface StreamImportOptions {
+  preserveFallbackMultiplicity?: boolean
   formatId?: string
   chatIndex?: number
   sessionGapThreshold?: number
@@ -156,6 +157,7 @@ async function streamImportUnlocked(
   const formatOptions: Record<string, unknown> = {}
   if (formatId) formatOptions.formatId = formatId
   if (chatIndex !== undefined) formatOptions.chatIndex = chatIndex
+  if (options?.preserveFallbackMultiplicity) formatOptions.preserveFallbackMultiplicity = true
 
   const progressAdapter = progressOverride ?? createProgressAdapter(onProgress)
 

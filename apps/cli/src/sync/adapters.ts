@@ -9,7 +9,15 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import * as crypto from 'crypto'
-import type { HttpFetcher, DataImporter, SyncNotifier, ImportResult, FetchParams, SyncLogger } from '@openchatlab/sync'
+import type {
+  HttpFetcher,
+  DataImporter,
+  SyncImportOptions,
+  SyncNotifier,
+  ImportResult,
+  FetchParams,
+  SyncLogger,
+} from '@openchatlab/sync'
 import { NOOP_LOGGER } from '@openchatlab/sync'
 import { buildPullUrl } from '@openchatlab/sync'
 import type { DatabaseManager } from '@openchatlab/node-runtime'
@@ -70,9 +78,14 @@ export class DirectImporter implements DataImporter {
     }
   }
 
-  async importFile(tempFile: string, targetSessionId: string | undefined, externalId: string): Promise<ImportResult> {
+  async importFile(
+    tempFile: string,
+    targetSessionId: string | undefined,
+    externalId: string,
+    options?: SyncImportOptions
+  ): Promise<ImportResult> {
     if (targetSessionId && this.sessionExists(targetSessionId)) {
-      return this.incrementalImportFile(targetSessionId, tempFile)
+      return this.incrementalImportFile(targetSessionId, tempFile, options)
     }
 
     if (targetSessionId) {
@@ -80,13 +93,17 @@ export class DirectImporter implements DataImporter {
       return { success: false, newMessageCount: 0, needFullResync: true }
     }
 
-    return this.fullImportFile(tempFile, externalId)
+    return this.fullImportFile(tempFile, externalId, options)
   }
 
-  private async incrementalImportFile(sessionId: string, tempFile: string): Promise<ImportResult> {
+  private async incrementalImportFile(
+    sessionId: string,
+    tempFile: string,
+    options?: SyncImportOptions
+  ): Promise<ImportResult> {
     try {
       this.dbManager.close(sessionId)
-      const result = await incrementalImport(this.dbManager, sessionId, tempFile)
+      const result = await incrementalImport(this.dbManager, sessionId, tempFile, options)
 
       if (result.success) {
         const newMessageCount = result.newMessageCount
@@ -112,9 +129,13 @@ export class DirectImporter implements DataImporter {
     }
   }
 
-  private async fullImportFile(tempFile: string, externalId: string): Promise<ImportResult> {
+  private async fullImportFile(
+    tempFile: string,
+    externalId: string,
+    options?: SyncImportOptions
+  ): Promise<ImportResult> {
     try {
-      const result = await streamImport(this.dbManager, tempFile, { sessionId: externalId })
+      const result = await streamImport(this.dbManager, tempFile, { ...options, sessionId: externalId })
 
       if (result.success) {
         const newMessageCount = result.diagnostics?.messagesWritten ?? 0

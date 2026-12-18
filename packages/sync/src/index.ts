@@ -27,6 +27,7 @@ export type {
   PullProgress,
   HttpFetcher,
   DataImporter,
+  SyncImportOptions,
   SyncNotifier,
   SyncLogger,
 } from './types'

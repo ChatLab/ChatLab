@@ -16,7 +16,15 @@ import * as worker from '../worker/workerManager'
 import { getPathProvider } from '../paths/provider'
 import { assertDesktopDataDirCompatible, getDesktopAppVersion } from '../runtime/compat'
 import { IMPORT_IN_PROGRESS_ERROR_KEY } from '@openchatlab/node-runtime'
-import type { HttpFetcher, DataImporter, SyncNotifier, ImportResult, FetchParams, SyncLogger } from '@openchatlab/sync'
+import type {
+  HttpFetcher,
+  DataImporter,
+  SyncImportOptions,
+  SyncNotifier,
+  ImportResult,
+  FetchParams,
+  SyncLogger,
+} from '@openchatlab/sync'
 import { buildPullUrl, NOOP_LOGGER } from '@openchatlab/sync'
 
 function getTempFilePath(ext: string): string {
@@ -102,17 +110,26 @@ export class WorkerImporter implements DataImporter {
     }
   }
 
-  async importFile(tempFile: string, targetSessionId: string | undefined, externalId: string): Promise<ImportResult> {
+  async importFile(
+    tempFile: string,
+    targetSessionId: string | undefined,
+    externalId: string,
+    options?: SyncImportOptions
+  ): Promise<ImportResult> {
     if (targetSessionId && this.sessionExists(targetSessionId)) {
-      return this.incrementalImportFile(targetSessionId, tempFile)
+      return this.incrementalImportFile(targetSessionId, tempFile, options)
     }
     if (targetSessionId) return { success: false, newMessageCount: 0, needFullResync: true }
-    return this.fullImportFile(tempFile, externalId)
+    return this.fullImportFile(tempFile, externalId, options)
   }
 
-  private async incrementalImportFile(sessionId: string, tempFile: string): Promise<ImportResult> {
+  private async incrementalImportFile(
+    sessionId: string,
+    tempFile: string,
+    options?: SyncImportOptions
+  ): Promise<ImportResult> {
     this.logger.info(`[Pull] Incremental import to session ${sessionId}`)
-    const result = await worker.incrementalImport(sessionId, tempFile)
+    const result = await worker.incrementalImport(sessionId, tempFile, undefined, options)
     if (result.success) {
       this.logger.info(`[Pull] Incremental OK: +${result.newMessageCount} messages`)
       return { success: true, newMessageCount: result.newMessageCount, sessionId }
@@ -129,9 +146,13 @@ export class WorkerImporter implements DataImporter {
     return { success: false, newMessageCount: 0, sessionId, error: result.error }
   }
 
-  private async fullImportFile(tempFile: string, externalId: string): Promise<ImportResult> {
+  private async fullImportFile(
+    tempFile: string,
+    externalId: string,
+    options?: SyncImportOptions
+  ): Promise<ImportResult> {
     this.logger.info(`[Pull] First import via streamImport (externalId=${externalId})`)
-    const result = await worker.streamImport(tempFile, undefined, undefined, externalId)
+    const result = await worker.streamImport(tempFile, undefined, options, externalId)
     if (result.success) {
       const msgCount = result.diagnostics?.messagesWritten ?? 0
       this.logger.info(`[Pull] streamImport OK: session=${result.sessionId}, messages=${msgCount}`)
