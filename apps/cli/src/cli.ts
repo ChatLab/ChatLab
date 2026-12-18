@@ -17,6 +17,7 @@ import { registerQueryCommands } from './query/register'
 import { registerManifestCommand } from './query/manifest'
 import { registerImportCommand } from './import/command'
 import { registerValidateCommand } from './validate/command'
+import { registerConnectorCommand } from './connector/command'
 import { registerRuntimeCommand } from './semantic-index/runtime-command'
 
 const program = new Command()
@@ -26,7 +27,12 @@ program.name('clb').description('ChatLab - Chat history analysis tool').version(
 program.hook('preAction', async (_thisCommand, actionCommand) => {
   if (actionCommand.name() === 'doctor') return
   initAppLogger(getSystemLogsDir())
-  if (actionCommand.name() === 'update' || actionCommand.parent?.name() === 'runtime') return
+  if (
+    actionCommand.name() === 'update' ||
+    actionCommand.parent?.name() === 'runtime' ||
+    actionCommand.parent?.name() === 'connector'
+  )
+    return
   const { checkForUpdatesInteractive } = await import('./update-checker')
   await checkForUpdatesInteractive()
 })
@@ -73,6 +79,7 @@ registerManifestCommand(program, getVersion())
 
 registerImportCommand(program)
 registerValidateCommand(program)
+registerConnectorCommand(program)
 registerRuntimeCommand(program)
 
 program
