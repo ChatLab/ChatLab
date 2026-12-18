@@ -1,26 +1,28 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, watch, nextTick } from 'vue'
+import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
-const props = defineProps<{
-  modelValue: 'file' | 'api' | 'cli'
-}>()
-
-const emit = defineEmits<{
-  'update:modelValue': [value: 'file' | 'api' | 'cli']
-}>()
-
-const { t } = useI18n()
-
-// 定义切换栏的三个固定选项
-const tabs = [
+const allTabs = [
   { id: 'file', labelKey: 'home.tabs.file' },
+  { id: 'connectors', labelKey: 'settings.connectors.title' },
   { id: 'cli', labelKey: 'home.tabs.cli' },
   { id: 'api', labelKey: 'home.tabs.api' },
 ] as const
+export type ImportTab = (typeof allTabs)[number]['id']
 
-// 缓存按钮引用以计算滑动偏移
-const buttonRefs = ref<HTMLElement[]>([])
+const props = defineProps<{
+  modelValue: ImportTab
+  showConnectors: boolean
+  syncError: boolean
+}>()
+
+const emit = defineEmits<{
+  'update:modelValue': [value: ImportTab]
+}>()
+
+const { t, locale } = useI18n()
+const tabs = computed(() => allTabs.filter((tab) => tab.id !== 'connectors' || props.showConnectors))
+
 const containerRef = ref<HTMLElement | null>(null)
 let resizeObserver: ResizeObserver | null = null
 
@@ -32,11 +34,9 @@ const ringStyle = ref({
 })
 
 // 更新滑动焦点环的位置和宽度
-const updateRing = async () => {
-  await nextTick()
-  const index = tabs.findIndex((tab) => tab.id === props.modelValue)
-  if (index !== -1 && buttonRefs.value[index]) {
-    const el = buttonRefs.value[index]
+const updateRing = () => {
+  const el = containerRef.value?.querySelector<HTMLElement>('button[aria-pressed="true"]')
+  if (el) {
     ringStyle.value = {
       // 左右各外扩 3px，因此宽度增加 6px，位置向左偏移 3px
       width: `${el.offsetWidth + 6}px`,
@@ -49,12 +49,7 @@ const updateRing = async () => {
 }
 
 // 监听选中值变化，更新滑动焦点位置
-watch(
-  () => props.modelValue,
-  () => {
-    updateRing()
-  }
-)
+watch([() => props.modelValue, tabs, locale], updateRing, { flush: 'post' })
 
 onMounted(() => {
   updateRing()
@@ -76,7 +71,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="flex justify-center select-none">
+  <div class="@container flex justify-center select-none">
     <!-- 主胶囊容器：p-[3px] 留出上下 3px 扩张空间，gap-1.5 避免背景重叠 -->
     <div
       ref="containerRef"
@@ -88,17 +83,13 @@ onUnmounted(() => {
         :style="ringStyle"
       ></div>
 
-      <!-- 三个固定切换按钮 -->
       <button
-        v-for="(tab, index) in tabs"
+        v-for="tab in tabs"
         :key="tab.id"
-        :ref="
-          (el) => {
-            if (el) buttonRefs[index] = el as HTMLElement
-          }
-        "
+        :aria-pressed="modelValue === tab.id"
         class="relative z-10 flex h-[32px] items-center justify-center whitespace-nowrap rounded-full px-5 text-[13px] font-medium transition-colors duration-200 cursor-pointer"
         :class="[
+          showConnectors && '@max-[34rem]:px-3 @max-[30rem]:px-1.5 @max-[30rem]:text-xs',
           modelValue === tab.id
             ? 'text-primary-600 dark:text-primary-400'
             : 'text-gray-500 hover:bg-gray-200/50 hover:text-gray-800 dark:text-gray-400 dark:hover:bg-gray-700/50 dark:hover:text-gray-200',
@@ -106,6 +97,13 @@ onUnmounted(() => {
         @click="emit('update:modelValue', tab.id)"
       >
         {{ t(tab.labelKey) }}
+        <span
+          v-if="tab.id === 'connectors' && syncError"
+          class="absolute right-2 top-1.5 size-1.5 rounded-full bg-error @max-[34rem]:right-1 @max-[34rem]:top-1"
+          :title="t('settings.connectors.syncError')"
+        >
+          <span class="sr-only">{{ t('settings.connectors.syncError') }}</span>
+        </span>
       </button>
     </div>
   </div>

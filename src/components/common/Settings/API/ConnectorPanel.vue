@@ -6,7 +6,7 @@ import { useConnectorStore, connectorText, connectorRequest, type ConnectedSourc
 import { reportError } from '@/services/log-report'
 import ConnectorWizard from './ConnectorWizard.vue'
 
-defineProps<{ settings?: boolean }>()
+const props = defineProps<{ settings?: boolean; active?: boolean }>()
 const { t, te, locale } = useI18n()
 const store = useConnectorStore()
 const input = ref<HTMLInputElement>()
@@ -16,9 +16,13 @@ const source = ref<ConnectedSource>()
 const view = ref<'preview' | 'installed' | 'uninstall' | 'account'>()
 const error = ref('')
 const busy = ref(false)
-const rows = computed(() =>
-  store.installed.map((plugin) => ({ plugin, sources: store.sources.filter((s) => s.connectorId === plugin.id) }))
-)
+const rows = computed(() => {
+  if (!props.settings && !props.active) return []
+  return store.installed.map((plugin) => ({
+    plugin,
+    sources: store.sources.filter((s) => s.connectorId === plugin.id),
+  }))
+})
 function label(plugin: ConnectorInfo) {
   return connectorText(plugin.name, locale.value)
 }
@@ -95,7 +99,7 @@ defineExpose({ preview })
 <template>
   <div
     v-if="settings || rows.length || error || view"
-    :class="settings ? 'space-y-3' : 'mx-auto mt-4 w-full max-w-4xl space-y-2 px-1'"
+    :class="settings ? 'space-y-3' : 'mx-auto w-full max-w-md space-y-4'"
   >
     <template v-if="settings">
       <input ref="input" type="file" hidden accept=".clb-plugin" @change="select" />
@@ -116,15 +120,34 @@ defineExpose({ preview })
     <section
       v-for="{ plugin, sources } in rows"
       :key="plugin.id"
-      class="divide-y divide-default rounded-xl border border-default bg-default/60 px-4 text-sm"
+      class="divide-y divide-default text-sm"
+      :class="
+        settings
+          ? 'rounded-xl border border-default bg-default/60 px-4'
+          : 'rounded-3xl bg-white/80 px-5 shadow-elevated ring-1 ring-gray-900/[0.04] backdrop-blur-md dark:bg-card-dark dark:ring-white/[0.06]'
+      "
     >
-      <div v-if="settings || !sources.length" class="flex items-center gap-3 py-2.5">
-        <img v-if="plugin.iconUrl" :src="plugin.iconUrl" alt="" class="size-6 rounded-md object-contain" />
-        <div class="min-w-0 flex-1 truncate">
+      <div class="flex items-center gap-3" :class="settings ? 'py-2.5' : 'py-4'">
+        <img
+          v-if="plugin.iconUrl"
+          :src="plugin.iconUrl"
+          alt=""
+          class="shrink-0 rounded-md object-contain"
+          :class="settings ? 'size-6' : 'size-8'"
+        />
+        <div
+          v-else-if="!settings"
+          class="flex size-8 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary"
+        >
+          <UIcon name="i-heroicons-puzzle-piece" class="size-5" />
+        </div>
+        <div class="min-w-0 flex-1 truncate" :class="{ 'text-base font-semibold': !settings }">
           {{ label(plugin) }}
           <span v-if="settings" class="ml-1 text-xs text-muted">v{{ plugin.version }}</span>
         </div>
-        <UButton size="sm" variant="soft" @click="connect(plugin)">{{ t('settings.connectors.connect') }}</UButton>
+        <UButton size="sm" variant="soft" :icon="settings ? undefined : 'i-heroicons-plus'" @click="connect(plugin)">
+          {{ t('settings.connectors.connect') }}
+        </UButton>
         <UButton
           v-if="settings && store.canInstall"
           color="neutral"
@@ -135,10 +158,9 @@ defineExpose({ preview })
           {{ t('settings.connectors.uninstall') }}
         </UButton>
       </div>
-      <div v-for="ds in sources" :key="ds.id" class="flex items-center gap-3 py-2.5">
-        <img v-if="!settings && plugin.iconUrl" :src="plugin.iconUrl" alt="" class="size-6 rounded-md object-contain" />
+      <div v-for="ds in sources" :key="ds.id" class="flex items-center gap-3" :class="settings ? 'py-2.5' : 'py-4'">
         <div class="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-3">
-          <span class="truncate">{{ settings ? '' : label(plugin) + ' · ' }}{{ ds.name || ds.accountKey }}</span>
+          <span class="truncate" :class="{ 'mb-1 w-full font-medium': !settings }">{{ ds.name || ds.accountKey }}</span>
           <span class="text-xs text-muted">
             {{ t('settings.connectors.count', { count: ds.sessions.length }) }} ·
             {{
@@ -153,7 +175,13 @@ defineExpose({ preview })
             {{ t('settings.connectors.syncError') }}
           </span>
         </div>
-        <UButton size="sm" color="neutral" variant="outline" @click="connect(plugin, ds)">
+        <UButton
+          size="sm"
+          color="neutral"
+          :variant="settings ? 'outline' : 'ghost'"
+          :trailing-icon="settings ? undefined : 'i-heroicons-chevron-right'"
+          @click="connect(plugin, ds)"
+        >
           {{ t('settings.connectors.manage') }}
         </UButton>
       </div>
