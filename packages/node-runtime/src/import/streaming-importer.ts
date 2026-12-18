@@ -34,8 +34,12 @@ import { performance } from 'node:perf_hooks'
 import { MessageBatchInserter, type MessageInsertRow } from './message-batch-inserter'
 import { createMessageDedupState, registerMessageAndCheckDuplicate, type DedupMessage } from './message-deduplicator'
 
-export function shouldPreserveFallbackMultiplicity(formatId: string): boolean {
-  return formatId === PARSER_FORMAT_IDS.WEFLOW || formatId === PARSER_FORMAT_IDS.ECHOTRACE
+export function shouldPreserveFallbackMultiplicity(formatId: string, preserveJsonlOccurrences = false): boolean {
+  return (
+    formatId === PARSER_FORMAT_IDS.WEFLOW ||
+    formatId === PARSER_FORMAT_IDS.ECHOTRACE ||
+    (formatId === PARSER_FORMAT_IDS.CHATLAB_JSONL && preserveJsonlOccurrences)
+  )
 }
 
 // ==================== Public interfaces ====================
@@ -530,7 +534,10 @@ async function streamImportSingle(
     skippedNoType: 0,
   }
   const dedupState = createMessageDedupState([], [], [], {
-    preserveFallbackMultiplicity: shouldPreserveFallbackMultiplicity(formatFeature.id),
+    preserveFallbackMultiplicity: shouldPreserveFallbackMultiplicity(
+      formatFeature.id,
+      formatOptions?.preserveFallbackMultiplicity === true
+    ),
   })
 
   logger?.info('Starting streamParseFile...')

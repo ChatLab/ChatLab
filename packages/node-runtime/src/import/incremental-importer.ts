@@ -40,6 +40,7 @@ export interface SenderPlatformIdMapping {
 }
 
 export interface ImportOptions {
+  preserveFallbackMultiplicity?: boolean
   metaUpdateMode?: 'patch' | 'none'
   memberUpdateMode?: 'upsert' | 'none'
   formatId?: string
@@ -320,7 +321,10 @@ export async function analyzeIncrementalImport(
   let duplicateCount = 0
   let platform = formatFeature.platform
   const mapPlatformId = createPlatformIdMapper(options?.senderPlatformIdMappings)
-  const preserveFallbackMultiplicity = shouldPreserveFallbackMultiplicity(formatFeature.id)
+  const preserveFallbackMultiplicity = shouldPreserveFallbackMultiplicity(
+    formatFeature.id,
+    options?.preserveFallbackMultiplicity
+  )
 
   try {
     const existingLookup = createExistingMessageLookup(db)
@@ -402,7 +406,10 @@ export async function incrementalImport(
   const metaUpdateMode = options?.metaUpdateMode ?? 'patch'
   const memberUpdateMode = options?.memberUpdateMode ?? 'upsert'
   const mapPlatformId = createPlatformIdMapper(options?.senderPlatformIdMappings)
-  const preserveFallbackMultiplicity = shouldPreserveFallbackMultiplicity(formatFeature.id)
+  const preserveFallbackMultiplicity = shouldPreserveFallbackMultiplicity(
+    formatFeature.id,
+    options?.preserveFallbackMultiplicity
+  )
 
   try {
     const existingLookup = createExistingMessageLookup(db)

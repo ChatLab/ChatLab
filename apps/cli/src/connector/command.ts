@@ -57,7 +57,7 @@ async function checkImport(service: ConnectorService, remoteSessionId: string, r
     const sessionId = 'connector_check'
     let target: string | undefined
     const write = async (file: string) => {
-      const result = await importer.importFile(file, target, sessionId)
+      const result = await importer.importFile(file, target, sessionId, { preserveFallbackMultiplicity: true })
       if (!result.success) throw new ConnectorError(result.retryable ? 'IMPORT_IN_PROGRESS' : 'IMPORT_FAILED')
       target = sessionId
       return result.newMessageCount

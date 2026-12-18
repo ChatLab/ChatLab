@@ -613,7 +613,9 @@ export class PullEngine {
             async (file) => {
               if (signal.aborted || !this.dsManager.get(ds.id)?.sessions.some((s) => s.id === sess.id))
                 throw new Error('CANCELLED')
-              const imported = await this.importer.importFile(file, target, localId)
+              const imported = await this.importer.importFile(file, target, localId, {
+                preserveFallbackMultiplicity: true,
+              })
               if (!imported.success) {
                 resync = !!imported.needFullResync && cursor !== undefined
                 deferred = !!imported.retryable

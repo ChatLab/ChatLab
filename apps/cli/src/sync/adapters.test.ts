@@ -324,6 +324,48 @@ test(
   }
 )
 
+test('connector snapshots retain repeated ID-less messages but replay only new occurrences', async (t) => {
+  const root = makeTempDir()
+  const db = new DatabaseManager(createPathProvider(root), {
+    nativeBinding,
+    runtime: { version: '0.37.9', kind: 'cli' },
+  })
+  t.after(() => {
+    db.closeAll()
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+  const file = path.join(root, 'overlap.jsonl')
+  const importer = new DirectImporter(db)
+  const snapshot = (count: number) => {
+    const rows = [
+      {
+        _type: 'header',
+        chatlab: { version: '0.0.2', exportedAt: 1700000010 },
+        meta: { name: 'Test', platform: 'sample', type: 'private' },
+      },
+      { _type: 'member', platformId: 'peer', accountName: 'Alex' },
+      ...Array(count).fill({
+        _type: 'message',
+        sender: 'peer',
+        accountName: 'Alex',
+        timestamp: 1700000000,
+        type: 1,
+        content: '[Image]',
+      }),
+    ]
+    fs.writeFileSync(file, rows.map((row) => JSON.stringify(row)).join('\n') + '\n')
+  }
+  const options = { preserveFallbackMultiplicity: true }
+  snapshot(2)
+  assert.equal((await importer.importFile(file, undefined, 'regular')).newMessageCount, 1)
+  assert.equal((await importer.importFile(file, undefined, 'connector', options)).newMessageCount, 2)
+  snapshot(3)
+  assert.equal((await importer.importFile(file, 'regular', 'regular')).newMessageCount, 0)
+  assert.equal((await importer.importFile(file, 'connector', 'connector', options)).newMessageCount, 1)
+  assert.equal((await importer.importFile(file, 'connector', 'connector', options)).newMessageCount, 0)
+  assert.equal(db.open('connector')!.prepare('SELECT id FROM message').all().length, 3)
+})
+
 test('an unreadable database is not treated as a deleted chat or replaced by a partial sync', async (t) => {
   const root = makeTempDir()
   const db = new DatabaseManager(createPathProvider(root), {
