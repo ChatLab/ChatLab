@@ -41,6 +41,7 @@ function toSummary(entry: Entry): ArchiveEntrySummary {
     uncompressedSize: entry.uncompressedSize,
     compressionMethod: entry.compressionMethod,
     isDirectory: entry.fileName.endsWith('/'),
+    unixMode: entry.externalFileAttributes >>> 16,
   }
 }
 

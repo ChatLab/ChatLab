@@ -16,6 +16,7 @@ export {
 } from './temp-workspace'
 export type { ChatLabTempRootOptions, ChatLabTempScope } from './temp-workspace'
 export { ConnectorService } from './connectors/connector-service'
+export { ConnectorRegistry } from './connectors/registry'
 export { inspectConnector, ConnectorError } from './connectors/manifest'
 export type { ConnectorOptions, ConnectorProgress } from './connectors/stdio-client'
 

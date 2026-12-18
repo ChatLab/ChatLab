@@ -1,8 +1,11 @@
 import type { Command } from 'commander'
 import path from 'node:path'
+import { getConfigDir } from '@openchatlab/config'
 import { getSessionInfo, type PathProvider } from '@openchatlab/core'
 import {
   ConnectorService,
+  ConnectorRegistry,
+  type ConnectorOptions,
   ConnectorError,
   DatabaseManager,
   createChatLabTempDir,
@@ -80,14 +83,14 @@ async function checkImport(service: ConnectorService, remoteSessionId: string, r
   }
 }
 
-async function run(directory: string, opts: Options, verify: boolean) {
+async function run(target: string, opts: Options, verify: boolean, installed?: ConnectorRegistry) {
   if (!opts.allowRun) {
-    const { id, version, name, platforms, permissions, os } = inspectConnector(directory, getVersion())
-    if (verify || opts.export || opts.discover)
+    if (installed || verify || opts.export || opts.discover)
       throw new ConnectorError(
         'CONFIRMATION_REQUIRED',
         'Pass --allow-run only for trusted code. Connectors run with your OS permissions.'
       )
+    const { id, version, name, platforms, permissions, os } = inspectConnector(target, getVersion())
     return { executed: false, id, version, name, platforms, permissions, os }
   }
   if (!opts.export && !opts.discover)
@@ -98,8 +101,7 @@ async function run(directory: string, opts: Options, verify: boolean) {
   process.on('SIGINT', abort)
   process.on('SIGTERM', abort)
   try {
-    const service = new ConnectorService({
-      directory,
+    const options: Omit<ConnectorOptions, 'directory'> = {
       workDir,
       host: { platform: 'cli', appVersion: getVersion(), locale: 'en-US' },
       signal: controller.signal,
@@ -107,8 +109,11 @@ async function run(directory: string, opts: Options, verify: boolean) {
         ? undefined
         : ({ current, total }) =>
             console.error('Exporting' + (current === undefined ? '' : ': ' + current + '/' + (total ?? '?'))),
-    })
-    if (!opts.export) return await service.listSessions({ keyword: opts.keyword, cursor: opts.cursor })
+    }
+    const discover = (service: ConnectorService) => service.listSessions({ keyword: opts.keyword, cursor: opts.cursor })
+    if (installed) return await installed.withConnector(target, options, discover)
+    const service = new ConnectorService({ ...options, directory: target })
+    if (!opts.export) return await discover(service)
     if (verify) {
       let cursor: string | undefined
       const seen = new Set<string>()
@@ -132,7 +137,39 @@ async function run(directory: string, opts: Options, verify: boolean) {
 export function registerConnectorCommand(program: Command): void {
   const connector = program
     .command('connector')
-    .description('Inspect and test a local connector (unsandboxed; trusted code only)')
+    .description('Manage and test local connectors (unsandboxed; trusted code only)')
+  const registry = new ConnectorRegistry(getConfigDir(), getVersion())
+  const jsonHelp = 'Output one machine-readable JSON envelope'
+  connector
+    .command('list')
+    .description('List installed connectors')
+    .option('--json', jsonHelp)
+    .action((opts: Options) => report('list', opts, true, async () => registry.list()))
+  connector
+    .command('install <path>')
+    .description('Preview a local .clb-plugin, .zip or directory. Confirm separately to install.')
+    .option('--confirm <checksum>', 'Install the exact contents approved in the preview')
+    .option('--json', jsonHelp)
+    .action((source: string, opts: Options & { confirm?: string }) =>
+      report('install', opts, opts.confirm === undefined, () => {
+        return opts.confirm === undefined ? registry.preview(source) : registry.install(source, opts.confirm)
+      })
+    )
+  connector
+    .command('uninstall <id>')
+    .description('Stop and remove a connector, keeping imported chats')
+    .option('--json', jsonHelp)
+    .action((id: string, opts: Options) => report('uninstall', opts, false, () => registry.uninstall(id)))
+  connector
+    .command('discover <id>')
+    .description('List sessions from an installed connector')
+    .option('--allow-run', 'Allow execution with your OS permissions; not sandboxed')
+    .option('--keyword <keyword>', 'Filter discovered sessions')
+    .option('--cursor <cursor>', 'Continue a page of discovered sessions')
+    .option('--json', jsonHelp)
+    .action((id: string, opts: Options) =>
+      report('discover', opts, true, () => run(id, { ...opts, discover: true }, false, registry))
+    )
   for (const name of ['dev', 'verify']) {
     const verify = name === 'verify'
     const command = connector
@@ -143,7 +180,7 @@ export function registerConnectorCommand(program: Command): void {
           : 'Preview a local manifest or test a trusted connector in temporary SQLite'
       )
       .option('--allow-run', 'Allow execution with your OS permissions; not sandboxed')
-      .option('--json', 'Output one machine-readable JSON envelope')
+      .option('--json', jsonHelp)
     if (verify) command.requiredOption('--export <id>', 'Remote session to verify')
     else
       command
@@ -152,24 +189,30 @@ export function registerConnectorCommand(program: Command): void {
         .option('--cursor <cursor>', 'Continue a page of discovered sessions')
         .option('--export <id>', 'Import only into temporary SQLite')
         .option('--dry-run', 'Temporary only (always enabled)')
-    command.action(async (directory: string, opts: Options) => {
-      const base = { command: 'connector ' + name, meta: { apiVersion: 1, dryRun: true } }
-      try {
-        const data = await withJsonDiagnosticsOnStderr(!!opts.json, () => run(directory, opts, verify))
-        if (opts.json) console.log(JSON.stringify({ ...base, ok: true, data }))
-        else {
-          console.log(JSON.stringify(data, null, 2))
-          if (!opts.allowRun)
-            console.log('Not executed. Only use --allow-run for trusted code; connectors are not sandboxed.')
-        }
-      } catch (error) {
-        const failure = error instanceof ConnectorError ? error : new ConnectorError('CONNECTOR_FAILED')
-        appLogger.error('connector', 'Connector check failed', failure)
-        if (opts.json)
-          console.log(JSON.stringify({ ...base, ok: false, error: { code: failure.code, message: failure.message } }))
-        else console.error(failure.message)
-        process.exitCode = 1
-      }
-    })
+    command.action((directory: string, opts: Options) => report(name, opts, true, () => run(directory, opts, verify)))
+  }
+}
+
+async function report(name: string, opts: Options, dryRun: boolean, action: () => Promise<unknown>) {
+  const base = { command: 'connector ' + name, meta: { apiVersion: 1, dryRun } }
+  try {
+    const data = await withJsonDiagnosticsOnStderr(!!opts.json, action)
+    if (opts.json) console.log(JSON.stringify({ ...base, ok: true, data }))
+    else {
+      console.log(JSON.stringify(data, null, 2))
+      if (name === 'install' && dryRun)
+        console.log(
+          'Not installed. To approve these files, repeat the command with --confirm <checksum> using the value above.'
+        )
+      if (name === 'dev' && !opts.allowRun)
+        console.log('Not executed. Only use --allow-run for trusted code; connectors are not sandboxed.')
+    }
+  } catch (error) {
+    const failure = error instanceof ConnectorError ? error : new ConnectorError('CONNECTOR_FAILED')
+    appLogger.error('connector', 'Connector ' + name + ' failed', failure)
+    if (opts.json)
+      console.log(JSON.stringify({ ...base, ok: false, error: { code: failure.code, message: failure.message } }))
+    else console.error(failure.message)
+    process.exitCode = 1
   }
 }
