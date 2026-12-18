@@ -39,7 +39,22 @@ function isValidDataSourceArray(data: unknown): data is DataSource[] {
   return data.every((item) => item && typeof item === 'object' && Array.isArray((item as any).sessions))
 }
 
+function createSubscription(sess: { name: string; remoteSessionId: string }): ImportSession {
+  return {
+    id: generateId('sess'),
+    name: sess.name,
+    remoteSessionId: sess.remoteSessionId,
+    targetSessionId: '',
+    lastPullAt: 0,
+    lastStatus: 'idle',
+    lastError: '',
+    lastNewMessages: 0,
+  }
+}
+
 export class DataSourceManager {
+  // A one-time import uses the same pull engine, but never creates a scheduled or persisted subscription.
+  private readonly transient = new Map<string, ConnectorDataSource>()
   private configDir: string
   private logger: SyncLogger
 
@@ -112,7 +127,7 @@ export class DataSourceManager {
   // ==================== DataSource CRUD ====================
 
   get(id: string): DataSource | null {
-    return this.loadAll().find((s) => s.id === id) || null
+    return this.transient.get(id) || this.loadAll().find((s) => s.id === id) || null
   }
 
   add(partial: {
@@ -142,14 +157,17 @@ export class DataSourceManager {
   }
 
   // Account identity is immutable: changing it would reuse a different account's cursors and database.
-  addConnector(input: {
-    connectorId: string
-    accountKey: string
-    name?: string
-    syncMode?: SyncMode
-    intervalMinutes: number
-    pullLimit?: number
-  }): ConnectorDataSource {
+  addConnector(
+    input: {
+      connectorId: string
+      accountKey: string
+      name?: string
+      syncMode?: SyncMode
+      intervalMinutes: number
+      pullLimit?: number
+    },
+    setup?: { id: string; sessions: { name: string; remoteSessionId: string }[]; once: boolean }
+  ): ConnectorDataSource {
     if (
       !input.accountKey?.trim() ||
       input.accountKey.includes('\0') ||
@@ -160,7 +178,7 @@ export class DataSourceManager {
     }
     const sources = this.loadAll()
     const ds: ConnectorDataSource = {
-      id: generateId('src'),
+      id: setup?.id ?? generateId('src'),
       connectorId: input.connectorId,
       accountKey: input.accountKey,
       name: input.name || '',
@@ -169,7 +187,11 @@ export class DataSourceManager {
       pullLimit: input.pullLimit || 1000,
       enabled: true,
       createdAt: Math.floor(Date.now() / 1000),
-      sessions: [],
+      sessions: setup?.sessions.map(createSubscription) ?? [],
+    }
+    if (setup?.once) {
+      this.transient.set(ds.id, ds)
+      return ds
     }
     sources.push(ds)
     this.saveAll(sources)
@@ -196,6 +218,7 @@ export class DataSourceManager {
   }
 
   delete(id: string): boolean {
+    if (this.transient.delete(id)) return true
     const sources = this.loadAll()
     const filtered = sources.filter((s) => s.id !== id)
     if (filtered.length === sources.length) return false
@@ -213,16 +236,7 @@ export class DataSourceManager {
     const added: ImportSession[] = []
     for (const sess of sessions) {
       if (ds.sessions.some((s) => s.remoteSessionId === sess.remoteSessionId)) continue
-      const imp: ImportSession = {
-        id: generateId('sess'),
-        name: sess.name,
-        remoteSessionId: sess.remoteSessionId,
-        targetSessionId: '',
-        lastPullAt: 0,
-        lastStatus: 'idle',
-        lastError: '',
-        lastNewMessages: 0,
-      }
+      const imp = createSubscription(sess)
       ds.sessions.push(imp)
       added.push(imp)
     }
@@ -242,13 +256,14 @@ export class DataSourceManager {
   }
 
   updateSession(sourceId: string, sessionId: string, updates: Partial<ImportSession>): ImportSession | null {
-    const sources = this.loadAll()
+    const temp = this.transient.get(sourceId)
+    const sources = temp ? [temp] : this.loadAll()
     const ds = sources.find((s) => s.id === sourceId)
     if (!ds) return null
     const sess = ds.sessions.find((s) => s.id === sessionId)
     if (!sess) return null
     Object.assign(sess, updates, { id: sessionId })
-    this.saveAll(sources)
+    if (!temp) this.saveAll(sources)
     return sess
   }
 }

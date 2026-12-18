@@ -13,7 +13,9 @@ import { useSessionStore } from './session'
 import { useSessionIndexService } from '@/services/session-index/service'
 import { getSessionGapThreshold } from '@/composables/useUiConfig'
 import { fetchWithAuth } from '@/services/utils/http'
+import { reportError } from '@/services/log-report'
 import { createSyncResultPoller } from './syncResultPolling'
+import { useConnectorStore } from './connectors'
 
 export interface ApiServerConfig {
   enabled: boolean
@@ -234,7 +236,7 @@ function createWebTransport(): ApiTransport {
 
     onPullResult: (cb) =>
       createSyncResultPoller({
-        loadDataSources: () => fetchJson('/_web/automation/data-sources'),
+        loadDataSources: () => fetchJson('/_web/automation/data-sources?kind=all'),
         onResult: cb,
       }),
 
@@ -531,6 +533,9 @@ export const useApiServerStore = defineStore('apiServer', () => {
   function listenPullResult() {
     return transport.onPullResult(async () => {
       await fetchDataSources()
+      const connectors = useConnectorStore()
+      if (connectors.installed.length)
+        void connectors.loadSources().catch(() => reportError('Could not refresh connector subscriptions'))
       await useSessionStore().loadSessions()
       generateIndexForAllSources()
     })

@@ -31,6 +31,7 @@ const syncLogger = {
 let configManager: ConfigManager
 let dsManager: DataSourceManager
 let pullEngine: PullEngine
+let connectors: ConnectorSyncProvider
 
 function ensureInstances(): void {
   if (configManager) return
@@ -40,12 +41,13 @@ function ensureInstances(): void {
   dsManager = new DataSourceManager(settingsDir, syncLogger)
   setConfigManager(configManager)
 
+  connectors = new ConnectorSyncProvider(getSystemDataDir(), {
+    platform: 'desktop',
+    appVersion: getDesktopAppVersion(app.getVersion()),
+    locale: app.getLocale(),
+  })
   pullEngine = new PullEngine({
-    connector: new ConnectorSyncProvider(getSystemDataDir(), {
-      platform: 'desktop',
-      appVersion: getDesktopAppVersion(app.getVersion()),
-      locale: app.getLocale(),
-    }),
+    connector: connectors,
     fetcher: new ElectronFetcher(),
     importer: new WorkerImporter(syncLogger),
     notifier: new BrowserWindowNotifier(),
@@ -82,6 +84,11 @@ export function getDataSourceManager(): DataSourceManager {
 export function getPullEngine(): PullEngine {
   ensureInstances()
   return pullEngine
+}
+
+export function getConnectors() {
+  ensureInstances()
+  return connectors
 }
 
 export function registerApiHandlers(_ctx: IpcContext): void {

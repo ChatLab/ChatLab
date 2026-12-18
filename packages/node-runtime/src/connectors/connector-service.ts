@@ -72,6 +72,14 @@ export class ConnectorService {
     this.pkg = inspectConnector(options.directory, options.host.appVersion)
   }
 
+  preflight() {
+    return callConnector(this.pkg, this.options, 'preflight', {})
+  }
+
+  setupStep(params: Record<string, unknown>) {
+    return callConnector(this.pkg, this.options, 'setup.step', params)
+  }
+
   async listSessions(query: SessionQuery = {}) {
     const { sessions, page } = await callConnector(this.pkg, this.options, 'sessions.list', { query })
     if (!Array.isArray(sessions)) throw new ConnectorError('PROTOCOL_ERROR', 'Invalid session list.')

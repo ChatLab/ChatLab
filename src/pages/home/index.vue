@@ -9,6 +9,7 @@ import AgreementModal from '@/components/home/AgreementModal.vue'
 import { resolvePostLanguageBootstrap } from '@/components/home/onboardingFlow'
 import MigrationModal from './components/MigrationModal.vue'
 import ImportArea from '@/components/import/ImportArea.vue'
+import ConnectorPanel from '@/components/common/Settings/API/ConnectorPanel.vue'
 import ImportTabSelector from './components/import/ImportTabSelector.vue'
 import ApiImportCard from './components/import/ApiImportCard.vue'
 import CliImportCard from './components/import/CliImportCard.vue'
@@ -19,6 +20,16 @@ import { STARTUP_PAGE_REVEAL_READY_KEY } from '@/bootstrap/startup-page-reveal'
 
 const { t, locale } = useI18n()
 const sessionStore = useSessionStore()
+const connectors = ref<InstanceType<typeof ConnectorPanel>>()
+
+function dropPackage(event: DragEvent) {
+  const file = Array.from(event.dataTransfer?.files ?? []).find((file) =>
+    file.name.toLowerCase().endsWith('.clb-plugin')
+  )
+  if (!file) return
+  event.preventDefault()
+  void connectors.value?.preview(file)
+}
 
 // 导入方式选中的 Tab 状态
 const activeTab = ref<'file' | 'api' | 'cli'>('file')
@@ -98,7 +109,7 @@ const tutorialExportUrl = computed(() => {
 </script>
 
 <template>
-  <div class="relative flex h-full w-full overflow-hidden pt-4">
+  <div class="relative flex h-full w-full overflow-hidden pt-4" @dragover.prevent @drop.capture="dropPackage">
     <!-- 顶部窗口拖拽区域，固定 50px，覆盖应用最上方 -->
     <div class="absolute left-0 right-0 top-0 z-10 h-[50px]" style="-webkit-app-region: drag" />
     <!-- Content Container -->
@@ -137,6 +148,7 @@ const tutorialExportUrl = computed(() => {
           <!-- CLI 导入区域：Agent Skill 与手动 CLI -->
           <CliImportCard v-else-if="activeTab === 'cli'" />
         </div>
+        <ConnectorPanel ref="connectors" />
 
         <div
           class="mt-6 flex items-center gap-3 transition-all duration-700 ease-out delay-300"

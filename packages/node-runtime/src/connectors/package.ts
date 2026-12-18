@@ -73,10 +73,8 @@ export async function stagePackage(input: string, stage: string, appVersion: str
 
   const top = fs.readdirSync(stage, { withFileTypes: true })
   const root = top.length === 1 && top[0].isDirectory() ? path.join(stage, top[0].name) : stage
-  const { id, version, name, description, author, icon, platforms, permissions, os, type, command } = inspectConnector(
-    root,
-    appVersion
-  )
+  const { id, version, name, description, author, icon, iconUrl, platforms, permissions, os, type, command } =
+    inspectConnector(root, appVersion)
   if (type === 'binary' && process.platform !== 'win32') fs.chmodSync(command, 0o755)
   const checksum = await packageChecksum(root)
   return {
@@ -88,6 +86,7 @@ export async function stagePackage(input: string, stage: string, appVersion: str
       description,
       author,
       icon,
+      iconUrl,
       platforms,
       permissions,
       os,

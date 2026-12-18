@@ -29,7 +29,7 @@ export function isConnectorId(id: unknown): id is string {
   )
 }
 
-function localized(value: unknown): value is Record<string, string> {
+export function localized(value: unknown): value is Record<string, string> {
   return isRecord(value) && (isText(value['en-US']) || isText(value['zh-CN'])) && Object.values(value).every(isText)
 }
 
@@ -91,9 +91,12 @@ export function inspectConnector(directory: string, appVersion: string) {
     throw invalid
 
   if (!data.os.includes(process.platform)) throw new ConnectorError('UNSUPPORTED_PLATFORM')
+  let iconUrl: string | undefined
   if (data.icon !== undefined) {
     const icon = containedFile(root, data.icon, 'INVALID_MANIFEST')
     if (!/\.(png|svg|webp)$/i.test(icon) || fs.statSync(icon).size > 64 * 1024) throw invalid
+    const ext = path.extname(icon).slice(1).toLowerCase()
+    iconUrl = 'data:image/' + (ext === 'svg' ? 'svg+xml' : ext) + ';base64,' + fs.readFileSync(icon, 'base64')
   }
   if (
     data.minChatLabVersion !== undefined &&
@@ -117,6 +120,10 @@ export function inspectConnector(directory: string, appVersion: string) {
     description: data.description,
     author: data.author,
     icon: data.icon,
+    iconUrl,
+    preflight: isRecord(data.capabilities) && data.capabilities.preflight === true,
+    setup: isRecord(data.capabilities) && data.capabilities.setup === true,
+    fields: isRecord(data.configSchema) ? data.configSchema.fields : undefined,
     platforms: data.platforms,
     permissions: data.permissions,
     os: data.os,

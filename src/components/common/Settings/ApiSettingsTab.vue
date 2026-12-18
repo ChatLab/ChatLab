@@ -8,6 +8,7 @@ import { useLayoutStore } from '@/stores/layout'
 import DataSourceAddModal from './API/DataSourceAddModal.vue'
 import DataSourceEditModal from './API/DataSourceEditModal.vue'
 import McpSettingsTab from './McpSettingsTab.vue'
+import ConnectorPanel from './API/ConnectorPanel.vue'
 
 const { t, locale } = useI18n()
 const store = useApiServerStore()
@@ -21,7 +22,7 @@ const layoutStore = useLayoutStore()
 watch(
   () => layoutStore.settingsSubTab,
   (newSubTab) => {
-    if (layoutStore.settingsTab === 'api' && newSubTab && ['sync', 'api', 'mcp'].includes(newSubTab)) {
+    if (layoutStore.settingsTab === 'api' && newSubTab && ['sync', 'connectors', 'api', 'mcp'].includes(newSubTab)) {
       activeSubTab.value = newSubTab
     }
   },
@@ -34,6 +35,7 @@ const subTabs = computed(() => [
     label: t('settings.tabs.apiSubTabs.autoSync'),
     icon: 'i-heroicons-cloud-arrow-down',
   },
+  { id: 'connectors', label: t('settings.connectors.title'), icon: 'i-heroicons-puzzle-piece' },
   {
     id: 'api',
     label: t('settings.tabs.apiSubTabs.apiService'),
@@ -238,6 +240,7 @@ function subscribedRemoteIds(ds: DataSource): Set<string> {
 
     <div class="flex-1 min-h-0 overflow-auto">
       <div class="space-y-6 px-6 pt-4 pb-6">
+        <ConnectorPanel v-if="activeSubTab === 'connectors'" settings />
         <!-- ==================== Auto Sync Sub-Tab ==================== -->
         <template v-if="activeSubTab === 'sync'">
           <div>
@@ -382,10 +385,7 @@ function subscribedRemoteIds(ds: DataSource): Set<string> {
                             (+{{ sess.lastNewMessages }})
                           </span>
                         </template>
-                        <span
-                          v-if="shouldShowSyncError(sess, pullingIds.has(sess.id))"
-                          class="text-red-500"
-                        >
+                        <span v-if="shouldShowSyncError(sess, pullingIds.has(sess.id))" class="text-red-500">
                           {{ sess.lastError }}
                         </span>
                       </div>

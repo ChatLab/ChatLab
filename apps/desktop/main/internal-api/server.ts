@@ -72,6 +72,7 @@ let aiMemoryService: AIMemoryService | null = null
 const JSON_BODY_LIMIT = 50 * 1024 * 1024 // 50 MB
 
 interface InternalServerDependencies {
+  getConnectors(): import('@openchatlab/node-runtime').ConnectorSyncProvider
   getDataSourceManager(): DataSourceManager
   getPullEngine(): PullEngine
 }
@@ -201,6 +202,7 @@ export async function startInternalServer(
       customModelStore,
       getCurrentAiLogPath: () => aiLogger.getExistingLogPath(),
       automation: {
+        connectors: dependencies.getConnectors(),
         dsManager: dependencies.getDataSourceManager(),
         pullEngine: dependencies.getPullEngine(),
         deleteSessionData: (sessionId) => routeDbManager.deleteSessionDatabaseFiles(sessionId),

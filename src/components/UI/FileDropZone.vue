@@ -85,9 +85,10 @@ function handleDragLeave(e: DragEvent) {
 
 // 处理拖拽放下
 async function handleDrop(e: DragEvent) {
+  isDragOver.value = false
+  if (e.defaultPrevented) return
   e.preventDefault()
   e.stopPropagation()
-  isDragOver.value = false
 
   if (props.disabled) return
 

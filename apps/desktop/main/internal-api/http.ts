@@ -34,7 +34,7 @@ export function configureInternalHttpServer(server: FastifyInstance, options: In
 
     // SSE writes directly to the raw response, so keep both header stores in sync.
     setCorsHeader(reply, 'Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS')
-    setCorsHeader(reply, 'Access-Control-Allow-Headers', 'Content-Type, Authorization')
+    setCorsHeader(reply, 'Access-Control-Allow-Headers', 'Content-Type, Authorization, X-ChatLab-Connector')
 
     if (request.method === 'OPTIONS') {
       reply.code(204).send()

@@ -5,6 +5,8 @@ import path from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createApiServer } from '@openchatlab/http-routes/server'
+import multipart from '@fastify/multipart'
+import { writeZipFixture } from '../../../../packages/node-runtime/src/import/archive/test-utils'
 import { initSync, cleanupSync } from './index'
 import type { PathProvider } from '@openchatlab/core'
 import { DataSourceManager, PullEngine } from '@openchatlab/sync'
@@ -41,6 +43,142 @@ function createPathProvider(root: string): PathProvider {
     getDownloadsDir: () => path.join(root, 'downloads'),
   }
 }
+
+test('only confirmed local packages can connect, and only chosen subscriptions persist with private credentials', async (t) => {
+  const root = makeTempDir()
+  const provider = createPathProvider(root)
+  const db = new DatabaseManager(provider, { nativeBinding, runtime: { kind: 'cli', version: '0.37.9' } })
+  const app = createApiServer()
+  t.after(async () => {
+    await cleanupSync()
+    await app.close()
+    db.closeAll()
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+  await app.register(multipart)
+  initSync(app, db, provider, { port: 3110, host: '127.0.0.1', token: '' })
+  const base = '/_web/connectors'
+  const archive = path.join(root, 'demo.clb-plugin')
+  const sample = 'tests/fixtures/connectors/sample/'
+  const manifest = JSON.parse(fs.readFileSync(sample + 'manifest.json', 'utf8'))
+  manifest.capabilities = { setup: true, preflight: true }
+  manifest.configSchema = {
+    fields: [
+      {
+        key: 'accountKey',
+        type: 'select',
+        label: { 'en-US': 'Account' },
+        dynamicOptionsKey: 'accounts',
+        required: true,
+      },
+    ],
+  }
+  writeZipFixture(archive, [
+    { name: 'manifest.json', content: JSON.stringify(manifest) },
+    { name: 'entry.mjs', content: fs.readFileSync(sample + 'entry.mjs') },
+  ])
+  const body = new FormData()
+  body.append('package', new Blob([fs.readFileSync(archive)]), 'demo.clb-plugin')
+  const response = new Response(body)
+  const payload = Buffer.from(await response.arrayBuffer())
+  const upload = (suffix: string, remoteAddress = '127.0.0.1') =>
+    app.inject({
+      method: 'POST',
+      url: base + suffix,
+      headers: { 'content-type': response.headers.get('content-type')!, 'x-chatlab-connector': '1' },
+      remoteAddress,
+      payload,
+    })
+  const list = async () => (await app.inject({ method: 'GET', url: base })).json().connectors
+  assert.equal((await upload('/preview', '192.0.2.9')).statusCode, 403)
+  const preview = await upload('/preview')
+  assert.equal(preview.statusCode, 200, preview.body)
+  assert.deepEqual(await list(), [])
+  assert.equal((await upload('/install')).statusCode, 400)
+  assert.notEqual((await upload('/install?checksum=wrong')).statusCode, 200)
+  assert.deepEqual(await list(), [])
+  const installed = await upload('/install?checksum=' + preview.json().checksum)
+  assert.equal(installed.statusCode, 200, installed.body)
+  assert.equal((await list())[0].id, manifest.id)
+  const url = base + '/' + manifest.id
+  const secret = 'synthetic-verification-code'
+  const post = async (action: string, data: Record<string, unknown>, status = 200) => {
+    const result = await app.inject({ method: 'POST', url: url + '/' + action, payload: data })
+    assert.equal(result.statusCode, status, result.body)
+    assert.ok(!result.body.includes(secret))
+    return result.json()
+  }
+  const sources = async () =>
+    (await app.inject({ method: 'GET', url: '/_web/automation/data-sources?kind=connector' })).json()
+  await post('start', {}, 403)
+  const discarded = await post('start', { allowRun: true })
+  await post('cancel', { flowId: discarded.flowId })
+  assert.deepEqual(await sources(), [])
+  for (const mode of ['once', 'manual']) {
+    const start = await post('start', { allowRun: true })
+    assert.equal(start.fields[0].options[0].value, 'work')
+    const flowId = start.flowId
+    const step = await post('step', { flowId, input: { accountKey: 'work' } })
+    assert.equal(step.status, 'form')
+    const ready = await post('step', { flowId, input: { code: secret } })
+    assert.equal(ready.status, 'done')
+    const found = await post('sessions', { flowId })
+    assert.deepEqual(
+      found.sessions.map((s: { id: string }) => s.id),
+      ['one', 'group']
+    )
+    await post('connect', { flowId, mode, ids: [] }, 400)
+    await post('connect', { flowId, mode, ids: ['not-listed'] }, 400)
+    if (mode === 'once') {
+      const busy = await withDataDirImportLock(db.getUserDataDir(), () =>
+        post('connect', { flowId, mode, ids: ['group'] })
+      )
+      assert.equal(busy.success, false)
+      assert.deepEqual(await sources(), [])
+    }
+    const result = await post('connect', { flowId, mode, ids: ['group'] })
+    if (mode === 'once') {
+      assert.equal(result.success, true)
+      assert.deepEqual(await sources(), [])
+    }
+  }
+  let [ds] = await sources()
+  for (let i = 0; i < 200 && !ds.sessions[0].cursor; i++) {
+    await delay(25)
+    ;[ds] = await sources()
+  }
+  assert.equal(ds.sessions.length, 1)
+  assert.equal(ds.sessions[0].cursor, 'first')
+  assert.equal(ds.sessions[0].lastNewMessages, 0)
+  assert.ok(!JSON.stringify(ds).includes(secret))
+  const states = await app.inject({ method: 'GET', url: '/_web/automation/data-sources?kind=all' })
+  assert.equal(states.json()[0].sessions[0].targetSessionId, ds.sessions[0].targetSessionId)
+  assert.ok(!states.body.includes(secret))
+  const file = path.join(provider.getSettingsDir(), 'connector-secrets.json')
+  if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600)
+  const sync = '/_web/automation/data-sources/' + ds.id
+  assert.equal((await app.inject({ method: 'POST', url: sync + '/pull-all' })).json().success, true)
+  const target = ds.sessions[0].targetSessionId
+  assert.equal(db.open(target)!.prepare('SELECT COUNT(*) AS n FROM message').get()?.n, 5)
+  const restored = new ConnectorSyncProvider(root, { platform: 'desktop', appVersion: '0.37.9', locale: 'en-US' })
+  const chats = await restored.sessions(manifest.id, ds, { keyword: 'group' })
+  assert.deepEqual(
+    chats.sessions.map((item) => item.id),
+    ['group']
+  )
+  assert.equal((await app.inject({ method: 'DELETE', url })).statusCode, 200)
+  assert.deepEqual(await list(), [])
+  assert.equal((await sources())[0].sessions[0].targetSessionId, target)
+  // A different package with the same public ID must not inherit this account's credentials.
+  const replacement = await restored.registry.preview(sample)
+  await restored.registry.install(sample, replacement.checksum)
+  assert.equal((await post('sessions', { sourceId: ds.id }, 400)).error, 'PACKAGE_CHANGED')
+  assert.equal((await app.inject({ method: 'POST', url: sync + '/pull-all' })).json().error, 'PACKAGE_CHANGED')
+  assert.equal((await sources())[0].sessions[0].cursor, 'second')
+  assert.equal((await app.inject({ method: 'DELETE', url: sync })).statusCode, 200)
+  assert.ok(!fs.readFileSync(file, 'utf8').includes(secret))
+  assert.ok(fs.existsSync(db.getDbPath(target)))
+})
 
 test('installed connectors sync into isolated databases, resume after a locked write and replay without duplicates', async (t) => {
   const root = makeTempDir()
