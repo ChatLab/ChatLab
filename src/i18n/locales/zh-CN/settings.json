@@ -36,7 +36,7 @@
     "next": "下一步",
     "failed": "连接器操作失败，请重试",
     "errors": {
-      "LOCAL_ONLY": "请在运行 ChatLab 的设备上从本地安装",
+      "LOCAL_ONLY": "请在运行 ChatLab 的设备上安装或卸载连接器",
       "ALREADY_INSTALLED": "已安装此连接器",
       "ALREADY_CONNECTED": "该账号已连接，请从管理同步中修改会话",
       "INVALID_PACKAGE": "请选择有效的 .clb-plugin 文件",
