@@ -1,5 +1,5 @@
 import fs from 'node:fs'
-import { validateChatLabFile } from '@openchatlab/parser'
+import { validateChatLabJsonl } from '@openchatlab/parser'
 import { createChatLabTempDir, removeChatLabTempDir } from '../temp-workspace'
 import { appLogger } from '../logging/app-logger'
 import { ConnectorError, containedFile, inspectConnector, isRecord, isText, type ConnectorPackage } from './manifest'
@@ -41,7 +41,12 @@ function parseSession(value: unknown, pkg: ConnectorPackage) {
   }
 }
 
-async function validateOutput(dir: string, result: Record<string, unknown>, signal?: AbortSignal) {
+async function validateOutput(
+  dir: string,
+  result: Record<string, unknown>,
+  previousEnd: number | undefined,
+  signal?: AbortSignal
+) {
   if (!Array.isArray(result.files) || !isRecord(result.stats) || !Number.isSafeInteger(result.stats.exportedMessages))
     throw new ConnectorError('INVALID_OUTPUT')
   const files = result.files.map((file) => containedFile(dir, file, 'INVALID_OUTPUT'))
@@ -50,7 +55,7 @@ async function validateOutput(dir: string, result: Record<string, unknown>, sign
   for (const file of files) {
     if (signal?.aborted) throw new ConnectorError('CANCELLED')
     if (!file.endsWith('.jsonl')) throw new ConnectorError('INVALID_OUTPUT', 'Expected a .jsonl file.')
-    const report = await validateChatLabFile(file)
+    const { report, firstTimestamp, lastTimestamp } = await validateChatLabJsonl(file)
     if (
       !report.valid ||
       report.version !== '0.0.2' ||
@@ -59,10 +64,15 @@ async function validateOutput(dir: string, result: Record<string, unknown>, sign
       const codes = report.issues.slice(0, 5).map((issue) => issue.code)
       throw new ConnectorError('INVALID_OUTPUT', codes.join(', ') || 'Expected ChatLab JSONL 0.0.2.')
     }
+    // ID-less occurrence counts reset per file. Only separate exports may replay a boundary second.
+    if (previousEnd !== undefined && firstTimestamp !== undefined && firstTimestamp <= previousEnd) {
+      throw new ConnectorError('INVALID_OUTPUT', 'Export files and pages must be ordered without splitting a second.')
+    }
+    previousEnd = lastTimestamp
     messages += report.stats.messageCount
   }
   if (messages !== result.stats.exportedMessages) throw new ConnectorError('INVALID_OUTPUT', 'Message count mismatch.')
-  return files
+  return { files, lastTimestamp: previousEnd }
 }
 
 export class ConnectorService {
@@ -101,6 +111,7 @@ export class ConnectorService {
   async exportSession(request: ExportRequest, importFile: (file: string) => Promise<number>) {
     const { signal } = this.options
     let cursor = request.cursor
+    let previousEnd: number | undefined
     let newMessageCount = 0
     const seen = new Set<string | undefined>()
     const scope = 'connector:' + this.pkg.id
@@ -117,8 +128,9 @@ export class ConnectorService {
           (hasMore && (!nextCursor || seen.has(nextCursor)))
         )
           throw new ConnectorError('PROTOCOL_ERROR', 'Invalid export cursor.')
-        const files = await validateOutput(outputDir, result, signal)
-        for (const file of files) {
+        const page = await validateOutput(outputDir, result, previousEnd, signal)
+        previousEnd = page.lastTimestamp
+        for (const file of page.files) {
           if (signal?.aborted) throw new ConnectorError('CANCELLED')
           newMessageCount += await importFile(file)
         }

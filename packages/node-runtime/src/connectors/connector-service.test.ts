@@ -83,6 +83,22 @@ test('independent imports never clean another in-flight export', async (t) => {
   })
 })
 
+test('export pages must keep a whole second together before publishing a cursor', async (t) => {
+  const dir = workspace(t)
+  faultyPackage(dir, 'split-pages')
+  const split = new ConnectorService({ directory: dir, workDir: dir, host })
+  let writes = 0
+  await assert.rejects(
+    split.exportSession(full, async () => ++writes),
+    { code: 'INVALID_OUTPUT' }
+  )
+  assert.equal(writes, 1)
+
+  faultyPackage(dir, 'ordered-pages')
+  const ordered = new ConnectorService({ directory: dir, workDir: dir, host })
+  assert.deepEqual(await ordered.exportSession(full, async () => 1), { nextCursor: 'done', newMessageCount: 2 })
+})
+
 for (const [fault, code] of Object.entries({
   noise: 'PROTOCOL_ERROR',
   oversize: 'PROTOCOL_ERROR',
@@ -94,6 +110,7 @@ for (const [fault, code] of Object.entries({
   shutdown: 'PROCESS_TIMEOUT',
   error: 'EXPORT_FAILED',
   escape: 'INVALID_OUTPUT',
+  'split-files': 'INVALID_OUTPUT',
   invalid: 'INVALID_OUTPUT',
   symlink: 'INVALID_OUTPUT',
 })) {

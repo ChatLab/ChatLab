@@ -24,6 +24,7 @@ import type {
 
 export {
   validateChatLabFile,
+  validateChatLabJsonl,
   type ChatLabValidationFormat,
   type ChatLabValidationIssue,
   type ChatLabValidationReport,
