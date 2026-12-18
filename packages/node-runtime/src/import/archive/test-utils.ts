@@ -5,6 +5,7 @@ interface ZipFixtureEntry {
   name: string
   content: string | Buffer
   encrypted?: boolean
+  unixMode?: number
 }
 
 const CRC_TABLE = new Uint32Array(256)
@@ -62,6 +63,7 @@ export function writeZipFixture(filePath: string, entries: ZipFixtureEntry[]): v
     centralHeader.writeUInt32LE(compressed.length, 20)
     centralHeader.writeUInt32LE(content.length, 24)
     centralHeader.writeUInt16LE(name.length, 28)
+    centralHeader.writeUInt32LE((entry.unixMode ?? 0) * 65536, 38)
     centralHeader.writeUInt32LE(localOffset, 42)
     centralParts.push(centralHeader, name)
 

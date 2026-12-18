@@ -19,6 +19,22 @@ export function isText(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
 }
 
+export function isConnectorId(id: unknown): id is string {
+  return (
+    isText(id) &&
+    /^[a-z0-9][a-z0-9._-]{2,63}$/.test(id) &&
+    !id.startsWith('builtin.') &&
+    !id.endsWith('.') &&
+    !/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/.test(id)
+  )
+}
+
+function localized(value: unknown): value is Record<string, string> {
+  return isRecord(value) && (isText(value['en-US']) || isText(value['zh-CN'])) && Object.values(value).every(isText)
+}
+
+const permissions = new Set(['filesystem.read', 'network.outbound', 'localAppAccess', 'browser.openUrl'])
+
 // Anchor both executable and export paths to the directory resolved before starting the plugin.
 export function containedFile(root: string, relative: unknown, code: 'INVALID_OUTPUT' | 'INVALID_MANIFEST'): string {
   try {
@@ -56,25 +72,29 @@ export function inspectConnector(directory: string, appVersion: string) {
     !isRecord(data) ||
     data.apiVersion !== '1' ||
     data.transport !== 'stdio' ||
-    !isText(data.id) ||
-    !/^[a-z0-9][a-z0-9._-]{2,63}$/.test(data.id) ||
-    data.id.startsWith('builtin.') ||
+    !isConnectorId(data.id) ||
     !isText(data.version) ||
     !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/.test(data.version) ||
-    !isRecord(data.name) ||
-    !(isText(data.name['en-US']) || isText(data.name['zh-CN'])) ||
+    !localized(data.name) ||
+    (data.description !== undefined && !localized(data.description)) ||
+    (data.author !== undefined && !isText(data.author)) ||
+    (data.icon !== undefined && !isText(data.icon)) ||
     !Array.isArray(data.os) ||
     !data.os.every(isText) ||
     !Array.isArray(data.platforms) ||
     !data.platforms.length ||
     !data.platforms.every(isText) ||
     !Array.isArray(data.permissions) ||
-    !data.permissions.every(isText) ||
+    !data.permissions.every((item) => permissions.has(item)) ||
     !isRecord(data.runtime)
   )
     throw invalid
 
   if (!data.os.includes(process.platform)) throw new ConnectorError('UNSUPPORTED_PLATFORM')
+  if (data.icon !== undefined) {
+    const icon = containedFile(root, data.icon, 'INVALID_MANIFEST')
+    if (!/\.(png|svg|webp)$/i.test(icon) || fs.statSync(icon).size > 64 * 1024) throw invalid
+  }
   if (
     data.minChatLabVersion !== undefined &&
     (!isText(data.minChatLabVersion) || !isRuntimeVersionAtLeast(appVersion, data.minChatLabVersion))
@@ -94,6 +114,9 @@ export function inspectConnector(directory: string, appVersion: string) {
     id: data.id,
     version: data.version,
     name: data.name,
+    description: data.description,
+    author: data.author,
+    icon: data.icon,
     platforms: data.platforms,
     permissions: data.permissions,
     os: data.os,

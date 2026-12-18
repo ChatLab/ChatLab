@@ -7,6 +7,7 @@ export interface ArchiveEntrySummary {
   uncompressedSize: number
   compressionMethod: number
   isDirectory: boolean
+  unixMode?: number
 }
 
 export type ArchiveEntryStreamOpener = () => Promise<Readable>

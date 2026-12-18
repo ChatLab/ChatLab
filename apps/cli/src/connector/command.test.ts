@@ -50,6 +50,17 @@ test('connector CLI requires trust, discovers sessions and verifies two pulls in
   const replay = run(['verify', sample, '--allow-run', '--export', 'one']).data
   assert.deepEqual(replay.newMessages, [3, 0])
   assert.equal(replay.totalMessages, 3)
+
+  const install = run(['install', sample])
+  assert.equal(install.meta.dryRun, true)
+  assert.deepEqual(run(['list']).data, [])
+  const { id, checksum } = install.data
+  assert.equal(run(['install', sample, '--confirm', checksum]).meta.dryRun, false)
+  assert.equal(run(['list']).data[0].id, id)
+  assert.equal(run(['discover', id], 1).error.code, 'CONFIRMATION_REQUIRED')
+  assert.deepEqual(run(['discover', id, '--allow-run']).data, list)
+  run(['uninstall', id])
+  assert.deepEqual(run(['list']).data, [])
   assert.equal(fs.existsSync(path.join(root, 'ordinary-data')), false)
   assert.deepEqual(fs.readdirSync(path.join(root, 'connectors')), [])
 })
