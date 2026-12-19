@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.38.0 (2026-12-19)
+
+> Add local connectors and per-account sync management, with improved character counts, daily trends, and rankings.
+
+### ✨ Features
+
+- Install and uninstall local .clb-plugin connectors, preview their source, supported platforms, and declared permissions before installation, and keep imported chats when uninstalling.
+- Add an Installed tab on the home page to connect accounts, select chats, and configure one-time imports, manual updates, or scheduled sync for each account.
+- Show total text character counts in the overview to help gauge the size of your chat history.
+- Switch daily trends between all messages, text messages, images, and emoji messages, with individual daily counts preserved over long periods.
+- [CLI] Add clb connector commands for previewing, installing, and uninstalling connectors, discovering chats, and validating exports in a temporary database.
+- [CLI] Add clb doctor --installation to check Node.js, SQLite, the vector extension, and CLI Web assets without reading user data.
+
+### 🐛 Bug Fixes
+
+- Fix local date grouping and consecutive-day counts in night owl rankings across midnight and time zones, and refresh cached statistics when the date or time zone changes. (by [@PeterRia](https://github.com/PeterRia))
+- Share width settings across ranking tabs, improve long-name display, and resize the proximity heatmap with its container.
+- Improve connector sync deduplication and export validation to preserve repeated messages without IDs and prevent missed imports when messages from the same second are split across files or pages.
+- Preserve execute permissions for bundled connector helpers so they can run after installation.
+
 ## v0.37.9 (2026-11-30)
 
 > Fix WhatsApp imports and sender attribution, and improve the security of AI content rendering and CLI Web access.
