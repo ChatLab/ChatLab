@@ -73,7 +73,11 @@ const SYSTEM_PATTERNS_EN = [
   /^.*has been removed$/i,
 ]
 
-const EMOJI_ONLY = /^[\p{Emoji}\s[\]（）()]+$/u
+// \p{Emoji} also matches ASCII digits, '#' and '*', so it would classify messages like
+// "10086" or "2024" as emoji-only noise. Use pictographic classes plus joiners/selectors
+// and keycap sequences instead.
+const EMOJI_ONLY =
+  /^(?:[\p{Extended_Pictographic}\p{Emoji_Presentation}\p{Emoji_Modifier}\u200d\ufe0f\s[\]（）()]|[0-9#*]\ufe0f?\u20e3)+$/u
 
 interface FormattableMessage {
   senderName: string
