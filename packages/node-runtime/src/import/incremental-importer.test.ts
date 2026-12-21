@@ -191,7 +191,7 @@ function seedOwnedSession(dbPath: string, ownerId: string, messages: WeFlowSideM
   db.prepare(
     `INSERT INTO meta (name, platform, type, owner_id, imported_at, schema_version)
      VALUES (?, ?, ?, ?, ?, ?)`
-  ).run('Bob', 'wechat', 'private', ownerId, 1780330000, 6)
+  ).run('Bob (local)', 'wechat', 'private', ownerId, 1780330000, 6)
   const memberIds = new Map<string, number>()
   for (const sender of new Set(messages.map((message) => message.sender))) {
     db.prepare('INSERT INTO member (platform_id, account_name) VALUES (?, ?)').run(sender, sender)
@@ -657,15 +657,70 @@ test('deduplicates an append from a different exporting account by content finge
 
   const db = openBetterSqliteDatabase(dbPath, { readonly: true, nativeBinding })
   const rows = db.prepare('SELECT content FROM message ORDER BY ts, id').all() as Array<{ content: string }>
-  const meta = db.prepare('SELECT owner_id FROM meta LIMIT 1').get() as { owner_id: string | null }
+  const meta = db.prepare('SELECT owner_id, name FROM meta LIMIT 1').get()
   db.close()
 
   assert.deepEqual(
     rows.map((row) => row.content),
     ['hello', 'hi', 'how are you', 'bye']
   )
-  // The session keeps its own owner so "me" does not flip to the other account.
-  assert.equal(meta.owner_id, 'wxid_alice')
+  assert.deepEqual(meta, { owner_id: 'wxid_alice', name: 'Bob (local)' })
+})
+
+test('matches cross-source replies by the retained target, including replies to replies', async (t) => {
+  const tempDir = makeTempDir()
+  t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }))
+  const dbPath = path.join(tempDir, 'session.db')
+  const filePath = path.join(tempDir, 'chat.jsonl')
+  seedOwnedSession(dbPath, 'wxid_alice', [])
+  const deps = createDeps(dbPath)
+  const parent = { _type: 'message', sender: 'wxid_alice', timestamp: 1780330832, type: 0, content: 'hello' }
+  const reply = { ...parent, sender: 'wxid_bob', timestamp: parent.timestamp + 1, type: 25, content: 'yes' }
+  const followUp = { ...reply, sender: parent.sender, timestamp: reply.timestamp + 1, content: 'thanks' }
+  const writeExport = (owner: string, messages: DedupFixtureMessage[]) => {
+    const header = {
+      _type: 'header',
+      chatlab: { version: '0.0.2', exportedAt: 1780330900 },
+      meta: { name: 'Chat', platform: 'wechat', type: 'private', ownerId: owner },
+    }
+    fs.writeFileSync(filePath, [header, ...messages].map((line) => JSON.stringify(line)).join('\n') + '\n')
+  }
+  writeExport('wxid_alice', [
+    { ...parent, platformMessageId: 'a1' },
+    { ...reply, platformMessageId: 'a2', replyToMessageId: 'a1' },
+    { ...followUp, platformMessageId: 'a3', replyToMessageId: 'a2' },
+  ])
+  assert.equal((await incrementalImport('session', filePath, deps)).newMessageCount, 3)
+
+  const shared = [
+    { ...followUp, platformMessageId: 'b3', replyToMessageId: 'b2' },
+    { ...reply, platformMessageId: 'b2', replyToMessageId: 'b1' },
+    { ...parent, platformMessageId: 'b1' },
+  ]
+  writeExport('wxid_bob', shared)
+  assert.equal((await analyzeIncrementalImport('session', filePath, deps)).newMessageCount, 0)
+  writeExport('wxid_bob', [
+    ...shared,
+    { ...reply, platformMessageId: 'b4', replyToMessageId: 'b1' },
+    { ...followUp, platformMessageId: 'b5', replyToMessageId: 'b4' },
+  ])
+  assert.equal((await analyzeIncrementalImport('session', filePath, deps)).newMessageCount, 2)
+  const result = await incrementalImport('session', filePath, deps)
+  assert.equal(result.newMessageCount, 2)
+  assert.equal(result.batch?.duplicateCount, 3)
+  const db = openBetterSqliteDatabase(dbPath, { readonly: true, nativeBinding })
+  const rows = db
+    .prepare('SELECT platform_message_id AS id, reply_to_message_id AS target FROM message ORDER BY id')
+    .all()
+  db.close()
+  assert.deepEqual(rows, [
+    { id: 'a1', target: null },
+    { id: 'a2', target: 'a1' },
+    { id: 'a3', target: 'a2' },
+    { id: 'b4', target: 'a1' },
+    { id: 'b5', target: 'b4' },
+  ])
+  assert.equal((await incrementalImport('session', filePath, deps)).newMessageCount, 0)
 })
 
 test('resolves quotes to the retained parent after a cross-source append', async (t) => {
@@ -855,6 +910,7 @@ test('keeps one occurrence per incoming copy when a cross-source file repeats a 
 test('keeps a repeated message when a later cross-source append also contains its imported copy', async (t) => {
   const repeated = { ts: 1780330835, sender: 'wxid_bob', content: 'bye', isSend: 1 as const }
   const imported = { ...repeated, id: 'bob-1' }
+  const edited = { ...imported, content: 'edited' }
   const unseen = { ...repeated, id: 'bob-2' }
   // One full parser batch, so the two copies are not resolved together.
   const filler = Array.from({ length: 5000 }, (_, index) => ({
@@ -868,6 +924,10 @@ test('keeps a repeated message when a later cross-source append also contains it
     { name: 'imported copy first', messages: [imported, unseen], newMessageCount: 1 },
     { name: 'imported copy last', messages: [unseen, imported], newMessageCount: 1 },
     { name: 'imported copy in a later batch', messages: [unseen, ...filler, imported], newMessageCount: 5001 },
+    { name: 'edited copy first', messages: [edited, unseen], newMessageCount: 1 },
+    { name: 'edited copy last', messages: [unseen, edited], newMessageCount: 1 },
+    { name: 'edited copy in an earlier batch', messages: [edited, ...filler, unseen], newMessageCount: 5001 },
+    { name: 'edited copy in a later batch', messages: [unseen, ...filler, edited], newMessageCount: 5001 },
   ]
 
   for (const { name, messages, newMessageCount } of cases) {

@@ -121,8 +121,8 @@ interface ExistingMessageCandidate {
 interface CrossSourceClaims {
   /** Stored rows still available for fingerprint matches after exact IDs take their own rows. */
   availableIds: (string | null)[]
-  /** Incoming IDs paired with the available rows in order, across all parser batches. */
-  unseenIds: string[]
+  /** Keep the incoming fields not covered by the fingerprint, without buffering message bodies. */
+  unseen: Array<Pick<ParsedMessage, 'senderAccountName' | 'senderGroupNickname'> & { platformMessageId: string }>
 }
 
 interface ExistingMessageLookup {
@@ -131,12 +131,12 @@ interface ExistingMessageLookup {
   hasFallbackOnlyMessages: boolean
   consumedFallbackOnlyOccurrenceCounts: Map<string, number>
   crossSourceClaims: Map<string, CrossSourceClaims>
-  /** Source ID to final stored ID for targets referenced by this append. */
-  replyTargets: Map<string, string>
-  pendingReplies: ParsedMessage[]
+  /** Referenced source IDs and only the replies that might match a stored row. */
+  pendingReplies: Map<string, ParsedMessage[]>
   bridgedPlatformMessageIds: Set<string>
   consumedFallbackOccurrenceCounts: Map<string, number>
   candidateStatement: PreparedStatement
+  storedMessageStatement: PreparedStatement
   platformIdStatements: Map<number, PreparedStatement>
 }
 
@@ -186,8 +186,7 @@ function createExistingMessageLookup(db: DatabaseAdapter): ExistingMessageLookup
     hasFallbackOnlyMessages,
     consumedFallbackOnlyOccurrenceCounts: new Map<string, number>(),
     crossSourceClaims: new Map<string, CrossSourceClaims>(),
-    replyTargets: new Map(),
-    pendingReplies: [],
+    pendingReplies: new Map(),
     bridgedPlatformMessageIds: new Set<string>(),
     consumedFallbackOccurrenceCounts: new Map<string, number>(),
     candidateStatement: db.prepare(
@@ -196,6 +195,12 @@ function createExistingMessageLookup(db: DatabaseAdapter): ExistingMessageLookup
        JOIN message msg ON msg.sender_id = m.id
        WHERE m.platform_id = ? AND msg.ts = ? AND msg.id <= ?
        ORDER BY (msg.platform_message_id IS NULL OR msg.platform_message_id = ''), msg.id`
+    ),
+    storedMessageStatement: db.prepare(
+      `SELECT m.platform_id AS senderPlatformId, msg.ts AS timestamp, msg.type, msg.content,
+              msg.reply_to_message_id AS replyToMessageId
+       FROM message msg JOIN member m ON msg.sender_id = m.id
+       WHERE msg.platform_message_id = ? AND msg.id <= ?`
     ),
     platformIdStatements: new Map<number, PreparedStatement>(),
   }
@@ -258,15 +263,11 @@ function candidateFallbackKey(message: DedupMessage, candidate: ExistingMessageC
 function isExistingMessageDuplicate(
   lookup: ExistingMessageLookup,
   message: DedupMessage,
-  existingBatchPlatformIds: Set<string>,
+  hasExactId: boolean,
   candidateCache: CandidateCache,
   preserveFallbackMultiplicity: boolean
 ): boolean {
-  if (
-    message.platformMessageId &&
-    (existingBatchPlatformIds.has(message.platformMessageId) ||
-      lookup.bridgedPlatformMessageIds.has(message.platformMessageId))
-  ) {
+  if (hasExactId || (message.platformMessageId && lookup.bridgedPlatformMessageIds.has(message.platformMessageId))) {
     return true
   }
 
@@ -305,42 +306,57 @@ function isExistingMessageDuplicate(
  * prove the message is new. Rows with the same fingerprint absorb incoming copies one for one,
  * whether a copy matches by exact ID or by fingerprint, so genuinely repeated messages survive.
  *
- * Returns the platform message ID to store, or null when an existing row absorbs the message.
+ * Returns the message to store, or null when an existing row absorbs the message.
  */
 function claimCrossSourceRow(
   lookup: ExistingMessageLookup,
-  message: DedupMessage,
+  message: ParsedMessage,
   platformMessageId: string,
-  existingBatchPlatformIds: Set<string>,
+  hasExactId: boolean,
   candidateCache: CandidateCache
-): string | null {
+): ParsedMessage | null {
   if (lookup.bridgedPlatformMessageIds.has(platformMessageId)) return null
 
+  if (hasExactId) {
+    // Reserve the stored row even if this export edited the message or changed its reply target.
+    lookup.bridgedPlatformMessageIds.add(platformMessageId)
+    if (!lookup.crossSourceClaims.size) return null
+    const stored = lookup.storedMessageStatement.get(platformMessageId, lookup.maxMessageId) as
+      | Omit<DedupMessage, 'platformMessageId'>
+      | undefined
+    if (!stored) return null
+    const claims = lookup.crossSourceClaims.get(generateFallbackMessageKey(stored))
+    if (!claims) return null
+    const index = claims.availableIds.indexOf(platformMessageId)
+    if (index < 0) return null
+    claims.availableIds.splice(index, 1)
+    // A late exact match can displace a copy of the original, not the edited text.
+    if (claims.unseen.length <= claims.availableIds.length) return null
+    return { ...stored, ...claims.unseen.pop()! }
+  }
+
   const fallbackKey = generateFallbackMessageKey(message)
-  const hasExactId = existingBatchPlatformIds.has(platformMessageId)
   let claims = lookup.crossSourceClaims.get(fallbackKey)
   if (!claims) {
     const availableIds = getExistingCandidates(lookup, message, candidateCache)
+      .filter(
+        (candidate) =>
+          !candidate.platform_message_id || !lookup.bridgedPlatformMessageIds.has(candidate.platform_message_id)
+      )
       .filter((candidate) => candidateFallbackKey(message, candidate) === fallbackKey)
       .map((candidate) => candidate.platform_message_id)
-    if (!availableIds.length) return hasExactId ? null : platformMessageId
-    claims = { availableIds, unseenIds: [] }
+    if (!availableIds.length) return message
+    claims = { availableIds, unseen: [] }
     lookup.crossSourceClaims.set(fallbackKey, claims)
   }
 
-  const { availableIds, unseenIds } = claims
-  if (hasExactId) {
-    // A known ID with different content is still a duplicate, but takes no row here.
-    const index = availableIds.indexOf(platformMessageId)
-    if (index < 0) return null
-    availableIds.splice(index, 1)
-  } else {
-    if (unseenIds.length === availableIds.length) return platformMessageId
-    unseenIds.push(platformMessageId)
-  }
+  if (claims.unseen.length === claims.availableIds.length) return message
+  claims.unseen.push({
+    platformMessageId,
+    senderAccountName: message.senderAccountName,
+    senderGroupNickname: message.senderGroupNickname,
+  })
   lookup.bridgedPlatformMessageIds.add(platformMessageId)
-  // A late exact ID can displace a fingerprint match. Store that copy under its own ID.
-  if (unseenIds.length > availableIds.length) return unseenIds.pop() ?? null
   return null
 }
 
@@ -350,42 +366,62 @@ function finishCrossSourceReplies(
   onResolved: (message: ParsedMessage | null) => void,
   writeDb?: DatabaseAdapter
 ): void {
-  const { replyTargets, pendingReplies } = lookup
-  if (!replyTargets.size || (!writeDb && !pendingReplies.length)) return
+  const { pendingReplies } = lookup
+  if (!pendingReplies.size) return
 
-  // A later batch can reclaim a parent by exact ID. Only rewrite this append's replies,
-  // once we know which incoming IDs really were absorbed by existing rows.
-  const update = writeDb?.prepare('UPDATE message SET reply_to_message_id = ? WHERE reply_to_message_id = ? AND id > ?')
-  for (const { availableIds, unseenIds } of lookup.crossSourceClaims.values()) {
-    for (const [index, sourceId] of unseenIds.entries()) {
-      const storedId = availableIds[index]
-      if (!storedId || !replyTargets.has(sourceId)) continue
-      replyTargets.set(sourceId, storedId)
-      update?.run(storedId, sourceId, lookup.maxMessageId)
+  const pendingIds = new Set<string>()
+  for (const replies of pendingReplies.values()) {
+    for (const reply of replies) {
+      if (reply.platformMessageId) pendingIds.add(reply.platformMessageId)
     }
   }
-
-  // Only ID-less replies with a possible match need their fingerprint checked later.
+  // Exact IDs were reserved before any reply was deferred.
   const noIds = new Set<string>()
-  for (const message of pendingReplies) {
-    const target = message.replyToMessageId
-    const replyToMessageId = target ? (replyTargets.get(target) ?? target) : target
-    resolveNewMessage(lookup, incomingState, { ...message, replyToMessageId }, noIds, new Map(), false, onResolved)
+  const update = writeDb?.prepare('UPDATE message SET reply_to_message_id = ? WHERE reply_to_message_id = ? AND id > ?')
+
+  // Settle parents before their replies. A late exact ID can reclaim a row until
+  // all siblings have been matched, even when the file lists a reply first.
+  let ready = [...pendingReplies.keys()].filter((id) => !pendingIds.has(id))
+  while (pendingReplies.size) {
+    const targets = new Map<string, string>()
+    for (const { availableIds, unseen } of lookup.crossSourceClaims.values()) {
+      for (const [index, { platformMessageId: sourceId }] of unseen.entries()) {
+        const storedId = availableIds[index]
+        if (!storedId || !pendingReplies.has(sourceId)) continue
+        targets.set(sourceId, storedId)
+        update?.run(storedId, sourceId, lookup.maxMessageId)
+      }
+    }
+    lookup.crossSourceClaims.clear()
+
+    // Malformed cyclic references have no root. Keep their original targets.
+    if (!ready.length) ready = [...pendingReplies.keys()]
+    const next = new Set<string>()
+    for (const id of ready) {
+      const replies = pendingReplies.get(id)!
+      pendingReplies.delete(id)
+      const replyToMessageId = targets.get(id) ?? id
+      for (const reply of replies) {
+        const message = { ...reply, replyToMessageId }
+        resolveNewMessage(lookup, incomingState, message, noIds, new Map(), 'resolved-reply', onResolved)
+        if (reply.platformMessageId && pendingReplies.has(reply.platformMessageId)) next.add(reply.platformMessageId)
+      }
+    }
+    ready = [...next]
   }
 }
 
 function deferCrossSourceReply(lookup: ExistingMessageLookup, message: ParsedMessage, cache: CandidateCache): boolean {
   const target = message.replyToMessageId
   if (!target) return false
-  lookup.replyTargets.set(target, target)
-  // A reply without a stable ID depends on its target for deduplication. Keep streaming
-  // unless there is a stored reply that could match after the target is remapped.
-  if (message.platformMessageId) return false
+  const replies = lookup.pendingReplies.get(target) ?? []
+  lookup.pendingReplies.set(target, replies)
+  // Even an ID-bearing reply can have a different ID in the other owner's export.
   const mayMatch = getExistingCandidates(lookup, message, cache).some(
     (row) => row.reply_to_message_id && row.type === message.type && (row.content || null) === (message.content || null)
   )
   if (!mayMatch) return false
-  lookup.pendingReplies.push(message)
+  replies.push(message)
   return true
 }
 
@@ -396,29 +432,18 @@ function resolveNewMessage(
   message: ParsedMessage,
   existingBatchPlatformIds: Set<string>,
   candidateCache: CandidateCache,
-  crossSourceAppend: boolean,
+  mode: 'standard' | 'cross-source' | 'resolved-reply',
   onResolved: (message: ParsedMessage | null) => void
 ): void {
-  if (crossSourceAppend && deferCrossSourceReply(lookup, message, candidateCache)) return
+  const hasExactId = !!message.platformMessageId && existingBatchPlatformIds.has(message.platformMessageId)
+  if (mode === 'cross-source' && !hasExactId && deferCrossSourceReply(lookup, message, candidateCache)) return
   let newMessage = message
-  if (crossSourceAppend && message.platformMessageId) {
-    const platformMessageId = claimCrossSourceRow(
-      lookup,
-      message,
-      message.platformMessageId,
-      existingBatchPlatformIds,
-      candidateCache
-    )
-    if (!platformMessageId) return onResolved(null)
-    newMessage = { ...message, platformMessageId }
+  if (mode !== 'standard' && message.platformMessageId) {
+    const claimed = claimCrossSourceRow(lookup, message, message.platformMessageId, hasExactId, candidateCache)
+    if (!claimed) return onResolved(null)
+    newMessage = claimed
   } else if (
-    isExistingMessageDuplicate(
-      lookup,
-      message,
-      existingBatchPlatformIds,
-      candidateCache,
-      incomingState.preserveFallbackMultiplicity
-    )
+    isExistingMessageDuplicate(lookup, message, hasExactId, candidateCache, incomingState.preserveFallbackMultiplicity)
   ) {
     return onResolved(null)
   }
@@ -518,7 +543,7 @@ export async function analyzeIncrementalImport(
               { ...msg, timestamp },
               existingBatchPlatformIds,
               candidateCache,
-              crossSourceAppend,
+              crossSourceAppend ? 'cross-source' : 'standard',
               countMessage
             )
           }
@@ -564,7 +589,7 @@ export async function incrementalImport(
 
   try {
     const existingLookup = createExistingMessageLookup(db)
-    const sessionOwnerId = getSessionMeta(db)?.ownerId
+    const sessionMeta = getSessionMeta(db)
     const incomingState = createMessageDedupState([], [], [], { preserveFallbackMultiplicity })
     let crossSourceAppend = false
 
@@ -679,10 +704,11 @@ export async function incrementalImport(
       {
         formatOptions: options?.chatIndex === undefined ? undefined : { chatIndex: options.chatIndex },
         onMeta: (meta) => {
-          crossSourceAppend = isCrossSourceOwner(meta.ownerId, sessionOwnerId, mapPlatformId)
+          crossSourceAppend = isCrossSourceOwner(meta.ownerId, sessionMeta?.ownerId, mapPlatformId)
           if (metaUpdateMode === 'none') return
           updateMeta.run(
-            meta.name || '',
+            // The other participant's private chat is named after the local owner.
+            crossSourceAppend && sessionMeta?.type === 'private' ? '' : meta.name || '',
             meta.groupId || '',
             meta.groupAvatar || '',
             // owner_id records who "I" am in this session; another account's export must not flip it.
@@ -752,7 +778,7 @@ export async function incrementalImport(
               { ...msg, timestamp },
               existingBatchPlatformIds,
               candidateCache,
-              crossSourceAppend,
+              crossSourceAppend ? 'cross-source' : 'standard',
               writeMessage
             )
           }
