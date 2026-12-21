@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { CHAT_DB_SCHEMA, generateSessionIndex } from '@openchatlab/core'
+import { CHAT_DB_SCHEMA, FULL_MSG_SELECT, generateSessionIndex } from '@openchatlab/core'
 import { openBetterSqliteDatabase } from '../better-sqlite3-adapter'
 import { analyzeIncrementalImport, incrementalImport, type IncrementalImportDeps } from './incremental-importer'
 
@@ -666,6 +666,116 @@ test('deduplicates an append from a different exporting account by content finge
   )
   // The session keeps its own owner so "me" does not flip to the other account.
   assert.equal(meta.owner_id, 'wxid_alice')
+})
+
+test('resolves quotes to the retained parent after a cross-source append', async (t) => {
+  const original = { ts: 1780330832, sender: 'wxid_alice', content: 'hello', isSend: 1 as const }
+  const parent = {
+    _type: 'message',
+    sender: original.sender,
+    timestamp: original.ts,
+    type: 0,
+    content: original.content,
+    platformMessageId: 'bob-1',
+  }
+  const exact = { ...parent, platformMessageId: 'alice-1' }
+  const reply = {
+    ...parent,
+    sender: 'wxid_bob',
+    timestamp: original.ts + 5000,
+    type: 25,
+    content: 'reply',
+    platformMessageId: 'bob-2',
+    replyToMessageId: 'bob-1',
+  }
+  const filler = Array.from({ length: 4999 }, (_, i) => ({
+    ...parent,
+    timestamp: original.ts + 1 + i,
+    content: `other-${i}`,
+    platformMessageId: `other-${i}`,
+  }))
+  const cases = [
+    {
+      name: 'parent in the previous parser batch',
+      stored: ['alice-1'],
+      messages: [parent, ...filler, reply],
+      target: 'alice-1',
+      added: 5000,
+    },
+    { name: 'reply before its parent', stored: ['alice-1'], messages: [reply, parent], target: 'alice-1', added: 1 },
+    {
+      name: 'reply without its own ID stays deduplicated on reimport',
+      stored: ['alice-1'],
+      messages: [{ ...reply, platformMessageId: undefined }, parent],
+      target: 'alice-1',
+      added: 1,
+    },
+    {
+      name: 'late exact ID takes one of two identical rows',
+      stored: ['alice-1', 'alice-2'],
+      messages: [parent, reply, exact],
+      target: 'alice-2',
+      added: 1,
+    },
+    {
+      name: 'late exact ID displaces the parent',
+      stored: ['alice-1'],
+      messages: [parent, reply, exact],
+      target: 'bob-1',
+      added: 2,
+    },
+  ]
+
+  for (const { name, stored, messages, target, added } of cases) {
+    await t.test(name, async (t) => {
+      const tempDir = makeTempDir()
+      t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }))
+      const dbPath = path.join(tempDir, 'session.db')
+      const filePath = path.join(tempDir, 'bob.jsonl')
+      seedOwnedSession(
+        dbPath,
+        'wxid_alice',
+        stored.map((id) => ({ ...original, id }))
+      )
+      // An older, unresolved reference with the same ID belongs to the original export.
+      const existing = openBetterSqliteDatabase(dbPath, { nativeBinding })
+      existing
+        .prepare(
+          `INSERT INTO message (sender_id, ts, type, content, reply_to_message_id)
+        SELECT id, ?, ?, 'old reply', ? FROM member WHERE platform_id = ?`
+        )
+        .run(original.ts - 1, reply.type, reply.replyToMessageId, original.sender)
+      existing.close()
+      const header = {
+        _type: 'header',
+        chatlab: { version: '0.0.2', exportedAt: 1780330900 },
+        meta: { name: 'Alice', platform: 'wechat', type: 'private', ownerId: 'wxid_bob' },
+      }
+      fs.writeFileSync(filePath, [header, ...messages].map((line) => JSON.stringify(line)).join('\n') + '\n')
+
+      const deps = createDeps(dbPath)
+      const analysis = await analyzeIncrementalImport('session', filePath, deps)
+      assert.equal(analysis.newMessageCount, added)
+      assert.equal(analysis.duplicateCount, messages.length - added)
+      const result = await incrementalImport('session', filePath, deps)
+      assert.equal(result.success, true)
+      assert.equal(result.newMessageCount, added)
+      assert.equal(result.batch?.duplicateCount, messages.length - added)
+
+      const db = openBetterSqliteDatabase(dbPath, { readonly: true, nativeBinding })
+      const [previous, quote] = db.prepare(`${FULL_MSG_SELECT} WHERE msg.type = ? ORDER BY msg.id`).all(reply.type)
+      db.close()
+      assert.equal(previous?.replyToMessageId, reply.replyToMessageId)
+      assert.equal(quote?.replyToMessageId, target)
+      assert.equal(quote?.replyToContent, original.content)
+      assert.equal(quote?.replyToSenderName, original.sender)
+      assert.equal((await analyzeIncrementalImport('session', filePath, deps)).newMessageCount, 0)
+      const repeated = await incrementalImport('session', filePath, deps)
+      assert.equal(repeated.success, true)
+      assert.equal(repeated.newMessageCount, 0)
+      assert.equal(repeated.batch?.duplicateCount, messages.length)
+    })
+  }
 })
 
 test('keeps trusting stable IDs when the exporting account owns the session', async (t) => {
