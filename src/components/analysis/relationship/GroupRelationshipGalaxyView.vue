@@ -28,6 +28,7 @@ type GalaxyCanvasInstance = {
 const props = defineProps<{
   sessionId: string
   timeFilter?: TimeFilter
+  fitToViewport?: boolean
 }>()
 
 const { t, locale } = useI18n()
@@ -218,6 +219,7 @@ onBeforeUnmount(() => {
       <RelationshipGalaxyThreeCanvas
         ref="canvasRef"
         :graph="galaxyData.graph"
+        :fit-to-viewport="fitToViewport"
         :selected-key="selectedKey"
         :safe-inset-right="safeInsetRight"
         :label="t('views.groupRelationshipGalaxy.canvasLabel')"

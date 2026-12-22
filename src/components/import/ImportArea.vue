@@ -260,6 +260,8 @@ onBeforeUnmount(() => {
 })
 
 // 处理文件选择（点击选择）
+defineExpose({ openFileDialog: handleClickImport })
+
 async function handleClickImport() {
   if (unmounted || isAnyImporting.value) return
   clearSelection()
