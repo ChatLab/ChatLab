@@ -6,6 +6,7 @@ import { MessageType } from '@/types/base'
 import type { DailyActivity, HourlyActivity, MemberActivity } from '@/types/analysis'
 import { registerAdapter } from '@/services/registry'
 import type { DataAdapter } from '@/services/data/types'
+import type { TimeFilter } from '@openchatlab/shared-types'
 
 interface Deferred<T> {
   promise: Promise<T>
@@ -334,4 +335,60 @@ test('returning to insights reuses unchanged analytics and reloads invalidated d
 
   assert.equal(analysisLoadCount, 3)
   assert.equal(page.isLoading.value, false)
+})
+
+test('selecting a member narrows every overview total without narrowing session-wide views', async (t) => {
+  await t.mock.module('@/utils', { namedExports: { formatLocalizedDate: () => '' } })
+  const { useSessionAnalysisPageBase } = await import('./useSessionAnalysisPageBase')
+  const members = [createMember('A'), { ...createMember('B'), memberId: 2 }]
+  const rows = (filter: TimeFilter) =>
+    members.filter((member) => !filter.memberId || member.memberId === filter.memberId)
+  registerAdapter('data', {
+    getSession: async () => ({ id: 'member-overview' }),
+    getMemberActivity: async (_id: string, filter: TimeFilter) => rows(filter),
+    getHourlyActivity: async (_id: string, filter: TimeFilter) => [{ hour: 10, messageCount: rows(filter).length }],
+    getDailyActivity: async (_id: string, filter: TimeFilter) => [
+      { date: '2026-01-01', messageCount: rows(filter).length },
+    ],
+    getMessageTypeDistribution: async (_id: string, filter: TimeFilter) => [
+      { type: MessageType.TEXT, count: rows(filter).length },
+    ],
+  } as unknown as DataAdapter)
+
+  t.mock.method(console, 'warn', () => undefined)
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const memberId = ref<number | null>(null)
+  const page = scope.run(() =>
+    useSessionAnalysisPageBase({
+      route: reactive({ params: { id: 'member-overview' }, query: {} }) as unknown as RouteLocationNormalizedLoaded,
+      router: { replace: async () => undefined } as unknown as Router,
+      currentSessionId: ref('member-overview'),
+      selectSession: () => undefined,
+      defaultTab: 'insights',
+      validTabIds: ['insights', 'ranking'],
+      overviewMemberId: memberId,
+    })
+  )!
+  const range = { startTs: 1767225600, endTs: 1767311999 }
+  page.timeRangeValue.value = {
+    ...range,
+    displayLabel: '2026',
+    isFullRange: false,
+    state: { mode: 'year', year: 2026 },
+  }
+  await flushPromises()
+  for (const selection of [2, null]) {
+    memberId.value = selection
+    await flushPromises()
+    const expected = selection ? 1 : 2
+    assert.deepEqual(page.timeFilter.value, range)
+    assert.deepEqual(
+      page.memberActivity.value.map((m) => m.name),
+      selection ? ['B'] : ['A', 'B']
+    )
+    assert.equal(page.hourlyActivity.value[0]?.messageCount, expected)
+    assert.equal(page.dailyActivity.value[0]?.messageCount, expected)
+    assert.equal(page.messageTypes.value[0]?.count, expected)
+  }
 })

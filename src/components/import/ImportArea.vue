@@ -231,6 +231,8 @@ async function handleChatSelectorCancel() {
 }
 
 // 处理文件选择（点击选择）
+defineExpose({ openFileDialog: handleClickImport })
+
 async function handleClickImport() {
   importError.value = null
   hasImportLog.value = false

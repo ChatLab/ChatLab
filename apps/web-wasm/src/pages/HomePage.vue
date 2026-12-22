@@ -125,10 +125,10 @@ onMounted(() => {
               id="web-wasm-home-title"
               class="landing-title mx-auto max-w-3xl text-[2.15rem] font-semibold leading-[1.08] tracking-[-0.035em] text-gray-950 sm:text-5xl lg:text-[3.25rem] dark:text-white"
             >
-              {{ t('browser.title') }}
+              {{ t('browser.title').replace('，', '，\n') }}
             </h1>
             <p class="mx-auto mt-4 max-w-xl text-sm leading-6 text-gray-500 dark:text-gray-400">
-              {{ t('browser.subtitle') }}
+              {{ t('browser.subtitle').replace('，', '，\n') }}
             </p>
             <div class="mt-4 flex flex-wrap items-center justify-center gap-2" role="list">
               <span
@@ -159,7 +159,7 @@ onMounted(() => {
             class="landing-reveal mt-10 w-full transition-all delay-100 duration-500 ease-out"
             :class="isMounted ? 'translate-y-0 opacity-100' : 'translate-y-3 opacity-0'"
           >
-            <ImportArea :backend-features="false" />
+            <ImportArea :backend-features="false" class="max-md:[&_.min-w-80]:min-w-0" />
           </div>
 
           <div
@@ -191,6 +191,14 @@ onMounted(() => {
 <style scoped>
 .landing-title {
   font-family: 'Iowan Old Style', 'Songti SC', 'STSong', 'Noto Serif CJK SC', 'Noto Serif SC', serif;
+}
+
+@media (max-width: 767px) {
+  .landing-title,
+  .landing-title + p {
+    white-space: pre-line;
+    text-wrap: balance;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

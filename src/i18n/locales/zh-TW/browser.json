@@ -76,6 +76,11 @@
     "busy": "正在更新對話…"
   },
   "analysis": {
+    "activeDays": "{days} 天裡，有 {active} 天在聊天",
+    "busiestHour": "{start}–{end} 聊得最多",
+    "busiestDay": "{date} 最熱鬧，一天聊了 {count} 則",
+    "streak": "最長連續聊天",
+    "emptyRange": "這段時間沒有聊天記錄，試試其他日期。",
     "open": "查看時間分布",
     "eyebrow": "首個本機分析",
     "title": "「{name}」的 24 小時分布",
@@ -88,5 +93,35 @@
     "hourTooltip": "{hour}:00 · {count} 則訊息",
     "noData": "這個對話暫時沒有可顯示的小時資料。",
     "runtimeNote": "本機計算 · 不上傳"
+  },
+  "report": {
+    "title": "年度報告",
+    "analysis": "詳細分析",
+    "add": "匯入新對話",
+    "switch": "切換對話",
+    "replay": "再看一次",
+    "intro": "這一年，",
+    "days": "我們聊了 {days} 天。",
+    "groupIntro": "{members} 個人，你來我往，傳了 {count} 則訊息。",
+    "privateIntro": "和{name}一起，聊了 {count} 則訊息。",
+    "meeting": "是我們碰面的時間。",
+    "hourCount": "這一年，有 {count} 則訊息是在 {start} 到 {end} 之間傳的。",
+    "compare": "比起「{word}」，",
+    "favorite": "我們更常說「{word}」。",
+    "tie": "「{first}」和「{second}」\n說得一樣多。",
+    "frequency": "數了數，「{word}」出現了 {count} 次。",
+    "weekdays": "平日",
+    "weekends": "週末",
+    "weekTitle": "平日和週末，哪邊更熱鬧？",
+    "weekCount": "有 {count} 則訊息，留在了週六和週日。",
+    "photos": "光是圖片，",
+    "photoCount": "就傳了 {count} 張。",
+    "photoAverage": "平均每個聊天日，能翻到 {count} 張圖片。",
+    "perDay": "平均每個聊天日，",
+    "dailyAverage": "這 {days} 天，我們一共聊了 {count} 則訊息。",
+    "privatePeak": "這天，我們聊得最多。",
+    "everyone": "這天，{count} 個人都到齊了。",
+    "participants": "這天，{count} 個人聊到了一起。",
+    "peak": "我們聊了 {count} 則，是這一年裡最多的一天。"
   }
 }

@@ -17,6 +17,7 @@ interface UseSessionAnalysisPageBaseOptions {
   selectSession: (id: string) => void
   defaultTab: string
   validTabIds: string[]
+  overviewMemberId?: Ref<number | null>
 }
 
 interface UseSessionHeaderDescriptionOptions {
@@ -46,8 +47,8 @@ export function useSessionAnalysisPageBase(options: UseSessionAnalysisPageBaseOp
   function getAnalysisScopeKey(): string | null {
     const sessionId = currentSessionId.value
     if (!sessionId) return null
-    const filter = timeFilter.value
-    return filter ? `${sessionId}:${filter.startTs}:${filter.endTs}` : `${sessionId}:all`
+    const filter = overviewFilter.value
+    return `${sessionId}:${filter?.startTs}:${filter?.endTs}:${options.overviewMemberId?.value ?? 'all'}`
   }
 
   function finishSessionSwitchIfReady() {
@@ -89,6 +90,12 @@ export function useSessionAnalysisPageBase(options: UseSessionAnalysisPageBaseOp
     }
   )
 
+  const overviewFilter = computed(() => {
+    const memberId = options.overviewMemberId?.value
+    return memberId == null ? timeFilter.value : { ...timeFilter.value, memberId }
+  })
+  if (options.overviewMemberId) watch(options.overviewMemberId, invalidateAnalysisData)
+
   function syncSession() {
     const id = route.params.id as string
     if (id) {
@@ -116,7 +123,7 @@ export function useSessionAnalysisPageBase(options: UseSessionAnalysisPageBaseOp
     isLoading.value = true
 
     try {
-      const filter = timeFilter.value
+      const filter = overviewFilter.value
 
       const adapter = useDataService()
       const [members, hourly, daily, types] = await Promise.all([
@@ -254,6 +261,7 @@ export function useSessionAnalysisPageBase(options: UseSessionAnalysisPageBaseOp
     timeRangeValue,
     fullTimeRange,
     availableYears,
+    overviewFilter,
     timeFilter,
     initialTimeState,
     syncSession,
