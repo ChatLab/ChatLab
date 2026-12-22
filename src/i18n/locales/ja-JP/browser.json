@@ -76,6 +76,11 @@
     "busy": "セッションを更新中…"
   },
   "analysis": {
+    "activeDays": "{days} 日間のうち {active} 日にやりとりしました",
+    "busiestHour": "{start}〜{end} が最も活発な時間帯",
+    "busiestDay": "最多は {date} の {count} 件",
+    "streak": "最長連続日数",
+    "emptyRange": "この期間にはメッセージがありません。別の期間を選んでください。",
     "open": "時間帯分布を見る",
     "eyebrow": "最初のローカル分析",
     "title": "「{name}」の24時間分布",
@@ -88,5 +93,35 @@
     "hourTooltip": "{hour}:00 · {count} 件",
     "noData": "このセッションには表示できる時間帯データがまだありません。",
     "runtimeNote": "端末内で計算 · アップロードなし"
+  },
+  "report": {
+    "title": "年間レポート",
+    "analysis": "詳細分析",
+    "add": "新しいチャットを読み込む",
+    "switch": "チャットを切り替える",
+    "replay": "もう一度見る",
+    "intro": "この一年、",
+    "days": "話した日は {days} 日。",
+    "groupIntro": "{members} 人で交わしたメッセージは {count} 件。",
+    "privateIntro": "{name}さんと交わしたメッセージは {count} 件。",
+    "meeting": "いちばん盛り上がる時間。",
+    "hourCount": "{start} から {end} の間に、{count} 件のメッセージが届きました。",
+    "compare": "「{word}」よりも",
+    "favorite": "よく使ったのは「{word}」。",
+    "tie": "「{first}」も「{second}」も同じ回数。",
+    "frequency": "「{word}」は {count} 回登場しました。",
+    "weekdays": "平日",
+    "weekends": "週末",
+    "weekTitle": "平日と週末、どちらがにぎやか？",
+    "weekCount": "土日に交わしたメッセージは {count} 件。",
+    "photos": "写真だけで、",
+    "photoCount": "{count} 枚。",
+    "photoAverage": "やりとりがあった日には、平均 {count} 枚の写真を送りました。",
+    "perDay": "話した日の平均は、",
+    "dailyAverage": "{days} 日間のメッセージは合計 {count} 件でした。",
+    "privatePeak": "いちばん話した日。",
+    "everyone": "この日は {count} 人全員が集合。",
+    "participants": "この日は {count} 人が参加。",
+    "peak": "この年でいちばん多い、{count} 件のメッセージを交わしました。"
   }
 }

@@ -61,6 +61,18 @@ export function buildRelationshipGalaxy3DImmersiveCameraPose(
   }
 }
 
+// In portrait the origin can be empty, with every member outside the horizontal field of view.
+export function buildRelationshipGalaxy3DOverviewCameraPose(
+  points: readonly RelationshipGalaxy3DVector[],
+  aspectRatio: number,
+  fovDegrees: number
+): RelationshipGalaxy3DCameraPose {
+  const { target } = buildRelationshipGalaxy3DFocusFrame(points, { x: 0, y: 0, z: 0 })
+  const direction = normalizeVector({ x: 0, y: -1, z: 1 })
+  const distance = deriveRelationshipGalaxy3DFramingDistance(points, target, direction, fovDegrees, aspectRatio)
+  return { target, position: addVector(target, multiplyVector(direction, Math.max(560, distance))) }
+}
+
 export function buildRelationshipGalaxy3DFocusCameraPose(
   currentPose: RelationshipGalaxy3DCameraPose,
   target: RelationshipGalaxy3DVector,

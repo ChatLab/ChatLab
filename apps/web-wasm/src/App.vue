@@ -35,11 +35,13 @@ const initError = ref<string | null>(null)
 const pageTransitionKey = computed(() => resolvePageTransitionKey(route))
 const shouldShowSidebar = computed(() => route.path !== '/' || sessions.value.length > 0)
 const isNarrowViewport = useMediaQuery('(max-width: 767px)')
+const useSessionDrawer = computed(
+  () => isNarrowViewport.value && (route.name === 'group-chat' || route.name === 'private-chat')
+)
 
 watch(
-  isNarrowViewport,
-  (isNarrow) => {
-    // Web WASM 的移动端保留会话导航入口，但默认折叠，避免侧栏挤占详情内容。
+  [isNarrowViewport, () => route.path],
+  ([isNarrow]) => {
     if (isNarrow) layoutStore.isSidebarCollapsed = true
   },
   { immediate: true }
@@ -53,6 +55,7 @@ useColorMode({
 const tooltip = { delayDuration: 100 }
 const toaster = {
   position: 'top-center' as const,
+  ui: { viewport: 'max-md:top-[calc(62px+env(safe-area-inset-top))]' },
   progress: false,
   duration: 2000,
 }
@@ -94,7 +97,7 @@ onMounted(() => {
 
 <template>
   <UApp :tooltip="tooltip" :toaster="toaster">
-    <div class="relative flex h-screen w-full overflow-hidden bg-page-bg dark:bg-page-dark">
+    <div class="relative flex h-dvh w-full overflow-hidden bg-page-bg dark:bg-page-dark">
       <template v-if="!isInitialized">
         <div class="flex h-full w-full items-center justify-center">
           <div v-if="initError" class="flex flex-col items-center justify-center gap-3 px-6 text-center">
@@ -109,7 +112,20 @@ onMounted(() => {
         </div>
       </template>
       <template v-else>
-        <Sidebar v-if="shouldShowSidebar" :backend-features="false" insight-enabled settings-enabled />
+        <USlideover
+          v-if="useSessionDrawer"
+          :open="!layoutStore.isSidebarCollapsed"
+          :title="t('browser.sessions.title')"
+          side="left"
+          :transition="false"
+          :ui="{ content: 'w-72 max-w-full' }"
+          @update:open="layoutStore.isSidebarCollapsed = !$event"
+        >
+          <template #content>
+            <Sidebar :backend-features="false" insight-enabled settings-enabled />
+          </template>
+        </USlideover>
+        <Sidebar v-else-if="shouldShowSidebar" :backend-features="false" insight-enabled settings-enabled />
         <main class="relative flex-1 overflow-hidden">
           <router-view v-slot="{ Component }">
             <Transition name="page-fade" mode="out-in">

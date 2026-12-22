@@ -10,6 +10,7 @@ import {
   buildRelationshipGalaxy3DFocusFrame,
   buildRelationshipGalaxy3DViewOffset,
   buildRelationshipGalaxy3DImmersiveCameraPose,
+  buildRelationshipGalaxy3DOverviewCameraPose,
 } from './relationship-galaxy-3d-camera'
 
 test('frames the 3D panorama tightly for an immersive default view', () => {
@@ -31,6 +32,20 @@ test('frames the 3D panorama tightly for an immersive default view', () => {
   assert.ok(distance <= 6600)
   assert.equal(pose.position.x, 0)
   assert.deepEqual(pose.target, { x: 0, y: 0, z: 0 })
+})
+
+test('a portrait overview keeps members on opposite sides of an off-center cluster in view', () => {
+  const members = [
+    { x: -900, y: 240, z: 300 },
+    { x: 1100, y: 240, z: 300 },
+  ]
+  const aspect = 390 / 677
+  const { position, target } = buildRelationshipGalaxy3DOverviewCameraPose(members, aspect, 45)
+  const depth = Math.hypot(position.y - target.y, position.z - target.z)
+  const visibleHalfWidth = depth * Math.tan(Math.PI / 8) * aspect
+  assert.equal(target.y, 240)
+  assert.equal(target.z, 300)
+  for (const member of members) assert.ok(Math.abs(member.x - target.x) < visibleHalfWidth)
 })
 
 test('keeps the 3D orbit target fixed while expanding camera distance for a right-side panel', () => {

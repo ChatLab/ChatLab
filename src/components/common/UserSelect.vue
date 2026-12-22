@@ -67,8 +67,8 @@ async function loadMembers() {
 // 监听 sessionId 变化
 watch(
   () => props.sessionId,
-  () => {
-    emit('update:modelValue', null) // 重置选择
+  (_, previousSessionId) => {
+    if (previousSessionId !== undefined) emit('update:modelValue', null)
     loadMembers()
   },
   { immediate: true }

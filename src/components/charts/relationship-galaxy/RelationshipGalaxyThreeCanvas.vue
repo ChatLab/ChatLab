@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import type { RelationshipGalaxyRenderGraph, RelationshipGalaxyRenderNode } from '@openchatlab/shared-types'
@@ -28,6 +28,7 @@ import {
   buildRelationshipGalaxy3DFocusCameraPose,
   buildRelationshipGalaxy3DFocusFrame,
   buildRelationshipGalaxy3DImmersiveCameraPose,
+  buildRelationshipGalaxy3DOverviewCameraPose,
   type RelationshipGalaxy3DCameraPose,
 } from './relationship-galaxy-3d-camera'
 import {
@@ -81,6 +82,7 @@ const props = withDefaults(
     graph: RelationshipGalaxyRenderGraph
     selectedKey?: string | null
     safeInsetRight?: number
+    fitToViewport?: boolean
     label: string
   }>(),
   {
@@ -568,7 +570,7 @@ function addNodeLayer(model: RelationshipGalaxy3DScene) {
     blending: THREE.AdditiveBlending,
     uniforms: {
       uTime: { value: 0 },
-      uSizeScale: { value: 1500 },
+      uSizeScale: { value: props.fitToViewport ? 3600 : 1500 },
     },
     vertexShader: `
       attribute vec3 aColor;
@@ -701,6 +703,8 @@ function updateCameraFlight() {
   if (progress >= 1) cameraFlight = null
 }
 
+const labelMaxWidth = computed(() => (props.fitToViewport ? 100 : 190))
+
 function updateLabels() {
   if (!renderer || !camera) return
   labelFrame += 1
@@ -719,6 +723,7 @@ function updateLabels() {
   const cameraDistance = controls ? camera.position.distanceTo(controls.target) : sceneSpan
   const zoomLabelRankLimit = getRelationshipGalaxy3DZoomLabelRankLimit(cameraDistance, sceneSpan)
   const nodeOpacityArray = (nodePoints?.geometry.getAttribute('aOpacity')?.array as Float32Array | undefined) ?? null
+  const margin = props.fitToViewport ? 0 : 80
 
   for (const object of nodeObjects.values()) {
     const selected = object.sceneNode.key === selectedKey
@@ -739,7 +744,7 @@ function updateLabels() {
 
     const x = (projected.x * 0.5 + 0.5) * width
     const y = (-projected.y * 0.5 + 0.5) * height
-    if (x < -80 || x > width + 80 || y < -40 || y > height + 40) continue
+    if (x < -margin || x > width + margin || y < -40 || y > height + 40) continue
 
     nextLabels.push({
       key: object.sceneNode.key,
@@ -753,10 +758,10 @@ function updateLabels() {
     })
   }
 
-  labels.value = resolveVisibleLabelCollisions(nextLabels)
+  labels.value = resolveVisibleLabelCollisions(nextLabels, width)
 }
 
-function resolveVisibleLabelCollisions(candidates: VisibleLabel[]): VisibleLabel[] {
+function resolveVisibleLabelCollisions(candidates: VisibleLabel[], width: number): VisibleLabel[] {
   const emphasisWeight: Record<VisibleLabel['emphasis'], number> = { major: 2, medium: 1, minor: 0 }
   const sorted = [...candidates].sort(
     (a, b) =>
@@ -770,6 +775,10 @@ function resolveVisibleLabelCollisions(candidates: VisibleLabel[]): VisibleLabel
   // Even a small label set can overlap in the core cluster; preserve labels by visual priority without changing data.
   for (const candidate of sorted) {
     const candidateWidth = estimateLabelWidth(candidate)
+    if (props.fitToViewport) {
+      const inset = candidateWidth / 2 + 4
+      candidate.x = Math.min(width - inset, Math.max(inset, candidate.x))
+    }
     const overlaps = visible.some((item) => {
       const horizontalGap = (candidateWidth + estimateLabelWidth(item)) / 2 + 8
       return Math.abs(candidate.x - item.x) < horizontalGap && Math.abs(candidate.y - item.y) < 18
@@ -787,7 +796,7 @@ function estimateLabelWidth(label: VisibleLabel): number {
     (sum, character) => sum + ((character.codePointAt(0) ?? 0) <= 0x7f ? 0.58 : 1),
     0
   )
-  return Math.min(190, Math.max(24, textUnits * fontSize + 4))
+  return Math.min(labelMaxWidth.value, Math.max(24, textUnits * fontSize + 4))
 }
 
 function getLabelEmphasis(
@@ -1084,7 +1093,14 @@ function fitView() {
   activeFocusKey = null
   activeFocusFrameSignature = null
   hasUserMovedCamera = false
-  const pose = applySafeAreaToCameraPose(buildRelationshipGalaxy3DImmersiveCameraPose(sceneModel.value.bounds))
+  const initialPose = props.fitToViewport
+    ? buildRelationshipGalaxy3DOverviewCameraPose(
+        Array.from(nodeObjects.values(), (node) => node.basePosition),
+        camera.aspect,
+        camera.fov
+      )
+    : buildRelationshipGalaxy3DImmersiveCameraPose(sceneModel.value.bounds)
+  const pose = applySafeAreaToCameraPose(initialPose)
   startCameraFlight(
     new THREE.Vector3(pose.position.x, pose.position.y, pose.position.z),
     new THREE.Vector3(pose.target.x, pose.target.y, pose.target.z),
@@ -1289,7 +1305,7 @@ defineExpose({
           `relationship-galaxy-3d__label--${item.emphasis}`,
           { 'relationship-galaxy-3d__label--selected': item.selected },
         ]"
-        :style="{ left: `${item.x}px`, top: `${item.y}px`, opacity: item.opacity }"
+        :style="{ left: `${item.x}px`, top: `${item.y}px`, opacity: item.opacity, maxWidth: `${labelMaxWidth}px` }"
         @blur="leaveNodeLabel(item.key)"
         @click.stop="selectNodeByKey(item.key)"
         @focus="hoverNodeLabel(item.key)"
@@ -1317,7 +1333,6 @@ defineExpose({
   pointer-events: auto;
   position: absolute;
   border: 0;
-  max-width: 190px;
   padding: 0;
   transform: translate(-50%, 0);
   background: transparent;

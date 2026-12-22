@@ -30,6 +30,8 @@ const props = defineProps<{
   filteredMessageCount: number
   filteredMemberCount: number
   timeFilter?: TimeFilter
+  mobileTab?: string
+  mobileMemberId?: number | null
 }>()
 
 const { t } = useI18n()
@@ -60,12 +62,15 @@ const subTabs = computed(() =>
         { id: 'relationship', label: t('analysis.subTabs.insights.relationship'), icon: 'i-heroicons-heart' },
       ]
 )
-const viewTimeFilter = computed(() => ({ ...props.timeFilter, memberId: selectedMemberId.value }))
+const viewTimeFilter = computed(() => ({
+  ...props.timeFilter,
+  memberId: props.mobileTab ? props.mobileMemberId : selectedMemberId.value,
+}))
 </script>
 
 <template>
-  <div class="flex h-full flex-col">
-    <SectionTabs v-model="activeSubTab" :items="subTabs" :persist-key="persistKey">
+  <div class="flex h-full flex-col" :data-mobile-tab="mobileTab">
+    <SectionTabs v-if="!mobileTab" v-model="activeSubTab" :items="subTabs" :persist-key="persistKey" class="shrink-0">
       <template #right>
         <UserSelect
           v-if="activeSubTab === 'type-analysis' || activeSubTab === 'time-analysis'"
@@ -76,7 +81,7 @@ const viewTimeFilter = computed(() => ({ ...props.timeFilter, memberId: selected
     </SectionTabs>
 
     <div class="min-h-0 flex-1 overflow-auto">
-      <InsightViewTransition :active-key="activeSubTab">
+      <InsightViewTransition :active-key="mobileTab || activeSubTab">
         <template #default="{ viewKey }">
           <PrivateOverview
             v-if="viewKey === 'overview' && isPrivateChat"
@@ -111,6 +116,7 @@ const viewTimeFilter = computed(() => ({ ...props.timeFilter, memberId: selected
             v-else-if="viewKey === 'relationship'"
             :session-id="props.sessionId"
             :time-filter="props.timeFilter"
+            :fit-to-viewport="!!mobileTab"
           />
           <JourneyView
             v-else-if="viewKey === 'journey'"
@@ -151,3 +157,24 @@ const viewTimeFilter = computed(() => ({ ...props.timeFilter, memberId: selected
     </div>
   </div>
 </template>
+
+<style scoped>
+/* Shared profile cards place fixed-width charts beside the text on wide screens. */
+[data-mobile-tab] :deep([data-capturable-card] > .relative > .flex.gap-6) {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 1rem;
+}
+[data-mobile-tab] :deep([data-capturable-card] .items-baseline) {
+  flex-wrap: wrap;
+}
+[data-mobile-tab] :deep([data-capturable-card] .text-5xl) {
+  font-size: clamp(1.75rem, 9vw, 2.4rem);
+}
+[data-mobile-tab] :deep([data-capturable-card] .text-xl) {
+  font-size: 1rem;
+}
+[data-mobile-tab] :deep([data-section-card] .whitespace-nowrap) {
+  white-space: normal;
+}
+</style>
