@@ -63,6 +63,9 @@ const MEANINGLESS_SHORT_EN = new Set([
 
 const MEANINGFUL_SHORT_ZH = new Set(['好的', '不是', '是的', '可以', '不行', '好吧', '明白', '知道', '同意'])
 
+// Two-character numeric replies such as "42" or "#1" carry content despite their length.
+const SHORT_NUMERIC = /^[#\d]\d$/
+
 const SYSTEM_PATTERNS_ZH = [/^.*邀请.*加入了群聊$/, /^.*退出了群聊$/, /^.*撤回了一条消息$/, /^你撤回了一条消息$/]
 
 const SYSTEM_PATTERNS_EN = [
@@ -77,7 +80,7 @@ const SYSTEM_PATTERNS_EN = [
 // "10086" or "2024" as emoji-only noise. Use pictographic classes plus joiners/selectors
 // and keycap sequences instead.
 const EMOJI_ONLY =
-  /^(?:[\p{Extended_Pictographic}\p{Emoji_Presentation}\p{Emoji_Modifier}\u200d\ufe0f\s[\]（）()]|[0-9#*]\ufe0f?\u20e3)+$/u
+  /^(?:[\p{Extended_Pictographic}\p{Emoji_Presentation}\p{Emoji_Modifier}\s[\]（）()]|\u200d|\ufe0f|[0-9#*]\ufe0f?\u20e3)+$/u
 
 interface FormattableMessage {
   senderName: string
@@ -92,7 +95,7 @@ export function isValidMessage(content: string): boolean {
   const trimmed = content.trim()
   if (!trimmed) return false
 
-  if (trimmed.length <= 2 && !MEANINGFUL_SHORT_ZH.has(trimmed)) return false
+  if (trimmed.length <= 2 && !MEANINGFUL_SHORT_ZH.has(trimmed) && !SHORT_NUMERIC.test(trimmed)) return false
   if (MEANINGLESS_SHORT_EN.has(trimmed.toLowerCase())) return false
   if (EMOJI_ONLY.test(trimmed)) return false
   if (PLACEHOLDER_CONTENTS.has(trimmed.toLowerCase())) return false

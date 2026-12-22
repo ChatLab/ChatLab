@@ -12,10 +12,15 @@ import assert from 'node:assert/strict'
 import { isValidMessage, formatMessagesCompact } from './format'
 
 describe('isValidMessage', () => {
-  it('keeps numeric and symbol-only messages', () => {
-    for (const text of ['10086', '2024 2025', '8888', '123456', '#1', '*', '3']) {
-      // single characters are still dropped by the length rule, so only multi-char ones must pass
-      if (text.length > 2) assert.equal(isValidMessage(text), true, text)
+  it('keeps numeric messages, including two-character codes', () => {
+    for (const text of ['10086', '2024 2025', '8888', '123456', '#1', '42']) {
+      assert.equal(isValidMessage(text), true, text)
+    }
+  })
+
+  it('still drops other messages of one or two characters', () => {
+    for (const text of ['3', '#', '*', '##', '??', '嗯', 'hi', '👍']) {
+      assert.equal(isValidMessage(text), false, text)
     }
   })
 
@@ -25,11 +30,13 @@ describe('isValidMessage', () => {
     }
   })
 
-  it('keeps a numeric reply inside a formatted conversation', () => {
+  it('keeps numeric replies inside a formatted conversation', () => {
     const text = formatMessagesCompact([
       { senderName: 'Ali', content: 'رقم الطلب؟', timestamp: 1710000000 },
       { senderName: 'Sara', content: '10086', timestamp: 1710000060 },
+      { senderName: 'Omar', content: '#1', timestamp: 1710000120 },
     ])
     assert.match(text, /Sara: 10086/)
+    assert.match(text, /Omar: #1/)
   })
 })
