@@ -232,6 +232,7 @@ export function createElectronRunAgentStream(
       }
     }
 
+    if (abortSignal.aborted) return
     const defaultAssistantId = getDefaultGeneralAssistantId(locale)
     let resolvedAssistantId = assistantId || defaultAssistantId
     let assistantConfig: AssistantConfig | undefined =
@@ -298,6 +299,7 @@ export function createElectronRunAgentStream(
 
     // 语义检索按需暴露：工具可用时向 system prompt 加简短引导（实际检索由 LLM 调用工具触发）。
     const canSemanticSearch = !!semanticIndexService && (await semanticIndexService.canSearch(sessionId))
+    if (abortSignal.aborted) return
     if (canSemanticSearch) {
       const baseSystemPrompt = assistantConfig?.systemPrompt ?? ''
       assistantConfig = {
@@ -323,6 +325,7 @@ export function createElectronRunAgentStream(
       aiLogger.warn('AgentStream', `Failed to load data snapshot: ${requestId}`, { error: String(error) })
     }
 
+    if (abortSignal.aborted) return
     const context: ToolContext = {
       sessionId,
       aiChatId,

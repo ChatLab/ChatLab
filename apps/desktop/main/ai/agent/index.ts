@@ -103,11 +103,13 @@ export class Agent {
       systemPrompt,
     })
 
-    if (this.isAborted()) {
+    const finishCancelled = (): AgentResult => {
+      const totalUsage = handler.cloneUsage()
       handler.emitStatus('aborted', [], { force: true })
-      onChunk({ type: 'done', isFinished: true, usage: handler.cloneUsage() })
-      return { content: '', toolsUsed: [], toolRounds: 0, totalUsage: handler.cloneUsage() }
+      onChunk({ type: 'done', isFinished: true, usage: totalUsage })
+      return { content: '', toolsUsed: [], toolRounds: 0, totalUsage }
     }
+    if (this.isAborted()) return finishCancelled()
 
     let debugLastLoggedCount = 0
     let debugLlmRound = 1
@@ -165,7 +167,7 @@ export class Agent {
       skillSummary: this.skillCtx?.skillDef?.name ?? (this.skillCtx?.skillMenu ? 'auto_skill_menu' : undefined),
     }
 
-    const effectiveSystemPrompt = await resolveTurnPlan(routeInput, {
+    const turn = await resolveTurnPlan(routeInput, {
       piModel: this.piModel,
       apiKey: this.apiKey,
       systemPrompt,
@@ -174,13 +176,14 @@ export class Agent {
       logger: aiLogger,
     })
 
+    if (turn.aborted || this.isAborted()) return finishCancelled()
     const historyMessages = this.loadHistory()
 
     try {
       const result = await runAgentCore({
         piModel: this.piModel,
         apiKey: this.apiKey,
-        systemPrompt: effectiveSystemPrompt,
+        systemPrompt: turn.systemPrompt,
         tools: maxToolRounds > 0 ? piTools : [],
         history: historyMessages,
         userMessage,

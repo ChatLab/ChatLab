@@ -150,11 +150,11 @@ export async function runServerAgent(options: RunAgentOptions): Promise<void> {
     })
   }
 
-  if (abortSignal?.aborted) {
+  const finishAborted = () => {
     handler.emitStatus('aborted', [], { force: true })
     onEvent({ type: 'done', isFinished: true, usage: handler.cloneUsage() })
-    return
   }
+  if (abortSignal?.aborted) return finishAborted()
 
   let history: SimpleHistoryMessage[] = []
   try {
@@ -189,7 +189,7 @@ export async function runServerAgent(options: RunAgentOptions): Promise<void> {
       ].filter((capability) => capability !== null),
       skillSummary: skillDef?.name ?? (skillMenu ? 'auto_skill_menu' : undefined),
     }
-    const effectiveSystemPrompt = await resolveTurnPlan(routeInput, {
+    const turn = await resolveTurnPlan(routeInput, {
       piModel,
       apiKey: llmConfig.apiKey,
       systemPrompt,
@@ -198,10 +198,11 @@ export async function runServerAgent(options: RunAgentOptions): Promise<void> {
       logger: aiLogger ?? undefined,
     })
 
+    if (turn.aborted || abortSignal?.aborted) return finishAborted()
     const result = await runAgentCore({
       piModel,
       apiKey: llmConfig.apiKey,
-      systemPrompt: effectiveSystemPrompt,
+      systemPrompt: turn.systemPrompt,
       tools: effectiveTools,
       history,
       userMessage,

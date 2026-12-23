@@ -137,7 +137,7 @@ export async function runCrossChatAgent(options: RunCrossChatAgentOptions): Prom
       availableTools: tools.map((tool) => tool.name),
       availableCapabilities: [],
     }
-    const effectiveSystemPrompt = await resolveTurnPlan(routeInput, {
+    const turn = await resolveTurnPlan(routeInput, {
       piModel,
       apiKey,
       systemPrompt,
@@ -145,10 +145,11 @@ export async function runCrossChatAgent(options: RunCrossChatAgentOptions): Prom
       onEvent,
     })
 
+    if (turn.aborted || abortSignal?.aborted) return finishAborted()
     const result = await runAgentCore({
       piModel,
       apiKey,
-      systemPrompt: effectiveSystemPrompt,
+      systemPrompt: turn.systemPrompt,
       tools,
       history,
       userMessage: modelUserMessage,
