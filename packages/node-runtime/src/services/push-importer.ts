@@ -268,12 +268,14 @@ function createExistingMessageDedupState(db: DatabaseAdapter): MessageDedupState
   return createMessageDedupState(existingPmids, existingKeys, existingFallbackOnlyKeys)
 }
 
-function analyzePushMessages(
+// New sessions choose the first copy in payload order. Appends choose the earliest copy.
+function processPushMessages(
   messages: PushImportMessage[],
-  dedupState: MessageDedupState,
-  sortByTimestamp: boolean
+  existingState: MessageDedupState | null,
+  onNew?: (message: PushImportMessage) => void
 ): { newMessageCount: number; duplicateCount: number } {
-  const orderedMessages = sortByTimestamp ? [...messages].sort((a, b) => a.timestamp - b.timestamp) : messages
+  const dedupState = existingState ?? createMessageDedupState()
+  const orderedMessages = existingState ? [...messages].sort((a, b) => a.timestamp - b.timestamp) : messages
   let newMessageCount = 0
   let duplicateCount = 0
 
@@ -282,6 +284,7 @@ function analyzePushMessages(
       duplicateCount++
       continue
     }
+    onNew?.(message)
     newMessageCount++
   }
 
@@ -308,20 +311,11 @@ function writeMessages(
   )
 
   const memberIdCache = new Map<string, number>()
-  let writtenCount = 0
-  let duplicateCount = 0
   let membersAdded = 0
   let minWrittenTs = Infinity
 
-  const sorted = [...messages].sort((a, b) => a.timestamp - b.timestamp)
-
-  db.transaction(() => {
-    for (const msg of sorted) {
-      if (registerPushMessageAndCheckDuplicate(msg, dedupState)) {
-        duplicateCount++
-        continue
-      }
-
+  const { newMessageCount: writtenCount, duplicateCount } = db.transaction(() =>
+    processPushMessages(messages, dedupState, (msg) => {
       let memberId = memberIdCache.get(msg.sender)
       if (!memberId) {
         const insertResult = insertMinimalMember.run(
@@ -330,13 +324,11 @@ function writeMessages(
           normalizeSenderGroupNickname(msg.sender, msg.groupNickname) || null
         )
         const row = getMemberId.get(msg.sender) as { id: number } | undefined
-        if (row) {
-          memberId = row.id
-          memberIdCache.set(msg.sender, memberId)
-          if (isCountedMember(msg.sender)) membersAdded += insertResult.changes
-        }
+        if (!row) throw new Error('Unable to resolve the imported message sender')
+        memberId = row.id
+        memberIdCache.set(msg.sender, memberId)
+        if (isCountedMember(msg.sender)) membersAdded += insertResult.changes
       }
-      if (!memberId) continue
 
       insertMsg.run(
         memberId,
@@ -349,9 +341,8 @@ function writeMessages(
         msg.platformMessageId || null
       )
       if (msg.timestamp < minWrittenTs) minWrittenTs = msg.timestamp
-      writtenCount++
-    }
-  })
+    })
+  )
 
   return { writtenCount, duplicateCount, membersAdded, minWrittenTs }
 }
@@ -380,17 +371,8 @@ function fullImport(
   }
   const allMembers = extraMembers.length > 0 ? [...members, ...extraMembers] : members
 
-  // Deduplicate within the batch using the same pmid/hash logic as incremental imports.
-  const dedupState = createMessageDedupState()
-  let duplicateCount = 0
   const dedupedMessages: PushImportMessage[] = []
-  for (const msg of messages) {
-    if (registerPushMessageAndCheckDuplicate(msg, dedupState)) {
-      duplicateCount++
-      continue
-    }
-    dedupedMessages.push(msg)
-  }
+  const { duplicateCount } = processPushMessages(messages, null, (message) => dedupedMessages.push(message))
 
   // Delegate to the shared writer so member_name_history is tracked correctly,
   // matching the behaviour of file-based full imports.
@@ -563,11 +545,11 @@ export async function executeAnalyzePushImport(
     let analysis: { newMessageCount: number; duplicateCount: number }
 
     if (isNew) {
-      analysis = analyzePushMessages(payload.messages!, createMessageDedupState(), false)
+      analysis = processPushMessages(payload.messages!, null)
     } else {
       const db = deps.openDatabase(sessionId, { readonly: true })
       try {
-        analysis = analyzePushMessages(payload.messages!, createExistingMessageDedupState(db), true)
+        analysis = processPushMessages(payload.messages!, createExistingMessageDedupState(db))
       } finally {
         db.close()
       }

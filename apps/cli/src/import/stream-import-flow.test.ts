@@ -448,6 +448,43 @@ test('analyzeAutoImport previews a new session without writing a database', asyn
   assert.deepEqual(manager.listSessionIds(), [])
 })
 
+test('auto import keeps the selected JSONL occurrence policy in previews, creation and appends', async (t) => {
+  const root = makeTempDir()
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const manager = new DatabaseManager(createPathProvider(root), {
+    nativeBinding,
+    runtime: { version: '0.25.1', kind: 'cli' },
+  })
+  const file = path.join(root, 'images.jsonl')
+  const header = {
+    _type: 'header',
+    chatlab: { version: '0.0.2', exportedAt: 1711468800 },
+    meta: { name: 'Images', platform: 'qq', type: 'group' },
+  }
+  const image = {
+    _type: 'message',
+    sender: 'u1',
+    accountName: 'Alice',
+    timestamp: 1711468800,
+    type: 1,
+    content: '[图片]',
+  }
+  const options = { sessionId: 'images', preserveFallbackMultiplicity: true }
+  for (const [copies, added] of [
+    [2, 2],
+    [3, 1],
+    [3, 0],
+  ]) {
+    fs.writeFileSync(file, [header, ...Array(copies).fill(image)].map((row) => JSON.stringify(row)).join('\n'))
+    const preview = await analyzeAutoImport(manager, file, options)
+    const result = await autoImport(manager, file, options)
+    assert.equal(preview.newMessageCount, added)
+    assert.equal(result.newMessageCount, added)
+    assert.equal(preview.duplicateCount, copies - added)
+    assert.equal(result.duplicateCount, copies - added)
+  }
+})
+
 test('analyzeAutoImport does not migrate legacy session databases', async (t) => {
   const root = makeTempDir()
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))

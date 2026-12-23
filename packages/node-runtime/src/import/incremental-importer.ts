@@ -425,6 +425,73 @@ export function normalizeImportTimestamp(timestamp: unknown): number | null {
   return typeof value === 'number' && value > 0 && Number.isFinite(value) ? value : null
 }
 
+// Start with the current database on every run. A preview may be stale by the time the user confirms.
+function createIncrementalResolver(db: DatabaseAdapter, formatId: string, options?: ImportOptions) {
+  const mapPlatformId = createPlatformIdMapper(options?.senderPlatformIdMappings)
+  const existingLookup = createExistingMessageLookup(db)
+  const sessionMeta = getSessionMeta(db)
+  const incomingState = createMessageDedupState([], [], [], {
+    preserveFallbackMultiplicity: shouldPreserveFallbackMultiplicity(formatId, options?.preserveFallbackMultiplicity),
+  })
+  let crossSourceAppend = false
+  let processedCount = 0
+
+  return {
+    sessionMeta,
+    mapPlatformId,
+    setSourceOwner(ownerId: string | null | undefined) {
+      crossSourceAppend = isCrossSourceOwner(ownerId, sessionMeta?.ownerId, mapPlatformId)
+      return crossSourceAppend
+    },
+    processBatch(
+      batch: ParsedMessage[],
+      onResolved: (message: ParsedMessage | null) => void,
+      onError?: (index: number, reason: string, detail: string) => void
+    ) {
+      const scopedBatch = batch.map((message) =>
+        applyMessageIdScope(applySenderPlatformIdMapping(message, mapPlatformId), options?.platformMessageIdScope)
+      )
+      const existingBatchPlatformIds = findExistingPlatformMessageIds(
+        existingLookup,
+        scopedBatch.map((message) => message.platformMessageId)
+      )
+      const candidateCache: CandidateCache = new Map()
+
+      for (const msg of scopedBatch) {
+        processedCount++
+
+        if (!msg.senderPlatformId) {
+          onError?.(processedCount, 'MISSING_SENDER', 'sender field is empty')
+          continue
+        }
+        if (msg.timestamp === undefined || msg.timestamp === null) {
+          onError?.(processedCount, 'MISSING_TIMESTAMP', 'timestamp field is missing')
+          continue
+        }
+        const timestamp = normalizeImportTimestamp(msg.timestamp)
+        if (timestamp === null) {
+          onError?.(processedCount, 'INVALID_TIMESTAMP', `timestamp value: ${msg.timestamp}`)
+          continue
+        }
+
+        resolveNewMessage(
+          existingLookup,
+          incomingState,
+          { ...msg, timestamp },
+          existingBatchPlatformIds,
+          candidateCache,
+          crossSourceAppend ? 'cross-source' : 'standard',
+          onResolved
+        )
+      }
+      return processedCount
+    },
+    finish(onResolved: (message: ParsedMessage | null) => void, writeDb?: DatabaseAdapter) {
+      finishCrossSourceReplies(existingLookup, incomingState, onResolved, writeDb)
+    },
+  }
+}
+
 // ==================== Analyze (dry-run) ====================
 
 export async function analyzeIncrementalImport(
@@ -449,17 +516,9 @@ export async function analyzeIncrementalImport(
   let newMessageCount = 0
   let duplicateCount = 0
   let platform = formatFeature.platform
-  const mapPlatformId = createPlatformIdMapper(options?.senderPlatformIdMappings)
-  const preserveFallbackMultiplicity = shouldPreserveFallbackMultiplicity(
-    formatFeature.id,
-    options?.preserveFallbackMultiplicity
-  )
 
   try {
-    const existingLookup = createExistingMessageLookup(db)
-    const sessionOwnerId = getSessionMeta(db)?.ownerId
-    const incomingState = createMessageDedupState([], [], [], { preserveFallbackMultiplicity })
-    let crossSourceAppend = false
+    const resolver = createIncrementalResolver(db, formatFeature.id, options)
     function countMessage(message: ParsedMessage | null) {
       if (message) newMessageCount++
       else duplicateCount++
@@ -471,7 +530,7 @@ export async function analyzeIncrementalImport(
         formatOptions: options?.chatIndex === undefined ? undefined : { chatIndex: options.chatIndex },
         onMeta: (meta) => {
           platform = meta.platform
-          crossSourceAppend = isCrossSourceOwner(meta.ownerId, sessionOwnerId, mapPlatformId)
+          resolver.setSourceOwner(meta.ownerId)
         },
         onMembers: () => {},
         onProgress: (progress: ParseProgress) => {
@@ -479,35 +538,12 @@ export async function analyzeIncrementalImport(
         },
         onLog: deps.onParserLog,
         onMessageBatch: (batch) => {
-          const scopedBatch = batch.map((message) =>
-            applyMessageIdScope(applySenderPlatformIdMapping(message, mapPlatformId), options?.platformMessageIdScope)
-          )
-          const existingBatchPlatformIds = findExistingPlatformMessageIds(
-            existingLookup,
-            scopedBatch.map((message) => message.platformMessageId)
-          )
-          const candidateCache: CandidateCache = new Map()
-
-          for (const msg of scopedBatch) {
-            totalInFile++
-            const timestamp = normalizeImportTimestamp(msg.timestamp)
-            if (timestamp === null) continue
-
-            resolveNewMessage(
-              existingLookup,
-              incomingState,
-              { ...msg, timestamp },
-              existingBatchPlatformIds,
-              candidateCache,
-              crossSourceAppend ? 'cross-source' : 'standard',
-              countMessage
-            )
-          }
+          totalInFile = resolver.processBatch(batch, countMessage)
         },
       },
       options?.formatId
     )
-    finishCrossSourceReplies(existingLookup, incomingState, countMessage)
+    resolver.finish(countMessage)
   } finally {
     db.close()
   }
@@ -537,18 +573,10 @@ export async function incrementalImport(
 
   const metaUpdateMode = options?.metaUpdateMode ?? 'patch'
   const memberUpdateMode = options?.memberUpdateMode ?? 'upsert'
-  const mapPlatformId = createPlatformIdMapper(options?.senderPlatformIdMappings)
-  const preserveFallbackMultiplicity = shouldPreserveFallbackMultiplicity(
-    formatFeature.id,
-    options?.preserveFallbackMultiplicity
-  )
 
   try {
-    const existingLookup = createExistingMessageLookup(db)
-    const sessionMeta = getSessionMeta(db)
-    const incomingState = createMessageDedupState([], [], [], { preserveFallbackMultiplicity })
-    let crossSourceAppend = false
-
+    const resolver = createIncrementalResolver(db, formatFeature.id, options)
+    const { sessionMeta, mapPlatformId } = resolver
     const memberIdMap = new Map<string, number>()
     const existingMembers = db.prepare('SELECT id, platform_id FROM member').all() as Array<{
       id: number
@@ -632,13 +660,11 @@ export async function incrementalImport(
       if (!memberId) {
         insertMemberMinimal.run(msg.senderPlatformId, senderAccountName || null, senderGroupNickname || null, null)
         const row = getMemberId.get(msg.senderPlatformId) as { id: number } | undefined
-        if (row) {
-          memberId = row.id
-          memberIdMap.set(msg.senderPlatformId, memberId)
-          membersAdded++
-        }
+        if (!row) throw new Error('Unable to resolve the imported message sender')
+        memberId = row.id
+        memberIdMap.set(msg.senderPlatformId, memberId)
+        membersAdded++
       }
-      if (!memberId) return
 
       insertMessage.run(
         memberId,
@@ -660,7 +686,7 @@ export async function incrementalImport(
       {
         formatOptions: options?.chatIndex === undefined ? undefined : { chatIndex: options.chatIndex },
         onMeta: (meta) => {
-          crossSourceAppend = isCrossSourceOwner(meta.ownerId, sessionMeta?.ownerId, mapPlatformId)
+          const crossSourceAppend = resolver.setSourceOwner(meta.ownerId)
           if (metaUpdateMode === 'none') return
           updateMeta.run(
             // The other participant's private chat is named after the local owner.
@@ -702,43 +728,7 @@ export async function incrementalImport(
         },
         onLog: deps.onParserLog,
         onMessageBatch: (batch) => {
-          const scopedBatch = batch.map((message) =>
-            applyMessageIdScope(applySenderPlatformIdMapping(message, mapPlatformId), options?.platformMessageIdScope)
-          )
-          const existingBatchPlatformIds = findExistingPlatformMessageIds(
-            existingLookup,
-            scopedBatch.map((message) => message.platformMessageId)
-          )
-          const candidateCache: CandidateCache = new Map()
-
-          for (const msg of scopedBatch) {
-            processedCount++
-
-            if (!msg.senderPlatformId) {
-              trackError(processedCount, 'MISSING_SENDER', 'sender field is empty')
-              continue
-            }
-            if (msg.timestamp === undefined || msg.timestamp === null) {
-              trackError(processedCount, 'MISSING_TIMESTAMP', 'timestamp field is missing')
-              continue
-            }
-            const timestamp = normalizeImportTimestamp(msg.timestamp)
-            if (timestamp === null) {
-              trackError(processedCount, 'INVALID_TIMESTAMP', `timestamp value: ${msg.timestamp}`)
-              continue
-            }
-
-            resolveNewMessage(
-              existingLookup,
-              incomingState,
-              { ...msg, timestamp },
-              existingBatchPlatformIds,
-              candidateCache,
-              crossSourceAppend ? 'cross-source' : 'standard',
-              writeMessage
-            )
-          }
-
+          processedCount = resolver.processBatch(batch, writeMessage, trackError)
           if (processedCount % BATCH_SIZE === 0) {
             deps.onProgress({
               stage: 'saving',
@@ -754,7 +744,7 @@ export async function incrementalImport(
       options?.formatId
     )
 
-    finishCrossSourceReplies(existingLookup, incomingState, writeMessage, db)
+    resolver.finish(writeMessage, db)
     db.exec('COMMIT')
 
     if (!metaUpdated) {

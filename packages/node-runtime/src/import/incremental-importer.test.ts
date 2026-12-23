@@ -252,6 +252,75 @@ test('imports ChatLab JSONL messages with numeric string timestamps consistently
   assert.equal(ftsTable, undefined)
 })
 
+test('append preview excludes invalid rows without reserving their IDs or changing the session', async (t) => {
+  const root = makeTempDir()
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const dbPath = path.join(root, 'session.db')
+  const filePath = path.join(root, 'preview.jsonl')
+  seedSessionDb(dbPath)
+  const message = {
+    _type: 'message',
+    sender: 'alice',
+    platformMessageId: 'one',
+    timestamp: 100,
+    type: 0,
+    content: 'hi',
+  }
+  const rows = [
+    { _type: 'header', chatlab: { version: '0.0.2' }, meta: { name: 'Updated', platform: 'wechat', type: 'private' } },
+    { _type: 'member', platformId: 'alice', accountName: 'Alice' },
+    { ...message, sender: '', platformMessageId: 'invalid' },
+    { ...message, timestamp: null },
+    { ...message, timestamp: 'invalid' },
+    message,
+    message,
+  ]
+  fs.writeFileSync(filePath, rows.map((row) => JSON.stringify(row)).join('\n'))
+  const deps = createDeps(dbPath)
+  const preview = await analyzeIncrementalImport('session', filePath, deps)
+  assert.equal(preview.totalInFile, 5)
+  assert.equal(preview.newMessageCount, 1)
+  assert.equal(preview.duplicateCount, 1)
+  const db = deps.openDatabase('session', true)
+  try {
+    assert.deepEqual(
+      db
+        .prepare(
+          'SELECT name, (SELECT COUNT(*) FROM member) AS members, (SELECT COUNT(*) FROM message) AS messages FROM meta'
+        )
+        .get(),
+      { name: 'Existing Session', members: 0, messages: 0 }
+    )
+  } finally {
+    db.close()
+  }
+
+  const written = await incrementalImport('session', filePath, deps)
+  assert.equal(written.newMessageCount, preview.newMessageCount)
+  assert.equal(written.batch?.duplicateCount, preview.duplicateCount)
+  assert.deepEqual(written.batch?.errorReasonCounts, { MISSING_SENDER: 1, MISSING_TIMESTAMP: 1, INVALID_TIMESTAMP: 1 })
+  assert.equal(written.batch?.errorCount, preview.totalInFile - preview.newMessageCount - preview.duplicateCount)
+})
+
+test('confirming an append reads messages written by another import after the preview', async (t) => {
+  const root = makeTempDir()
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const dbPath = path.join(root, 'session.db')
+  const filePath = path.join(root, 'incoming.json')
+  seedSessionDb(dbPath)
+  const deps = createDeps(dbPath)
+  const first = { platformMessageId: 'first' }
+  writeDedupFixture(filePath, [first, { platformMessageId: 'second' }])
+  const preview = await analyzeIncrementalImport('session', filePath, deps)
+  assert.equal(preview.newMessageCount, 2)
+  seedExistingMessage(dbPath, first)
+
+  const written = await incrementalImport('session', filePath, deps)
+  assert.equal(written.newMessageCount, 1)
+  assert.equal(written.batch?.duplicateCount, 1)
+  assert.equal(written.session?.totalCount, 2)
+})
+
 test('continues incremental session indexing with the stored gap threshold', async (t) => {
   const tempDir = makeTempDir()
   t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }))

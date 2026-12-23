@@ -18,6 +18,7 @@ import {
   generateSessionIndex as generateCoreSessionIndex,
   normalizeSessionGapThreshold,
   type DedupMessage,
+  type MessageDedupState,
 } from '@openchatlab/core'
 import type { ParsedMember, ParsedMessage } from '@openchatlab/shared-types'
 import {
@@ -170,28 +171,47 @@ type CreateMessageSkipCounter =
   | 'skippedInvalidTimestamp'
   | 'skippedNoType'
 
-type PreparedCreateMessage = { message: DedupMessage } | { skipCounter: CreateMessageSkipCounter }
+type PreparedCreateMessage =
+  | { message: DedupMessage; senderAccountName: string; senderGroupNickname?: string }
+  | { skipCounter: CreateMessageSkipCounter | 'duplicateCount' }
 
 function prepareMessageForCreate(
   message: ParsedMessage,
-  senderAccountName = message.senderAccountName
+  formatId: string,
+  dedupState: MessageDedupState,
+  alreadyMerged = false
 ): PreparedCreateMessage {
   if (!message.senderPlatformId) return { skipCounter: 'skippedNoSenderId' }
+  const senderAccountName = normalizeSystemMemberName(formatId, message.senderPlatformId, message.senderAccountName)
   if (!senderAccountName) return { skipCounter: 'skippedNoAccountName' }
   if (message.timestamp === undefined || message.timestamp === null || isNaN(message.timestamp)) {
     return { skipCounter: 'skippedInvalidTimestamp' }
   }
   if (message.type === undefined || message.type === null) return { skipCounter: 'skippedNoType' }
 
+  const normalized: DedupMessage = {
+    platformMessageId: message.platformMessageId,
+    timestamp: message.timestamp,
+    senderPlatformId: message.senderPlatformId,
+    type: message.type,
+    content: normalizeImportContent(message.content),
+    replyToMessageId: message.replyToMessageId,
+  }
+  if (alreadyMerged) {
+    // A second fallback pass would pair an already backfilled ID with a different retained occurrence.
+    const id = normalized.platformMessageId
+    if (id) {
+      if (dedupState.platformMessageIds.has(id)) throw new Error('Duplicate merged message ID')
+      dedupState.platformMessageIds.add(id)
+    }
+  } else if (registerMessageAndCheckDuplicate(normalized, dedupState)) {
+    return { skipCounter: 'duplicateCount' }
+  }
+
   return {
-    message: {
-      platformMessageId: message.platformMessageId,
-      timestamp: message.timestamp,
-      senderPlatformId: message.senderPlatformId,
-      type: message.type,
-      content: normalizeImportContent(message.content),
-      replyToMessageId: message.replyToMessageId,
-    },
+    message: normalized,
+    senderAccountName,
+    senderGroupNickname: normalizeSystemMemberName(formatId, message.senderPlatformId, message.senderGroupNickname),
   }
 }
 
@@ -426,7 +446,6 @@ async function streamImportSingle(
   let importedPlatform = formatFeature.platform
   let messageCountInBatch = 0
   let totalMessageCount = 0
-  let duplicateCount = 0
   let lastCheckpointCount = 0
   let inTransaction = false
   let messageTransactionCount = 0
@@ -510,6 +529,7 @@ async function streamImportSingle(
     onMessageBatchCalls: 0,
     totalMembersReceived: 0,
     totalMessagesReceived: 0,
+    duplicateCount: 0,
     skippedNoSenderId: 0,
     skippedNoAccountName: 0,
     skippedInvalidTimestamp: 0,
@@ -626,37 +646,18 @@ async function streamImportSingle(
             }
 
             for (const msg of messages) {
-              const senderAccountName = normalizeSystemMemberName(
+              const prepared = prepareMessageForCreate(
+                msg,
                 formatFeature.id,
-                msg.senderPlatformId,
-                msg.senderAccountName
+                dedupState,
+                deps.expectedMergedMessageCount !== undefined
               )
-              const senderGroupNickname = normalizeSystemMemberName(
-                formatFeature.id,
-                msg.senderPlatformId,
-                msg.senderGroupNickname
-              )
-              const prepared = prepareMessageForCreate(msg, senderAccountName)
               if ('skipCounter' in prepared) {
                 callbackStats[prepared.skipCounter]++
                 continue
               }
 
-              const dedupMessage = prepared.message
-
-              if (deps.expectedMergedMessageCount !== undefined) {
-                // A second fallback pass would pair an already backfilled ID with a different retained occurrence.
-                if (dedupMessage.platformMessageId) {
-                  if (dedupState.platformMessageIds.has(dedupMessage.platformMessageId)) {
-                    throw new Error('Duplicate merged message ID')
-                  }
-                  dedupState.platformMessageIds.add(dedupMessage.platformMessageId)
-                }
-              } else if (registerMessageAndCheckDuplicate(dedupMessage, dedupState)) {
-                duplicateCount++
-                continue
-              }
-
+              const { message: dedupMessage, senderAccountName, senderGroupNickname } = prepared
               if (!memberIdMap.has(msg.senderPlatformId)) {
                 insertMember.run(
                   msg.senderPlatformId,
@@ -671,7 +672,7 @@ async function streamImportSingle(
               }
 
               const senderId = memberIdMap.get(msg.senderPlatformId)
-              if (senderId === undefined) continue
+              if (senderId === undefined) throw new Error('Unable to resolve the imported message sender')
 
               pendingRows.push({
                 senderId,
@@ -849,7 +850,7 @@ async function streamImportSingle(
         logger?.info(`  invalid timestamp: ${callbackStats.skippedInvalidTimestamp}`)
       if (callbackStats.skippedNoType > 0) logger?.info(`  missing type: ${callbackStats.skippedNoType}`)
     }
-    if (duplicateCount > 0) logger?.info(`Duplicate messages skipped: ${duplicateCount}`)
+    if (callbackStats.duplicateCount > 0) logger?.info(`Duplicate messages skipped: ${callbackStats.duplicateCount}`)
 
     logger?.summary(totalMessageCount, memberIdMap.size)
 
@@ -892,7 +893,7 @@ async function streamImportSingle(
     detectedFormat: formatFeature ? `${formatFeature.name} (${formatFeature.id})` : null,
     messagesReceived: callbackStats.totalMessagesReceived,
     messagesWritten: totalMessageCount,
-    duplicateCount,
+    duplicateCount: callbackStats.duplicateCount,
     messagesSkipped:
       callbackStats.skippedNoSenderId +
       callbackStats.skippedNoAccountName +
@@ -933,6 +934,7 @@ export interface AnalyzeNewImportResult {
 }
 
 export interface AnalyzeNewImportOptions {
+  preserveFallbackMultiplicity?: boolean
   formatId?: string
   chatIndex?: number
 }
@@ -957,7 +959,10 @@ export async function analyzeNewImport(
   let meta: { name: string; platform: string; type: string } | null = null
   const memberSet = new Set<string>()
   const dedupState = createMessageDedupState([], [], [], {
-    preserveFallbackMultiplicity: shouldPreserveFallbackMultiplicity(formatFeature.id),
+    preserveFallbackMultiplicity: shouldPreserveFallbackMultiplicity(
+      formatFeature.id,
+      options?.preserveFallbackMultiplicity
+    ),
   })
   let totalMessages = 0
   let newMessageCount = 0
@@ -979,15 +984,13 @@ export async function analyzeNewImport(
       onMessageBatch: (batch: ParsedMessage[]) => {
         for (const msg of batch) {
           totalMessages++
-          if (!memberSet.has(msg.senderPlatformId)) memberSet.add(msg.senderPlatformId)
-
-          const prepared = prepareMessageForCreate(msg)
-          if ('skipCounter' in prepared) continue
-          if (registerMessageAndCheckDuplicate(prepared.message, dedupState)) {
-            duplicateCount++
-          } else {
-            newMessageCount++
+          const prepared = prepareMessageForCreate(msg, formatFeature.id, dedupState)
+          if ('skipCounter' in prepared) {
+            if (prepared.skipCounter === 'duplicateCount') duplicateCount++
+            continue
           }
+          memberSet.add(msg.senderPlatformId)
+          newMessageCount++
         }
       },
     },

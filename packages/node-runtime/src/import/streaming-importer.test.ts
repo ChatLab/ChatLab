@@ -683,6 +683,44 @@ test('streamingImport attributes transaction and checkpoint work to their import
   assert.equal(timings.checkpointMs, 17)
 })
 
+test('new import preview counts only accepted senders and resolves unnamed SYSTEM messages before deduplication', async (t) => {
+  const root = makeTempDir()
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const filePath = path.join(root, 'preview.jsonl')
+  const dbPath = path.join(root, 'preview.db')
+  const event = {
+    _type: 'message',
+    sender: 'SYSTEM',
+    timestamp: 100,
+    type: 80,
+    content: 'joined',
+    platformMessageId: 'event',
+  }
+  const rows = [
+    { _type: 'header', chatlab: { version: '0.0.2' }, meta: { name: 'Preview', platform: 'custom', type: 'group' } },
+    { _type: 'member', platformId: 'silent', accountName: 'Silent' },
+    event,
+    { ...event, sender: 'duplicate-only', accountName: 'Duplicate' },
+    { ...event, sender: 'unnamed', platformMessageId: 'other' },
+  ]
+  fs.writeFileSync(filePath, rows.map((row) => JSON.stringify(row)).join('\n'))
+
+  const preview = await analyzeNewImport(filePath, () => {})
+  const written = await streamingImport(filePath, createImportDeps(dbPath), undefined, 'preview')
+  assert.equal(written.success, true)
+  assert.equal(preview.totalMessages, 3)
+  assert.equal(preview.newMessageCount, 1)
+  assert.equal(preview.duplicateCount, 1)
+  assert.equal(written.diagnostics?.messagesWritten, preview.newMessageCount)
+  assert.equal(written.diagnostics?.duplicateCount, preview.duplicateCount)
+  assert.equal(written.diagnostics?.skipReasons.noAccountName, 1)
+  const db = new Database(dbPath, { readonly: true, nativeBinding })
+  t.after(() => db.close())
+  const members = db.prepare('SELECT platform_id FROM member ORDER BY platform_id').pluck().all()
+  assert.deepEqual(members, ['SYSTEM', 'silent'])
+  assert.equal(preview.totalMembers, members.length)
+})
+
 test('streamingImport canonicalizes reserved SYSTEM senders and excludes them from overview counts', async (t) => {
   const root = makeTempDir()
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
