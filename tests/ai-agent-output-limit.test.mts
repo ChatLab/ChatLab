@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -283,6 +283,62 @@ test('agent planning, request history and output limits', async (t) => {
         ])
       })
     }
+
+    await t.test(
+      'CLI Web reloads manual skills and only offers automatic activation without a selection',
+      async (t) => {
+        const chat = manager.createAIChat('session-1', 'Skills', 'general_en')
+        const skills = join(dir, 'skills')
+        mkdirSync(skills, { recursive: true })
+        const requests: Array<{ messages: string; tools: string[] }> = []
+        t.mock.method(globalThis, 'fetch', async (input: RequestInfo, init?: RequestInit) => {
+          const { messages, tools } = await new Request(input, init).json()
+          requests.push({
+            messages: JSON.stringify(messages),
+            tools: tools.map((tool: { function: { name: string } }) => tool.function.name),
+          })
+          const chunk = { choices: [{ index: 0, delta: { content: 'Done' }, finish_reason: 'stop' }] }
+          return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+            headers: { 'Content-Type': 'text/event-stream' },
+          })
+        })
+        const ask = (skillId?: string) =>
+          runCliAgent(
+            {
+              aiChatId: chat.id,
+              sessionId: 'session-1',
+              userMessage: 'Explain what a chat assistant is. Do not query any data.',
+              locale: 'en-US',
+              enableAutoSkill: true,
+              skillId,
+            },
+            () => undefined,
+            new AbortController().signal
+          )
+        for (const version of ['first', 'second']) {
+          writeFileSync(
+            join(skills, 'manual_check.md'),
+            `---
+id: manual_check
+name: Manual check
+description: Check a conversation
+chatScope: group
+tools:
+  - search_messages
+---
+Use the ${version} workflow.`
+          )
+          await ask('manual_check')
+          const request = requests.at(-1)!
+          assert.ok(request.messages.includes(`Use the ${version} workflow.`))
+          assert.ok(!request.tools.includes('activate_skill'))
+        }
+        await ask()
+        assert.ok(requests.at(-1)!.tools.includes('activate_skill'))
+        assert.match(requests.at(-1)!.messages, /manual_check/)
+        assert.doesNotMatch(requests.at(-1)!.messages, /Use the second workflow/)
+      }
+    )
 
     await t.test('Desktop exposes provider diagnostics once for failed requests', async (t) => {
       const chat = manager.createAIChat('session-1', 'Diagnostic', 'general_en')

@@ -5,8 +5,6 @@
 
 import type {
   AgentStreamChunk,
-  DataSnapshot,
-  SkillContext,
   AgentCompletionInfo,
   LLMConfigStore,
   SemanticIndexRuntime,
@@ -15,9 +13,11 @@ import type {
   AIMemoryService,
 } from '@openchatlab/node-runtime'
 import type { AgentStreamRequest } from '@openchatlab/http-routes'
-import { getDefaultGeneralAssistantId, type ChartAutoMode } from '@openchatlab/shared-types'
+import { getDefaultGeneralAssistantId } from '@openchatlab/shared-types'
 import {
-  buildSkillMenuWithBuiltinChart,
+  resolveSessionToolAccess,
+  resolveSessionSkill,
+  loadSessionSnapshot,
   CHART_CAPABILITY_ANALYSIS_TOOLS,
   compressTurnHistory,
   validateAgentTarget,
@@ -25,20 +25,14 @@ import {
   streamSimple,
   AgentEventHandler,
   DEFAULT_CONTEXT_COMPRESSION_CONFIG,
-  createDataSnapshotFromOverview,
   formatAIError,
-  getAllowedBuiltinToolsForChartAutoSkill,
-  getChartCapabilitySkill,
   initTokenizer,
-  resolveChartRuntimeForRequest,
   resolveCrossChatToolResultTokenBudget,
-  buildSemanticSearchGuidance,
   runCrossChatAgent,
 } from '@openchatlab/node-runtime'
-import { getAllTools, createActivateSkillTool } from './tools'
+import { getAllTools, SESSION_CORE_TOOL_NAMES } from './tools'
 import type { ToolContext } from './tools/types'
 import * as assistantManager from './assistant/manager'
-import type { AssistantConfig } from '@openchatlab/node-runtime'
 import * as skillManager from './skills/manager'
 import { aiLogger, isDebugMode } from './logger'
 import { createAgentError, serializeError } from './serialize-error'
@@ -77,7 +71,6 @@ export function createElectronRunAgentStream(
       assistantId,
       skillId,
       enableAutoSkill,
-      chartAutoMode,
       ownerInfo,
       mentionedMembers,
       thinkingLevel,
@@ -178,96 +171,22 @@ export function createElectronRunAgentStream(
     }
 
     if (abortSignal.aborted) return
-    const defaultAssistantId = getDefaultGeneralAssistantId(locale)
-    let resolvedAssistantId = assistantId || defaultAssistantId
-    let assistantConfig: AssistantConfig | undefined =
-      assistantManager.getAssistantConfig(resolvedAssistantId) ?? undefined
-    if (!assistantConfig && resolvedAssistantId !== defaultAssistantId) {
-      resolvedAssistantId = defaultAssistantId
-      assistantConfig = assistantManager.getAssistantConfig(defaultAssistantId) ?? undefined
-    }
-
-    let skillCtx: SkillContext | undefined
-    const resolvedChartAutoMode: ChartAutoMode = chartAutoMode ?? 'suggest'
-    const chartRuntime = resolveChartRuntimeForRequest({
-      skillId,
-      userMessage,
-      locale,
-      assistantAllowedTools: assistantConfig?.allowedBuiltinTools,
-      enableAutoDetection: enableAutoSkill === true,
-      chartAutoMode: resolvedChartAutoMode,
+    const access = resolveSessionToolAccess(params, assistantManager.getAssistantConfig, {
+      assistantId: getDefaultGeneralAssistantId(locale),
+      autoSkillTools: [...CHART_CAPABILITY_ANALYSIS_TOOLS],
     })
-    if (chartRuntime.isChartCapability) {
-      const chartSkill = chartRuntime.skillDef ?? getChartCapabilitySkill(locale ?? 'zh-CN')
-      skillCtx = { skillDef: chartSkill }
-      assistantConfig = {
-        ...(assistantConfig ?? {
-          id: resolvedAssistantId,
-          name: resolvedAssistantId,
-          systemPrompt: '',
-          presetQuestions: [],
-        }),
-        allowedBuiltinTools: chartRuntime.allowedBuiltinTools,
-      }
-    } else if (skillId) {
-      const skillDef = skillManager.getSkillConfig(skillId) ?? undefined
-      if (skillDef) {
-        skillCtx = { skillDef }
-      }
-    } else if (enableAutoSkill) {
-      const effectiveChatType = chatType ?? 'group'
-      const autoSkillAllowedTools =
-        resolvedChartAutoMode === 'explicit'
-          ? (assistantConfig?.allowedBuiltinTools ?? [...CHART_CAPABILITY_ANALYSIS_TOOLS])
-          : (getAllowedBuiltinToolsForChartAutoSkill(assistantConfig?.allowedBuiltinTools) ?? [
-              ...CHART_CAPABILITY_ANALYSIS_TOOLS,
-            ])
-      assistantConfig = {
-        ...(assistantConfig ?? {
-          id: resolvedAssistantId,
-          name: resolvedAssistantId,
-          systemPrompt: '',
-          presetQuestions: [],
-        }),
-        allowedBuiltinTools: autoSkillAllowedTools,
-      }
-      const allowedTools = autoSkillAllowedTools
-      const baseMenu = skillManager.getSkillMenu(effectiveChatType, allowedTools)
-      const menu =
-        resolvedChartAutoMode === 'aggressive'
-          ? buildSkillMenuWithBuiltinChart(baseMenu, locale, allowedTools)
-          : baseMenu
-      if (menu) {
-        skillCtx = { skillMenu: menu }
-      }
-    }
+    const { skillCtx, activateSkillTool } = resolveSessionSkill(params, access, skillManager, {
+      allowedTools: access.allowedTools ?? [],
+      coreToolNames: SESSION_CORE_TOOL_NAMES,
+      includeBuiltinChart: true,
+    })
 
-    // 语义检索按需暴露：工具可用时向 system prompt 加简短引导（实际检索由 LLM 调用工具触发）。
     const canSemanticSearch = !!semanticIndexService && (await semanticIndexService.canSearch(sessionId))
     if (abortSignal.aborted) return
-    if (canSemanticSearch) {
-      const baseSystemPrompt = assistantConfig?.systemPrompt ?? ''
-      assistantConfig = {
-        ...(assistantConfig ?? {
-          id: resolvedAssistantId,
-          name: resolvedAssistantId,
-          systemPrompt: '',
-          presetQuestions: [],
-        }),
-        systemPrompt: [baseSystemPrompt, buildSemanticSearchGuidance(locale)].filter(Boolean).join('\n\n'),
-      }
-    }
-
     const maxToolResultPercent = DEFAULT_CONTEXT_COMPRESSION_CONFIG.maxToolResultPercent ?? 50
     const maxToolResultTokens = Math.floor(resolvedContextWindow * (maxToolResultPercent / 100))
 
-    let dataSnapshot: DataSnapshot | undefined
-    try {
-      dataSnapshot = createDataSnapshotFromOverview(await workerManager.getChatOverview(sessionId, 10))
-    } catch (error) {
-      aiLogger.warn('AgentStream', `Failed to load data snapshot: ${requestId}`, { error: String(error) })
-    }
-
+    const dataSnapshot = await loadSessionSnapshot((limit) => workerManager.getChatOverview(sessionId, limit), aiLogger)
     if (abortSignal.aborted) return
     const context: ToolContext = {
       sessionId,
@@ -301,13 +220,10 @@ export function createElectronRunAgentStream(
       return { error: details, isFinished: true }
     }
 
-    const allowedTools = assistantConfig?.allowedBuiltinTools
     let tools
     try {
-      tools = getAllTools(context, allowedTools, canSemanticSearch)
-      if (skillCtx?.skillMenu && !skillCtx.skillDef) {
-        tools.push(createActivateSkillTool(chatType ?? 'group', allowedTools, locale))
-      }
+      tools = getAllTools(context, access.allowedTools, canSemanticSearch)
+      if (activateSkillTool) tools.push(activateSkillTool)
     } catch (error) {
       if (abortSignal.aborted || (error instanceof Error && error.name === 'AbortError')) return
       aiLogger.error('AgentStream', `Tool preparation failed: ${requestId}`, error)
@@ -330,15 +246,16 @@ export function createElectronRunAgentStream(
       logger: aiLogger,
       historyMode: 'read-after-planning',
       thinkingLevel: thinkingLevel as import('@openchatlab/core').ThinkingLevel | undefined,
-      assistantSummary: assistantConfig?.name,
-      assistantSystemPrompt: assistantConfig?.systemPrompt,
+      assistantSummary: access.assistantName ?? (canSemanticSearch ? access.assistantId : undefined),
+      assistantSystemPrompt: access.assistantSystemPrompt,
+      canSemanticSearch,
       ownerInfo,
       mentionedMembers,
       dataSnapshot,
       skillCtx,
       tools,
-      isExplicitChartSkill: chartRuntime.isChartCapability,
-      chartAutoMode: resolvedChartAutoMode,
+      isExplicitChartSkill: !!access.chartSkill,
+      chartAutoMode: access.chartAutoMode,
       eventHandlerContext: { timeFilter: params.timeFilter, maxMessagesLimit: params.maxMessagesLimit },
       diagnostics: {
         streamFn,

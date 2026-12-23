@@ -308,7 +308,13 @@ export type {
 // Agent Core
 export type { AgentCoreOptions, AgentCoreEvent, AgentCoreResult, AgentTokenUsage, SimpleHistoryMessage } from './ai'
 export type { AgentCompletionInfo } from './ai'
-export { runSessionAgent, type RunSessionAgentOptions } from './ai'
+export {
+  resolveSessionToolAccess,
+  resolveSessionSkill,
+  loadSessionSnapshot,
+  runSessionAgent,
+  type RunSessionAgentOptions,
+} from './ai'
 export {
   compressTurnHistory,
   validateAgentTarget,

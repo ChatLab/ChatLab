@@ -18,14 +18,10 @@ import {
   DEFAULT_CONTEXT_COMPRESSION_CONFIG,
   SkillManager,
   buildPiModel,
-  buildSkillMenuWithBuiltinChart,
   createLlmRuntimeStores,
-  createActivateSkillTool,
-  createDataSnapshotFromOverview,
-  getAllowedBuiltinToolsForChartAutoSkill,
-  getChartCapabilitySkill,
-  getSkillConfigWithBuiltinChart,
-  resolveChartRuntimeForRequest,
+  resolveSessionToolAccess,
+  resolveSessionSkill,
+  loadSessionSnapshot,
   resolveCrossChatToolResultTokenBudget,
   runCrossChatAgent,
   runSessionAgent,
@@ -33,11 +29,8 @@ import {
   createAiTranslate,
 } from '@openchatlab/node-runtime'
 import { getChatOverview } from '@openchatlab/core'
-import type { ChartAutoMode } from '@openchatlab/shared-types'
-import type { DataSnapshot } from '@openchatlab/node-runtime'
 import type { AgentStreamRequest } from '@openchatlab/http-routes'
 import { selectSessionToolDefs } from '@openchatlab/tools'
-import { buildSemanticSearchGuidance } from '@openchatlab/node-runtime'
 import { adaptToolsForAgent } from './tool-adapter'
 import { loadAssistantConfig } from './assistant-loader'
 import { createCliCrossChatTools } from './cross-chat-tool-adapter'
@@ -76,10 +69,6 @@ export function createCliRunAgentStream(
       entityRefs,
       chatType,
       locale,
-      assistantId,
-      skillId,
-      enableAutoSkill,
-      chartAutoMode,
       ownerInfo,
       mentionedMembers,
       thinkingLevel,
@@ -106,16 +95,6 @@ export function createCliRunAgentStream(
       return
     }
     const piModel = buildPiModel(llmConfig)
-    let assistantSystemPrompt: string | undefined
-    let assistantAllowedTools: string[] | undefined
-    if (assistantId) {
-      const assistantConfig = loadAssistantConfig(aiDataDir, assistantId)
-      if (assistantConfig?.systemPrompt) {
-        assistantSystemPrompt = assistantConfig.systemPrompt
-      }
-      assistantAllowedTools = assistantConfig?.allowedBuiltinTools
-    }
-
     const maxToolResultPercent = DEFAULT_CONTEXT_COMPRESSION_CONFIG.maxToolResultPercent ?? 50
     const contextWindow = piModel.contextWindow ?? 128000
     const maxToolResultTokens = Math.floor(contextWindow * (maxToolResultPercent / 100))
@@ -157,26 +136,11 @@ export function createCliRunAgentStream(
     }
 
     const db = (dbManager as any).open?.(sessionId)
-    const resolvedChartAutoMode: ChartAutoMode = chartAutoMode ?? 'suggest'
-    const chartRuntime = resolveChartRuntimeForRequest({
-      skillId,
-      userMessage,
-      locale,
-      assistantAllowedTools,
-      enableAutoDetection: enableAutoSkill === true,
-      chartAutoMode: resolvedChartAutoMode,
-    })
-    const isChartCapability = chartRuntime.isChartCapability
-    const autoSkillAllowedTools =
-      !skillId && enableAutoSkill && resolvedChartAutoMode !== 'explicit'
-        ? getAllowedBuiltinToolsForChartAutoSkill(assistantAllowedTools)
-        : assistantAllowedTools
+    const access = resolveSessionToolAccess(params, (id) => loadAssistantConfig(aiDataDir, id))
     const canSemanticSearch = !!db && !!semanticIndexService && (await semanticIndexService.canSearch(sessionId))
     const filteredToolDefs = selectSessionToolDefs({
-      allowedAnalysisTools: isChartCapability
-        ? (chartRuntime.allowedBuiltinTools ?? [])
-        : (autoSkillAllowedTools ?? null),
-      chartCoreTools: isChartCapability ? CHART_CAPABILITY_CORE_TOOLS : undefined,
+      allowedAnalysisTools: access.allowedTools ?? null,
+      chartCoreTools: access.chartSkill ? CHART_CAPABILITY_CORE_TOOLS : undefined,
       canSemanticSearch,
     })
 
@@ -197,52 +161,16 @@ export function createCliRunAgentStream(
         )
       : []
 
-    // 工具可用时向 system prompt 加简短引导，提示何时调用语义检索。
-    if (canSemanticSearch) {
-      assistantSystemPrompt = [assistantSystemPrompt, buildSemanticSearchGuidance(locale)].filter(Boolean).join('\n\n')
-    }
-
     const skillMgr = new SkillManager(aiDataDir)
     skillMgr.init()
-    const toolNames = agentTools.map((t: { name: string }) => t.name)
-
-    let resolvedSkillDef: { name: string; prompt: string } | undefined
-    let resolvedSkillMenu: string | undefined
-    if (isChartCapability) {
-      const def = chartRuntime.skillDef ?? getChartCapabilitySkill(locale ?? 'zh-CN')
-      resolvedSkillDef = { name: def.name, prompt: def.prompt }
-    } else if (skillId) {
-      const def = skillMgr.getSkillConfig(skillId)
-      if (def) resolvedSkillDef = { name: def.name, prompt: def.prompt }
-    } else if (enableAutoSkill) {
-      const baseMenu = skillMgr.getSkillMenu(chatType ?? 'group', toolNames)
-      const menu =
-        resolvedChartAutoMode === 'aggressive' ? buildSkillMenuWithBuiltinChart(baseMenu, locale, toolNames) : baseMenu
-      if (menu) resolvedSkillMenu = menu
-    }
-
-    if (resolvedSkillMenu) {
-      const activateSkillTool = createActivateSkillTool({
-        chatType: chatType ?? 'group',
-        allowedTools: toolNames,
-        coreToolNames: new Set<string>(CHART_CAPABILITY_CORE_TOOLS),
-        locale,
-        getSkillConfig: (id) =>
-          resolvedChartAutoMode === 'aggressive'
-            ? getSkillConfigWithBuiltinChart(id, locale, (skillConfigId) => skillMgr.getSkillConfig(skillConfigId))
-            : skillMgr.getSkillConfig(id),
-      })
-      agentTools.push(activateSkillTool as any)
-    }
-
-    let dataSnapshot: DataSnapshot | undefined
-    if (db) {
-      try {
-        dataSnapshot = createDataSnapshotFromOverview(getChatOverview(db, 10))
-      } catch {
-        // non-fatal
-      }
-    }
+    const { skillCtx, activateSkillTool } = resolveSessionSkill(params, access, skillMgr, {
+      allowedTools: agentTools.map((tool) => tool.name),
+      coreToolNames: new Set<string>(CHART_CAPABILITY_CORE_TOOLS),
+      includeBuiltinChart: access.chartAutoMode === 'aggressive',
+    })
+    if (activateSkillTool) agentTools.push(activateSkillTool)
+    const logger = getServerAiLogger() ?? undefined
+    const dataSnapshot = db ? await loadSessionSnapshot((limit) => getChatOverview(db, limit), logger) : undefined
 
     await runSessionAgent({
       userMessage,
@@ -250,17 +178,14 @@ export function createCliRunAgentStream(
       historyLeafMessageId,
       chatType,
       locale,
-      assistantSystemPrompt,
-      skillCtx: resolvedSkillDef
-        ? { skillDef: resolvedSkillDef }
-        : resolvedSkillMenu
-          ? { skillMenu: resolvedSkillMenu }
-          : undefined,
+      assistantSystemPrompt: access.assistantSystemPrompt,
+      canSemanticSearch,
+      skillCtx,
       tools: agentTools,
       piModel,
       apiKey: llmConfig.apiKey,
       t: createAiTranslate(locale),
-      logger: getServerAiLogger() ?? undefined,
+      logger,
       aiChatManager,
       onEvent,
       abortSignal,
@@ -268,7 +193,7 @@ export function createCliRunAgentStream(
       mentionedMembers,
       dataSnapshot,
       thinkingLevel: thinkingLevel as import('@openchatlab/core').ThinkingLevel | undefined,
-      chartAutoMode: resolvedChartAutoMode,
+      chartAutoMode: access.chartAutoMode,
     })
   }
 }
