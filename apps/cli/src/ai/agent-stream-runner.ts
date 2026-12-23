@@ -22,6 +22,7 @@ import {
   resolveSessionToolAccess,
   resolveSessionSkill,
   loadSessionSnapshot,
+  buildCrossChatToolContext,
   resolveCrossChatToolResultTokenBudget,
   runCrossChatAgent,
   runSessionAgent,
@@ -30,10 +31,9 @@ import {
 } from '@openchatlab/node-runtime'
 import { getChatOverview } from '@openchatlab/core'
 import type { AgentStreamRequest } from '@openchatlab/http-routes'
-import { selectSessionToolDefs } from '@openchatlab/tools'
+import { createCrossChatAgentToolAdapters, selectSessionToolDefs } from '@openchatlab/tools'
 import { adaptToolsForAgent } from './tool-adapter'
 import { loadAssistantConfig } from './assistant-loader'
-import { createCliCrossChatTools } from './cross-chat-tool-adapter'
 import { getServerAiLogger } from './logger'
 
 function getAiDir(dbManager: DatabaseManager): string {
@@ -105,7 +105,7 @@ export function createCliRunAgentStream(
         onEvent({ type: 'done', isFinished: true })
         return
       }
-      const tools = createCliCrossChatTools({
+      const context = buildCrossChatToolContext({
         analysisService: options.crossChatAnalysisService,
         sessionAdapter: options.sessionAdapter,
         locale,
@@ -116,6 +116,7 @@ export function createCliRunAgentStream(
         aiChatId,
         reportMemoryChange: (memoryId) => onEvent({ type: 'memory_change', memoryId }),
       })
+      const tools = createCrossChatAgentToolAdapters(context)
       await runCrossChatAgent({
         userMessage,
         entityRefs,

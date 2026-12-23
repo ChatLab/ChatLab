@@ -27,9 +27,11 @@ import {
   DEFAULT_CONTEXT_COMPRESSION_CONFIG,
   formatAIError,
   initTokenizer,
+  buildCrossChatToolContext,
   resolveCrossChatToolResultTokenBudget,
   runCrossChatAgent,
 } from '@openchatlab/node-runtime'
+import { createCrossChatAgentToolAdapters } from '@openchatlab/tools'
 import { getAllTools, SESSION_CORE_TOOL_NAMES } from './tools'
 import type { ToolContext } from './tools/types'
 import * as assistantManager from './assistant/manager'
@@ -40,7 +42,6 @@ import { getManager as getAIChatManager } from './chats'
 import { t } from '../i18n'
 import * as workerManager from '../worker/workerManager'
 import { buildPiModel, getProviderInfo, type LLMProvider } from './llm'
-import { createElectronCrossChatTools } from './cross-chat-tool-adapter'
 
 const DEFAULT_CONTEXT_WINDOW = 128000
 
@@ -113,7 +114,7 @@ export function createElectronRunAgentStream(
         onEvent({ type: 'error', error: { name: 'RuntimeError', message: 'Cross-chat analysis is unavailable' } })
         return
       }
-      const tools = createElectronCrossChatTools({
+      const context = buildCrossChatToolContext({
         analysisService: crossChatOptions.analysisService,
         sessionAdapter: crossChatOptions.sessionAdapter,
         locale,
@@ -124,6 +125,7 @@ export function createElectronRunAgentStream(
         aiChatId,
         reportMemoryChange: (memoryId) => onEvent({ type: 'memory_change', memoryId }),
       })
+      const tools = createCrossChatAgentToolAdapters(context)
       await runCrossChatAgent({
         userMessage,
         entityRefs,

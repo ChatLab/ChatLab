@@ -165,7 +165,7 @@ export function createCrossChatAgentToolAdapters(
       execute: async (
         _toolCallId: string,
         params: unknown,
-        signal: AbortSignal,
+        signal?: AbortSignal,
         onUpdate?: (update: { content: []; details: { progress: ToolProgress } }) => void
       ) =>
         executeToolForAgent(tool, params, {
