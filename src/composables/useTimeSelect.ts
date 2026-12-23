@@ -40,6 +40,7 @@ export function useTimeSelect(route: RouteLocationNormalizedLoaded, router: Rout
 
   /** 可选年份列表（由 TimeSelect 通过 emit 设置，群聊洞察视图需要） */
   const availableYears = ref<number[]>([])
+  const timeSelectVersion = ref(0)
   let lastNotifiedTimeRangeKey: string | null = null
 
   // ==================== 派生计算 ====================
@@ -121,7 +122,7 @@ export function useTimeSelect(route: RouteLocationNormalizedLoaded, router: Rout
     (val) => {
       if (!val || !currentSessionId.value) return
       // 重新挂载 TimeSelect 会生成等价的新对象；仍保存 UI 状态，但不重复取消和加载同一范围。
-      const timeRangeKey = `${currentSessionId.value}:${val.startTs}:${val.endTs}`
+      const timeRangeKey = `${currentSessionId.value}:${timeSelectVersion.value}:${val.startTs}:${val.endTs}`
       timeStateCache.set(currentSessionId.value, val.state)
       if (timeRangeKey === lastNotifiedTimeRangeKey) return
       lastNotifiedTimeRangeKey = timeRangeKey
@@ -148,6 +149,7 @@ export function useTimeSelect(route: RouteLocationNormalizedLoaded, router: Rout
     timeRangeValue,
     fullTimeRange,
     availableYears,
+    timeSelectVersion,
     // 派生计算
     timeFilter,
     timeFilterKey,

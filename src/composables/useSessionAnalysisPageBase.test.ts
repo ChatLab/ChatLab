@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { effectScope, nextTick, reactive, ref } from 'vue'
+import { effectScope, nextTick, reactive, ref, watch } from 'vue'
 import type { RouteLocationNormalizedLoaded, Router } from 'vue-router'
 import { MessageType } from '@/types/base'
 import type { DailyActivity, HourlyActivity, MemberActivity } from '@/types/analysis'
@@ -243,6 +243,75 @@ test('session loading coordinates required data, missing ranges, and non-analysi
 
   assert.equal(page.memberActivity.value[0]?.name, 'session-four')
   assert.equal(page.isLoading.value, false)
+})
+
+test('an append refreshes session details and analytics with the reinitialized selection, including unchanged dates', async (t) => {
+  await t.mock.module('@/utils', { namedExports: { formatLocalizedDate: () => '' } })
+  const { useSessionAnalysisPageBase } = await import('./useSessionAnalysisPageBase')
+  const start = new Date(2025, 11, 30).getTime() / 1000
+  const messages = [start, start + 86400]
+  registerAdapter('data', {
+    getSession: async () => ({ id: 'append', messageCount: messages.length }),
+    getMemberActivity: async (_id: string, filter: { endTs: number }) => [
+      { ...createMember('Alice'), messageCount: messages.filter((ts) => ts <= filter.endTs).length },
+    ],
+    getHourlyActivity: async () => [],
+    getDailyActivity: async () => [],
+    getMessageTypeDistribution: async () => [],
+  } as unknown as DataAdapter)
+  t.mock.method(console, 'warn', () => undefined)
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const page = scope.run(() =>
+    useSessionAnalysisPageBase({
+      route: reactive({ params: { id: 'append' }, query: {} }) as unknown as RouteLocationNormalizedLoaded,
+      router: { replace: async () => undefined } as unknown as Router,
+      currentSessionId: ref('append'),
+      selectSession: () => undefined,
+      defaultTab: 'insights',
+      validTabIds: ['insights'],
+    })
+  )!
+  const all = {
+    startTs: start,
+    endTs: messages[1],
+    displayLabel: 'All',
+    isFullRange: true,
+    state: { mode: 'recent', recentDays: 0 },
+  } as const
+  page.timeRangeValue.value = all
+  await flushPromises()
+  assert.equal(page.memberActivity.value[0].messageCount, 2)
+
+  // Model the picker emitting its resolved selection only when the page asks it to reload.
+  scope.run(() =>
+    watch(page.timeSelectVersion, () => {
+      const selection = page.timeRangeValue.value!
+      page.timeRangeValue.value = selection.isFullRange
+        ? { ...selection, endTs: Math.max(...messages) }
+        : { ...selection }
+    })
+  )
+  messages.push(start + 2 * 86400)
+  page.refreshAfterImport()
+  await flushPromises()
+  assert.equal(page.session.value?.messageCount, 3)
+  assert.equal(page.memberActivity.value[0].messageCount, 3)
+
+  const fixed = {
+    ...all,
+    isFullRange: false,
+    state: { mode: 'custom', customStart: '2025-12-30', customEnd: '2025-12-31' },
+  } as const
+  page.timeRangeValue.value = fixed
+  await flushPromises()
+  assert.equal(page.memberActivity.value[0].messageCount, 2)
+  messages.push(start + 1, start + 3 * 86400)
+  page.refreshAfterImport()
+  await flushPromises()
+  assert.equal(page.session.value?.messageCount, 5)
+  assert.equal(page.memberActivity.value[0].messageCount, 3)
+  assert.deepEqual(page.timeFilter.value, { startTs: start, endTs: start + 86400 })
 })
 
 test('returning to insights reuses unchanged analytics and reloads invalidated data', async (t) => {

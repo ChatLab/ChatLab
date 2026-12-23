@@ -79,6 +79,8 @@ const {
   initialTimeState,
   loadData,
   invalidateAnalysisData,
+  refreshAfterImport,
+  timeSelectVersion,
   handleTimeRangeInitialized,
 } = useSessionAnalysisPageBase({
   route,
@@ -127,6 +129,7 @@ const filteredMemberCount = computed(() => {
     <!-- Content -->
     <template v-if="session">
       <SessionAnalysisHeader
+        :key="timeSelectVersion"
         v-model:active-tab="activeTab"
         v-model:time-range-value="timeRangeValue"
         :title="session.name"
@@ -135,7 +138,7 @@ const filteredMemberCount = computed(() => {
         icon-class="bg-primary-600 text-white dark:bg-primary-500 dark:text-white"
         :tabs="tabs"
         :current-session-id="currentSessionId"
-        :initial-time-state="initialTimeState"
+        :initial-time-state="timeRangeValue?.state ?? initialTimeState"
         @open-incremental-import="showIncrementalImportModal = true"
         @open-member-management="showMemberManagementModal = true"
         @update:full-range="fullTimeRange = $event"
@@ -239,8 +242,7 @@ const filteredMemberCount = computed(() => {
       :session-name="session.name"
       @imported="
         () => {
-          loadData()
-          invalidateAnalysisData()
+          refreshAfterImport()
           sessionStore.loadSessions()
         }
       "

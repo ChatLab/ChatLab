@@ -78,16 +78,20 @@ export function useSessionAnalysisPageBase(options: UseSessionAnalysisPageBaseOp
     { immediate: true }
   )
 
-  const { timeRangeValue, fullTimeRange, availableYears, timeFilter, initialTimeState, resetTimeRange } = useTimeSelect(
-    route,
-    router,
-    {
-      activeTab,
-      isInitialLoad,
-      currentSessionId,
-      onTimeRangeChange: () => loadAnalysisData(),
-    }
-  )
+  const {
+    timeRangeValue,
+    fullTimeRange,
+    availableYears,
+    timeSelectVersion,
+    timeFilter,
+    initialTimeState,
+    resetTimeRange,
+  } = useTimeSelect(route, router, {
+    activeTab,
+    isInitialLoad,
+    currentSessionId,
+    onTimeRangeChange: () => loadAnalysisData(),
+  })
 
   function syncSession() {
     const id = route.params.id as string
@@ -149,6 +153,16 @@ export function useSessionAnalysisPageBase(options: UseSessionAnalysisPageBaseOp
   function invalidateAnalysisData() {
     loadedAnalysisScopeKey = null
     if (activeTabUsesOverviewAnalytics.value) void loadAnalysisData()
+  }
+
+  function refreshAfterImport() {
+    // Let TimeSelect resolve the current mode against the new bounds before loading analytics.
+    analysisLoadVersion++
+    loadedAnalysisScopeKey = null
+    abortAnalyticsRequests()
+    timeSelectVersion.value++
+    if (activeTabUsesOverviewAnalytics.value) isLoading.value = true
+    void loadData()
   }
 
   function handleTimeRangeInitialized(hasRange: boolean) {
@@ -260,6 +274,8 @@ export function useSessionAnalysisPageBase(options: UseSessionAnalysisPageBaseOp
     loadData,
     loadAnalysisData,
     invalidateAnalysisData,
+    refreshAfterImport,
+    timeSelectVersion,
     handleTimeRangeInitialized,
   }
 }
