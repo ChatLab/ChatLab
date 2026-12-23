@@ -1,6 +1,8 @@
 import {
   CHAT_DB_INDEXES,
   CHAT_DB_TABLES,
+  createMessageDedupState,
+  registerMessageAndCheckDuplicate,
   generateSessionIndex,
   normalizeSessionGapThreshold,
   getBrowserWordFrequency as queryBrowserWordFrequency,
@@ -150,7 +152,7 @@ const SUPPORTED_FORMATS: BrowserImportFormatInfo[] = [
 ]
 const SYSTEM_SENDER_ID = 'SYSTEM'
 const SYSTEM_MEMBER_NAME = '系统消息'
-const RESERVED_SYSTEM_SENDER_FORMATS = new Set(['chatlab', 'chatlab-jsonl'])
+const CHATLAB_FORMATS = new Set<string>([PARSER_FORMAT_IDS.CHATLAB, PARSER_FORMAT_IDS.CHATLAB_JSONL])
 
 export class BrowserSessionRuntime {
   private readonly catalog: BrowserSessionCatalog
@@ -200,15 +202,28 @@ export class BrowserSessionRuntime {
       onLog: options.onLog,
     })
     options.checkCancelled?.()
-    const usesReservedSystemSender = RESERVED_SYSTEM_SENDER_FORMATS.has(formatId)
+    const usesReservedSystemSender = CHATLAB_FORMATS.has(formatId)
+    const dedup = createMessageDedupState([], [], [], {
+      preserveFallbackMultiplicity: formatId === PARSER_FORMAT_IDS.WEFLOW,
+    })
+    let skippedInvalidTimestampCount = 0
+    let duplicateCount = 0
     const messages: BrowserImportParseResult['messages'] = []
     for (const message of parsed.messages) {
       const timestamp = normalizeImportTimestamp(message.timestamp)
-      if (timestamp === null) continue
+      if (timestamp === null) {
+        skippedInvalidTimestampCount++
+        continue
+      }
       const normalizedMessage = usesReservedSystemSender ? normalizeSystemMessage(message) : message
-      messages.push(timestamp === normalizedMessage.timestamp ? normalizedMessage : { ...normalizedMessage, timestamp })
+      const normalized =
+        timestamp === normalizedMessage.timestamp ? normalizedMessage : { ...normalizedMessage, timestamp }
+      if (registerMessageAndCheckDuplicate(normalized, dedup)) {
+        duplicateCount++
+        continue
+      }
+      messages.push(normalized)
     }
-    const skippedInvalidTimestampCount = parsed.messages.length - messages.length
     if (messages.length === 0) {
       throw new WebRuntimeError('EMPTY_IMPORT_FILE', 'The import file does not contain any messages')
     }
@@ -219,8 +234,14 @@ export class BrowserSessionRuntime {
         data: { formatId, skippedCount: skippedInvalidTimestampCount },
       })
     }
-    const parsedMembers = usesReservedSystemSender ? parsed.members.map(normalizeSystemMember) : parsed.members
-    const members = mergeInferredMembers(parsedMembers, messages)
+    if (duplicateCount > 0) {
+      options.onLog?.({
+        level: 'info',
+        message: 'Duplicate browser import messages skipped',
+        data: { formatId, duplicateCount },
+      })
+    }
+    const members = mergeInferredMembers(parsed, messages)
     const memberCount = usesReservedSystemSender
       ? members.filter((member) => member.platformId !== SYSTEM_SENDER_ID).length
       : members.length
@@ -546,17 +567,26 @@ function normalizeSystemMessage(
 }
 
 function mergeInferredMembers(
-  members: BrowserImportParseResult['members'],
+  parsed: BrowserImportParseResult,
   messages: BrowserImportParseResult['messages']
 ): BrowserImportParseResult['members'] {
-  const memberMap = new Map(members.map((member) => [member.platformId, member]))
+  // Only ChatLab files declare members who may never speak. Other parsers derive
+  // profiles (including avatars) from the unfiltered input.
+  const declared = CHATLAB_FORMATS.has(parsed.formatId)
+  const profiles = new Map(
+    parsed.members.map((member) => [member.platformId, declared ? normalizeSystemMember(member) : member])
+  )
+  const memberMap = declared ? profiles : new Map<string, BrowserImportParseResult['members'][number]>()
   for (const message of messages) {
     if (memberMap.has(message.senderPlatformId)) continue
-    memberMap.set(message.senderPlatformId, {
-      platformId: message.senderPlatformId,
-      accountName: message.senderAccountName,
-      groupNickname: message.senderGroupNickname,
-    })
+    memberMap.set(
+      message.senderPlatformId,
+      profiles.get(message.senderPlatformId) ?? {
+        platformId: message.senderPlatformId,
+        accountName: message.senderAccountName,
+        groupNickname: message.senderGroupNickname,
+      }
+    )
   }
   return Array.from(memberMap.values())
 }

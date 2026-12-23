@@ -197,16 +197,10 @@ function mapMembers(
     }))
   }
 
-  const fromHead = meta.membersFromHead === true
-  return members.map((member) => {
-    if (!fromHead) {
-      return {
-        platformId: member.platformId,
-        accountName: member.accountName,
-        groupNickname: optionalString(member.groupNickname),
-      }
-    }
-    return compact({
+  // ChatLab members derived by the parser can include senders from discarded messages.
+  if (meta.membersFromHead !== true) return []
+  return members.map((member) =>
+    compact({
       platformId: member.platformId,
       accountName: member.accountName,
       groupNickname: optionalString(member.groupNickname),
@@ -214,7 +208,7 @@ function mapMembers(
       avatar: optionalString(member.avatar),
       roles: member.roles?.map((role) => ({ id: role.id, name: optionalString(role.name) })) ?? undefined,
     })
-  })
+  )
 }
 
 function mapMessage(message: WasmNativeMessage, formatId: BrowserWasmFormatId): BrowserParsedMessage {

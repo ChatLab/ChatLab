@@ -3,6 +3,7 @@ import { describe, it } from 'node:test'
 import sqlite3InitModule, { type Database, type Sqlite3Static } from '@sqlite.org/sqlite-wasm'
 import type { DatabaseAdapter } from '@openchatlab/core'
 import { CHAT_DB_TABLES } from '@openchatlab/core'
+import { deduplicationJsonl, readMessages, retainedMessages } from '../../../../tests/fixtures/import-dedup.mts'
 import { SqliteWasmDatabaseAdapter } from '../sqlite/adapter'
 import type { WorkspaceDatabaseStage } from '../storage/workspace-database'
 import type { BrowserParseSource } from './chatlab-parser'
@@ -254,6 +255,25 @@ describe('BrowserSessionRuntime', () => {
     }
   })
 
+  it('excludes JSONL replays from messages, inferred members and the last activity time', async (t) => {
+    const database = new MemoryWorkspaceDatabase(await sqlite3InitModule())
+    t.after(() => database.dispose())
+    const runtime = new BrowserSessionRuntime(database, { createSessionId: () => 'replay' })
+    const result = await runtime.importSource(source('replay.jsonl', deduplicationJsonl()))
+    assert.equal(result.messageCount, retainedMessages.length)
+    assert.equal(result.skippedCount, 0)
+    const session = await runtime.getSession(result.sessionId)
+    assert.equal(session?.messageCount, retainedMessages.length)
+    assert.equal(session?.memberCount, 2)
+    assert.equal(session?.lastMessageTs, 102)
+    const db = database.getDatabase(sessionDatabaseFilename(result.sessionId))
+    assert.deepEqual(db?.prepare(readMessages).all(), retainedMessages)
+    assert.deepEqual(db?.prepare('SELECT platform_id FROM member ORDER BY platform_id').all(), [
+      { platform_id: 'alice' },
+      { platform_id: 'silent' },
+    ])
+  })
+
   it('canonicalizes reserved SYSTEM senders and excludes them from catalog member counts', async () => {
     const sqlite3 = await sqlite3InitModule()
     const database = new MemoryWorkspaceDatabase(sqlite3)
@@ -425,8 +445,8 @@ describe('BrowserSessionRuntime', () => {
           senderDisplayName: 'Alice',
           senderAvatarKey: 'alice',
         },
-        {
-          localId: 2,
+        ...[2, 4].map((localId) => ({
+          localId,
           createTime: '1704164646',
           type: '图片消息',
           content: '[图片]',
@@ -434,15 +454,15 @@ describe('BrowserSessionRuntime', () => {
           senderUsername: 'bob',
           senderDisplayName: 'Bob',
           senderAvatarKey: 'bob',
-        },
+        })),
         {
           localId: 3,
           createTime: null,
           type: '文本消息',
           content: 'invalid timestamp',
           isSend: 0,
-          senderUsername: 'alice',
-          senderDisplayName: 'Alice',
+          senderUsername: 'invalid-only',
+          senderDisplayName: 'Invalid',
         },
       ],
     })
@@ -463,7 +483,7 @@ describe('BrowserSessionRuntime', () => {
     assert.deepEqual(result, {
       sessionId: 'weflow-session',
       formatId: 'weflow',
-      messageCount: 2,
+      messageCount: 3,
       memberCount: 2,
       skippedCount: 1,
     })
@@ -488,6 +508,7 @@ describe('BrowserSessionRuntime', () => {
     const sessionDb = database.getDatabase(sessionDatabaseFilename('weflow-session'))
     assert.deepEqual(sessionDb?.prepare('SELECT sender_account_name, type, content FROM message ORDER BY id').all(), [
       { sender_account_name: 'Alice', type: 0, content: 'hello weflow' },
+      { sender_account_name: 'Bob', type: 1, content: '[图片]' },
       { sender_account_name: 'Bob', type: 1, content: '[图片]' },
     ])
     database.dispose()

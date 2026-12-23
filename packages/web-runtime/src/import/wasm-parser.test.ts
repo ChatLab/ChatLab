@@ -104,6 +104,24 @@ describe('browser Rust WASM parser', () => {
     assert.deepEqual(weflow, weflowTs)
   })
 
+  it('leaves ChatLab sender inference to the runtime when the file has no member list', async () => {
+    const message = { platformMessageId: 'replayed', timestamp: 1, type: 0, content: 'hello' }
+    const file = source('replay.json', {
+      chatlab: { version: '1' },
+      meta: { name: 'ChatLab', platform: 'wechat', type: 'group' },
+      messages: [
+        { ...message, sender: 'alice', accountName: 'Alice' },
+        { ...message, sender: 'duplicate-only', accountName: 'Duplicate' },
+      ],
+    })
+    const parsed = await parseBrowserImportSource(file, { formatId: 'chatlab', wasmLoader })
+    assert.deepEqual(parsed.members, [])
+    assert.deepEqual(
+      parsed,
+      await parseBrowserImportSource(file, { formatId: 'chatlab', wasmLoader: async () => null })
+    )
+  })
+
   it('falls back to TS when the strict Rust kernel rejects an off-spec ChatLab message', async () => {
     const logs: string[] = []
     const result = await parseBrowserImportSource(

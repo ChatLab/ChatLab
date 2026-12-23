@@ -6,6 +6,7 @@ import test from 'node:test'
 import Database from 'better-sqlite3'
 import { CHAT_DB_TABLES, generateSessionIndex, type DatabaseAdapter } from '@openchatlab/core'
 import { isNativeFormatAvailable } from '@openchatlab/parser'
+import { deduplicationJsonl, readMessages, retainedMessages } from '../../../../tests/fixtures/import-dedup.mts'
 import { BetterSqliteAdapter } from '../better-sqlite3-adapter'
 import { computeAndSetOverviewCache } from '../cache/session-cache'
 import {
@@ -618,6 +619,21 @@ test('streamingImport cleans a generated shuakami/qq-chat-exporter slim file whe
   const tempFilePath = fixture.getTempFilePath()
   assert.ok(tempFilePath)
   assert.equal(fs.existsSync(tempFilePath), false)
+})
+
+test('streamingImport keeps distinct IDs and replies and filters replays across JSONL batches', async (t) => {
+  const root = makeTempDir()
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const filePath = path.join(root, 'replay.jsonl')
+  fs.writeFileSync(filePath, deduplicationJsonl())
+  const dbPath = path.join(root, 'replay.db')
+  const result = await streamingImport(filePath, createImportDeps(dbPath), undefined, 'replay')
+  assert.equal(result.success, true)
+  assert.equal(result.diagnostics?.duplicateCount, 5001)
+  const db = new Database(dbPath, { readonly: true, nativeBinding })
+  t.after(() => db.close())
+  assert.deepEqual(db.prepare(readMessages).all(), retainedMessages)
+  assert.deepEqual(db.prepare('SELECT platform_id FROM member ORDER BY platform_id').pluck().all(), ['alice', 'silent'])
 })
 
 test('streamingImport applies incremental-equivalent deduplication on first import', async (t) => {
