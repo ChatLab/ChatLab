@@ -4,9 +4,7 @@ import {
   applyPreprocessingPipeline,
   batchSegmentWithFrequency,
   preprocessMessages,
-  createActivateSkillTool as sharedCreateActivateSkillTool,
   createChartSchemaGateState,
-  getSkillConfigWithBuiltinChart,
   wrapWithChartSchemaGate,
 } from '@openchatlab/node-runtime'
 import {
@@ -22,14 +20,13 @@ import {
 } from '@openchatlab/tools'
 import { t as i18nT } from '../../i18n'
 import { aiLogger } from '../logger'
-import { getSkillConfig } from '../skills/manager'
 import type { ToolContext } from './types'
 import { WorkerDataProvider } from './worker-data-provider'
 
 const runtimeManagedTools = new Set([SEMANTIC_SEARCH_TOOL_NAME, RETRIEVE_CHAT_EVIDENCE_TOOL_NAME])
 const regularTools = AGENT_TOOL_REGISTRY.filter((tool) => !runtimeManagedTools.has(tool.name))
 const coreTools = regularTools.filter((tool) => tool.category !== 'analysis')
-const CORE_TOOL_NAMES = new Set(coreTools.map((tool) => tool.name))
+export const SESSION_CORE_TOOL_NAMES = new Set(coreTools.map((tool) => tool.name))
 const sessionTools = [
   ...coreTools,
   ...regularTools.filter((tool) => tool.category === 'analysis'),
@@ -90,23 +87,4 @@ export function getAllTools(
       }),
   })
   return adapters.map((tool) => wrapWithChartSchemaGate(tool, state))
-}
-
-/**
- * 创建 activate_skill 元工具（AI 自选模式专用）
- * 委托给共享包的 createActivateSkillTool，注入 Electron 端的 getSkillConfig
- */
-export function createActivateSkillTool(
-  chatType: 'group' | 'private',
-  allowedTools?: string[],
-  locale: string = 'zh-CN'
-): AgentTool<any> {
-  return sharedCreateActivateSkillTool({
-    chatType,
-    allowedTools,
-    locale,
-    getSkillConfig: (id) =>
-      getSkillConfigWithBuiltinChart(id, locale, (skillConfigId) => getSkillConfig(skillConfigId)),
-    coreToolNames: CORE_TOOL_NAMES,
-  })
 }

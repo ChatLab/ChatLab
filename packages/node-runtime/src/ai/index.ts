@@ -136,7 +136,13 @@ export type {
 
 // Agent Core
 export type { AgentCoreOptions, AgentCoreEvent, AgentCoreResult, AgentTokenUsage, SimpleHistoryMessage } from './agent'
-export { runSessionAgent, type RunSessionAgentOptions } from './session-agent'
+export {
+  resolveSessionToolAccess,
+  resolveSessionSkill,
+  loadSessionSnapshot,
+  runSessionAgent,
+  type RunSessionAgentOptions,
+} from './session-agent'
 export type { AgentCompletionInfo } from './agent/turn'
 export { compressTurnHistory, validateAgentTarget } from './agent/turn-context'
 export { DEFAULT_MAX_TOOL_ROUNDS, createLlmRouteDecider, decideRequestRoute, runAgentCore } from './agent'
