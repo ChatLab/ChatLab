@@ -326,7 +326,7 @@ export function createElectronRunAgentStream(
     const context: ToolContext = {
       sessionId,
       aiChatId,
-      historyLeafMessageId: historyLeafMessageId ?? undefined,
+      historyLeafMessageId,
       timeFilter: params.timeFilter,
       maxMessagesLimit: params.maxMessagesLimit,
       ownerInfo,

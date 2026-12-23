@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import * as nodeRuntime from '../packages/node-runtime/src/index'
 import { runServerAgent } from '../apps/cli/src/ai/agent'
+import { createCliRunAgentStream } from '../apps/cli/src/ai/agent-stream-runner'
 import { runChatTurn } from '../apps/cli/src/ai/chat-command'
 import { AIChatManager } from '../packages/node-runtime/src/ai/chats'
 import { runCrossChatAgent } from '../packages/node-runtime/src/ai/cross-chat-agent'
@@ -14,7 +15,7 @@ import { createAiTranslate } from '../packages/node-runtime/src/ai/i18n'
 import type { LLMConfigStore } from '../packages/node-runtime/src/ai/llm-config-store'
 
 // Exercise the real Pi SSE parser and all Node entry points, without a real provider or user data.
-test('session and global agents surface truncated output instead of reporting successful completion', async (t) => {
+test('agent request history and output limits', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'chatlab-agent-output-limit-'))
   const manager = new AIChatManager(dir, { nativeBinding: process.env.CHATLAB_TEST_SQLITE_NATIVE_BINDING })
   const config = {
@@ -64,9 +65,59 @@ test('session and global agents surface truncated output instead of reporting su
       namedExports: { createElectronCrossChatTools: () => [] },
     })
     const { createElectronRunAgentStream } = await import('../apps/desktop/main/ai/agent-stream-runner')
-    const runDesktopAgent = createElectronRunAgentStream({
-      getDefaultAssistantConfig: () => config,
-    } as LLMConfigStore)
+    const llmConfigStore = { getDefaultAssistantConfig: () => config } as LLMConfigStore
+    const runDesktopAgent = createElectronRunAgentStream(llmConfigStore)
+    const runCliAgent = createCliRunAgentStream(
+      { pathProvider: { getAiDataDir: () => dir } } as unknown as nodeRuntime.DatabaseManager,
+      manager,
+      { llmConfigStore }
+    )
+
+    for (const [platform, run] of Object.entries({ Desktop: runDesktopAgent, 'CLI Web': runCliAgent })) {
+      await t.test(`${platform} distinguishes an edited first question from a continuation or a branch`, async (t) => {
+        const chat = manager.createAIChat('session-1', 'Edit', 'general_en')
+        manager.addMessage(chat.id, 'user', 'Original question')
+        const parent = manager.addMessage(chat.id, 'assistant', 'Original reply')
+        const userMessage = 'Explain what a chat assistant is. Do not query any data.'
+        type Message = { role: string; content: string | { text: string }[] }
+        const requests: string[][] = []
+        t.mock.method(globalThis, 'fetch', async (input: RequestInfo, init?: RequestInit) => {
+          const { messages }: { messages: Message[] } = await new Request(input, init).json()
+          requests.push(
+            messages
+              .filter((m) => m.role !== 'system')
+              .map(({ content }) => (typeof content === 'string' ? content : content.map((part) => part.text).join('')))
+          )
+          const chunk = { choices: [{ index: 0, delta: { content: 'Done' }, finish_reason: 'stop' }] }
+          return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+            headers: { 'Content-Type': 'text/event-stream' },
+          })
+        })
+        for (const historyLeafMessageId of [null, undefined, parent.id]) {
+          if (historyLeafMessageId === parent.id) {
+            manager.addMessage(chat.id, 'user', 'Later branch')
+            manager.addMessage(chat.id, 'assistant', 'Later reply')
+          }
+          await run(
+            {
+              sessionId: 'session-1',
+              aiChatId: chat.id,
+              userMessage,
+              locale: 'en-US',
+              chatType: 'private',
+              historyLeafMessageId,
+            },
+            () => undefined,
+            new AbortController().signal
+          )
+        }
+        assert.deepEqual(requests, [
+          [userMessage],
+          ['Original question', 'Original reply', userMessage],
+          ['Original question', 'Original reply', userMessage],
+        ])
+      })
+    }
 
     for (const kind of ['session', 'global', 'desktop session', 'CLI command'] as const) {
       for (const scenario of [
