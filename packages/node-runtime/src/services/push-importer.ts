@@ -8,21 +8,19 @@
 import * as fs from 'fs'
 import { DataDirCompatibilityError } from '../data-dir-compat'
 import {
+  createMessageDedupState,
+  generateFallbackMessageKey,
+  registerMessageAndCheckDuplicate,
   CHAT_DB_SCHEMA,
   generateSessionIndex,
   generateIncrementalSessionIndex,
   getSessionIndexStats,
+  type MessageDedupState,
 } from '@openchatlab/core'
 import type { DatabaseAdapter } from '@openchatlab/core'
 import type { DatabaseManager } from '../database-manager'
 import { writeParseResultToDb } from '../import'
 import { ImportInProgressError, withDataDirImportLock } from '../import/import-lock'
-import {
-  createMessageDedupState,
-  generateFallbackMessageKey,
-  registerMessageAndCheckDuplicate,
-  type MessageDedupState,
-} from '../import/message-deduplicator'
 import { appLogger } from '../logging/app-logger'
 import { isValidImportSessionId } from '../import/session-id'
 import { invalidateMemberMutationCaches } from './member-service'

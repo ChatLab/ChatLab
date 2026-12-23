@@ -6,6 +6,10 @@
  */
 
 import {
+  createMessageDedupState,
+  generateFallbackMessageKey,
+  hasUnmatchedFallbackOnlyMessage,
+  registerMessageAndCheckDuplicate,
   getCollidingPlatformIds,
   getCollidingPlatformIdsFromMessages,
   normalizePlatformId,
@@ -18,12 +22,6 @@ import {
   type MergedMessage,
 } from '@openchatlab/core'
 import { CHATLAB_FORMAT_VERSION } from '@openchatlab/shared-types'
-import {
-  createMessageDedupState,
-  generateFallbackMessageKey,
-  hasUnmatchedFallbackOnlyMessage,
-  registerMessageAndCheckDuplicate,
-} from '../import/message-deduplicator'
 
 export interface MergerInputMessage extends MergerMessage {
   platformMessageId?: string

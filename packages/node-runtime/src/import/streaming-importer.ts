@@ -12,8 +12,12 @@
 import type { DatabaseAdapter } from '@openchatlab/core'
 import {
   CHAT_DB_INDEXES,
+  createMessageDedupState,
+  normalizeImportContent,
+  registerMessageAndCheckDuplicate,
   generateSessionIndex as generateCoreSessionIndex,
   normalizeSessionGapThreshold,
+  type DedupMessage,
 } from '@openchatlab/core'
 import type { ParsedMember, ParsedMessage } from '@openchatlab/shared-types'
 import {
@@ -24,7 +28,6 @@ import {
   getPreprocessor,
   needsPreprocess,
   isNativeFormatAvailable,
-  PARSER_FORMAT_IDS,
   type ParsedMeta,
   type FormatFeature,
   type ParseProgress,
@@ -32,15 +35,7 @@ import {
 import * as fs from 'fs'
 import { performance } from 'node:perf_hooks'
 import { MessageBatchInserter, type MessageInsertRow } from './message-batch-inserter'
-import { createMessageDedupState, registerMessageAndCheckDuplicate, type DedupMessage } from './message-deduplicator'
-
-export function shouldPreserveFallbackMultiplicity(formatId: string, preserveJsonlOccurrences = false): boolean {
-  return (
-    formatId === PARSER_FORMAT_IDS.WEFLOW ||
-    formatId === PARSER_FORMAT_IDS.ECHOTRACE ||
-    (formatId === PARSER_FORMAT_IDS.CHATLAB_JSONL && preserveJsonlOccurrences)
-  )
-}
+import { normalizeSystemMemberName, shouldPreserveFallbackMultiplicity } from './file-import-policy'
 
 // ==================== Public interfaces ====================
 
@@ -143,9 +138,6 @@ export interface StreamImportDeps {
 
 const BATCH_COMMIT_SIZE = 50000
 const CHECKPOINT_INTERVAL = 200000
-const SYSTEM_SENDER_ID = 'SYSTEM'
-export const SYSTEM_MEMBER_NAME = '系统消息'
-const RESERVED_SYSTEM_SENDER_FORMATS = new Set(['chatlab', 'chatlab-jsonl'])
 
 interface ImportTimingContext {
   totalStartedAt: number
@@ -179,14 +171,6 @@ type CreateMessageSkipCounter =
 
 type PreparedCreateMessage = { message: DedupMessage } | { skipCounter: CreateMessageSkipCounter }
 
-export function normalizeSystemMemberName(
-  formatId: string,
-  platformId: string,
-  name: string | undefined
-): string | undefined {
-  return RESERVED_SYSTEM_SENDER_FORMATS.has(formatId) && platformId === SYSTEM_SENDER_ID ? SYSTEM_MEMBER_NAME : name
-}
-
 function prepareMessageForCreate(
   message: ParsedMessage,
   senderAccountName = message.senderAccountName
@@ -198,18 +182,13 @@ function prepareMessageForCreate(
   }
   if (message.type === undefined || message.type === null) return { skipCounter: 'skippedNoType' }
 
-  let content: string | null = null
-  if (message.content != null) {
-    content = typeof message.content === 'string' ? message.content : JSON.stringify(message.content)
-  }
-
   return {
     message: {
       platformMessageId: message.platformMessageId,
       timestamp: message.timestamp,
       senderPlatformId: message.senderPlatformId,
       type: message.type,
-      content,
+      content: normalizeImportContent(message.content),
       replyToMessageId: message.replyToMessageId,
     },
   }

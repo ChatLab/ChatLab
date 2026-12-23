@@ -10,10 +10,20 @@
 
 import type { DatabaseAdapter, PreparedStatement } from '@openchatlab/core'
 import {
+  applyPlatformMessageIdScope,
+  generateCandidateFallbackKey,
+  createMessageDedupState,
+  consumeExistingMessageMatch,
+  generateFallbackMessageKey,
+  registerMessageAndCheckDuplicate,
   generateSessionIndex,
   generateIncrementalSessionIndex,
   getSessionIndexStats,
   getSessionMeta,
+  type DedupMessage,
+  type ExistingMessageCandidate,
+  type ExistingMessageDedupState,
+  type MessageDedupState,
 } from '@openchatlab/core'
 import {
   streamParseFile,
@@ -23,20 +33,8 @@ import {
   type ParsedMessage,
   type StreamParseCallbacks,
 } from '@openchatlab/parser'
-import {
-  applyPlatformMessageIdScope,
-  createMessageDedupState,
-  generateFallbackMessageKey,
-  registerMessageAndCheckDuplicate,
-  type DedupMessage,
-  type MessageDedupState,
-} from './message-deduplicator'
-import {
-  normalizeSystemMemberName,
-  shouldPreserveFallbackMultiplicity,
-  SYSTEM_MEMBER_NAME,
-  type ImportProgressCallback,
-} from './streaming-importer'
+import { normalizeSystemMemberName, shouldPreserveFallbackMultiplicity, SYSTEM_MEMBER_NAME } from './file-import-policy'
+import type { ImportProgressCallback } from './streaming-importer'
 
 // ==================== Public interfaces ====================
 
@@ -110,13 +108,6 @@ export interface IncrementalImportDeps {
 
 const PLATFORM_ID_QUERY_CHUNK_SIZE = 500
 
-interface ExistingMessageCandidate {
-  type: number
-  content: string | null
-  reply_to_message_id: string | null
-  platform_message_id: string | null
-}
-
 /** Use of the existing rows that share one fingerprint during a cross-source append. */
 interface CrossSourceClaims {
   /** Stored rows still available for fingerprint matches after exact IDs take their own rows. */
@@ -129,12 +120,10 @@ interface ExistingMessageLookup {
   db: DatabaseAdapter
   maxMessageId: number
   hasFallbackOnlyMessages: boolean
-  consumedFallbackOnlyOccurrenceCounts: Map<string, number>
+  dedup: ExistingMessageDedupState
   crossSourceClaims: Map<string, CrossSourceClaims>
   /** Referenced source IDs and only the replies that might match a stored row. */
   pendingReplies: Map<string, ParsedMessage[]>
-  bridgedPlatformMessageIds: Set<string>
-  consumedFallbackOccurrenceCounts: Map<string, number>
   candidateStatement: PreparedStatement
   storedMessageStatement: PreparedStatement
   platformIdStatements: Map<number, PreparedStatement>
@@ -184,13 +173,15 @@ function createExistingMessageLookup(db: DatabaseAdapter): ExistingMessageLookup
     db,
     maxMessageId,
     hasFallbackOnlyMessages,
-    consumedFallbackOnlyOccurrenceCounts: new Map<string, number>(),
+    dedup: {
+      bridgedPlatformMessageIds: new Set(),
+      consumedFallbackOnlyOccurrenceCounts: new Map(),
+      consumedFallbackOccurrenceCounts: new Map(),
+    },
     crossSourceClaims: new Map<string, CrossSourceClaims>(),
     pendingReplies: new Map(),
-    bridgedPlatformMessageIds: new Set<string>(),
-    consumedFallbackOccurrenceCounts: new Map<string, number>(),
     candidateStatement: db.prepare(
-      `SELECT msg.type, msg.content, msg.reply_to_message_id, msg.platform_message_id
+      `SELECT msg.type, msg.content, msg.reply_to_message_id AS replyToMessageId, msg.platform_message_id AS platformMessageId
        FROM member m
        JOIN message msg ON msg.sender_id = m.id
        WHERE m.platform_id = ? AND msg.ts = ? AND msg.id <= ?
@@ -250,55 +241,6 @@ function getExistingCandidates(
   return rows
 }
 
-function candidateFallbackKey(message: DedupMessage, candidate: ExistingMessageCandidate): string {
-  return generateFallbackMessageKey({
-    timestamp: message.timestamp,
-    senderPlatformId: message.senderPlatformId,
-    type: candidate.type,
-    content: candidate.content,
-    replyToMessageId: candidate.reply_to_message_id ?? undefined,
-  })
-}
-
-function isExistingMessageDuplicate(
-  lookup: ExistingMessageLookup,
-  message: DedupMessage,
-  hasExactId: boolean,
-  candidateCache: CandidateCache,
-  preserveFallbackMultiplicity: boolean
-): boolean {
-  if (hasExactId || (message.platformMessageId && lookup.bridgedPlatformMessageIds.has(message.platformMessageId))) {
-    return true
-  }
-
-  const fallbackKey = generateFallbackMessageKey(message)
-  if (message.platformMessageId) {
-    if (!lookup.hasFallbackOnlyMessages) return false
-    const matchingFallbackOnlyCount = getExistingCandidates(lookup, message, candidateCache).filter(
-      (candidate) => !candidate.platform_message_id && candidateFallbackKey(message, candidate) === fallbackKey
-    ).length
-    const consumedCount = lookup.consumedFallbackOnlyOccurrenceCounts.get(fallbackKey) ?? 0
-    const matchesFallbackOnly = preserveFallbackMultiplicity
-      ? consumedCount < matchingFallbackOnlyCount
-      : consumedCount === 0 && matchingFallbackOnlyCount > 0
-    if (matchesFallbackOnly) {
-      lookup.consumedFallbackOnlyOccurrenceCounts.set(fallbackKey, consumedCount + 1)
-      lookup.bridgedPlatformMessageIds.add(message.platformMessageId)
-    }
-    return matchesFallbackOnly
-  }
-
-  const matchingCount = getExistingCandidates(lookup, message, candidateCache).filter(
-    (candidate) => candidateFallbackKey(message, candidate) === fallbackKey
-  ).length
-  if (!preserveFallbackMultiplicity) return matchingCount > 0
-
-  const consumedCount = lookup.consumedFallbackOccurrenceCounts.get(fallbackKey) ?? 0
-  if (consumedCount >= matchingCount) return false
-  lookup.consumedFallbackOccurrenceCounts.set(fallbackKey, consumedCount + 1)
-  return true
-}
-
 /**
  * Match an ID-bearing message from a different exporting account against the existing rows.
  *
@@ -315,11 +257,11 @@ function claimCrossSourceRow(
   hasExactId: boolean,
   candidateCache: CandidateCache
 ): ParsedMessage | null {
-  if (lookup.bridgedPlatformMessageIds.has(platformMessageId)) return null
+  if (lookup.dedup.bridgedPlatformMessageIds.has(platformMessageId)) return null
 
   if (hasExactId) {
     // Reserve the stored row even if this export edited the message or changed its reply target.
-    lookup.bridgedPlatformMessageIds.add(platformMessageId)
+    lookup.dedup.bridgedPlatformMessageIds.add(platformMessageId)
     if (!lookup.crossSourceClaims.size) return null
     const stored = lookup.storedMessageStatement.get(platformMessageId, lookup.maxMessageId) as
       | Omit<DedupMessage, 'platformMessageId'>
@@ -341,10 +283,10 @@ function claimCrossSourceRow(
     const availableIds = getExistingCandidates(lookup, message, candidateCache)
       .filter(
         (candidate) =>
-          !candidate.platform_message_id || !lookup.bridgedPlatformMessageIds.has(candidate.platform_message_id)
+          !candidate.platformMessageId || !lookup.dedup.bridgedPlatformMessageIds.has(candidate.platformMessageId)
       )
-      .filter((candidate) => candidateFallbackKey(message, candidate) === fallbackKey)
-      .map((candidate) => candidate.platform_message_id)
+      .filter((candidate) => generateCandidateFallbackKey(message, candidate) === fallbackKey)
+      .map((candidate) => candidate.platformMessageId)
     if (!availableIds.length) return message
     claims = { availableIds, unseen: [] }
     lookup.crossSourceClaims.set(fallbackKey, claims)
@@ -356,7 +298,7 @@ function claimCrossSourceRow(
     senderAccountName: message.senderAccountName,
     senderGroupNickname: message.senderGroupNickname,
   })
-  lookup.bridgedPlatformMessageIds.add(platformMessageId)
+  lookup.dedup.bridgedPlatformMessageIds.add(platformMessageId)
   return null
 }
 
@@ -418,7 +360,7 @@ function deferCrossSourceReply(lookup: ExistingMessageLookup, message: ParsedMes
   lookup.pendingReplies.set(target, replies)
   // Even an ID-bearing reply can have a different ID in the other owner's export.
   const mayMatch = getExistingCandidates(lookup, message, cache).some(
-    (row) => row.reply_to_message_id && row.type === message.type && (row.content || null) === (message.content || null)
+    (row) => row.replyToMessageId && row.type === message.type && (row.content || null) === (message.content || null)
   )
   if (!mayMatch) return false
   replies.push(message)
@@ -442,10 +384,24 @@ function resolveNewMessage(
     const claimed = claimCrossSourceRow(lookup, message, message.platformMessageId, hasExactId, candidateCache)
     if (!claimed) return onResolved(null)
     newMessage = claimed
-  } else if (
-    isExistingMessageDuplicate(lookup, message, hasExactId, candidateCache, incomingState.preserveFallbackMultiplicity)
-  ) {
-    return onResolved(null)
+  } else {
+    const id = message.platformMessageId
+    const hasMatchingId = hasExactId || (!!id && lookup.dedup.bridgedPlatformMessageIds.has(id))
+    const candidates =
+      hasMatchingId || (id && !lookup.hasFallbackOnlyMessages)
+        ? []
+        : getExistingCandidates(lookup, message, candidateCache)
+    if (
+      consumeExistingMessageMatch(
+        message,
+        lookup.dedup,
+        hasMatchingId,
+        candidates,
+        incomingState.preserveFallbackMultiplicity
+      )
+    ) {
+      return onResolved(null)
+    }
   }
   onResolved(registerMessageAndCheckDuplicate(newMessage, incomingState) ? null : newMessage)
 }

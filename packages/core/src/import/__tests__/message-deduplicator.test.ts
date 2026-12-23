@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createMessageDedupState, registerMessageAndCheckDuplicate, type DedupMessage } from './message-deduplicator'
+import { createMessageDedupState, registerMessageAndCheckDuplicate, type DedupMessage } from '../message-deduplicator'
 
 const baseMessage: Omit<DedupMessage, 'platformMessageId'> = {
   timestamp: 1780330832,
