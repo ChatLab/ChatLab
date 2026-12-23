@@ -15,7 +15,7 @@ function source(name: string, content: string, type = 'application/json'): Brows
 }
 
 describe('ChatLab browser parser', () => {
-  it('detects and parses ChatLab JSON while inferring unlisted senders', async () => {
+  it('keeps declared ChatLab members separate from unlisted senders until import', async () => {
     const file = source(
       'fixture.json',
       JSON.stringify({
@@ -50,7 +50,7 @@ describe('ChatLab browser parser', () => {
     })
     assert.deepEqual(
       parsed.members.map((member) => member.platformId),
-      ['alice', 'bob']
+      ['alice']
     )
     assert.equal(parsed.messages.length, 2)
     assert.deepEqual(parsed.messages[0], {

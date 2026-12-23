@@ -136,7 +136,7 @@ async function parseJson(content: string, options: ParseChatLabSourceOptions): P
   return {
     formatId: 'chatlab',
     meta,
-    members: mergeInferredMembers(explicitMembers, messages),
+    members: explicitMembers,
     messages,
   }
 }
@@ -210,7 +210,7 @@ async function parseJsonl(content: string, options: ParseChatLabSourceOptions): 
   return {
     formatId: 'chatlab-jsonl',
     meta,
-    members: mergeInferredMembers(members, messages),
+    members,
     messages,
   }
 }
@@ -269,22 +269,6 @@ function parseMessage(value: unknown, path: string): BrowserParsedMessage {
   if (platformMessageId !== undefined) message.platformMessageId = platformMessageId
   if (replyToMessageId !== undefined) message.replyToMessageId = replyToMessageId
   return message
-}
-
-function mergeInferredMembers(
-  explicitMembers: BrowserParsedMember[],
-  messages: BrowserParsedMessage[]
-): BrowserParsedMember[] {
-  const byId = new Map(explicitMembers.map((member) => [member.platformId, member]))
-  for (const message of messages) {
-    if (byId.has(message.senderPlatformId)) continue
-    byId.set(message.senderPlatformId, {
-      platformId: message.senderPlatformId,
-      accountName: message.senderAccountName,
-      groupNickname: message.senderGroupNickname,
-    })
-  }
-  return [...byId.values()]
 }
 
 function firstMeaningfulLine(content: string): string | undefined {
