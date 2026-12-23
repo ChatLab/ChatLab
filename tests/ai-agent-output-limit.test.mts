@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import * as nodeRuntime from '../packages/node-runtime/src/index'
-import { runServerAgent } from '../apps/cli/src/ai/agent'
 import { createCliRunAgentStream } from '../apps/cli/src/ai/agent-stream-runner'
 import { runChatTurn } from '../apps/cli/src/ai/chat-command'
 import { AIChatManager } from '../packages/node-runtime/src/ai/chats'
@@ -114,6 +113,26 @@ test('agent planning, request history and output limits', async (t) => {
       assert.equal(canSearch.mock.callCount(), 0)
       assert.equal(getChatOverview.mock.callCount(), 0)
     })
+
+    await t.test(
+      'global analysis must not answer from an empty history when reading the conversation fails',
+      async (t) => {
+        const chat = manager.createGlobalAIChat('History failure', 'general_en')
+        t.mock.method(manager, 'getHistoryForAgent', () => {
+          throw new Error('history unavailable')
+        })
+        const fetch = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 400 }))
+        await assert.rejects(
+          runCliAgent(
+            { aiChatId: chat.id, chatKind: 'global', historyLeafMessageId: null, userMessage: 'Continue' },
+            () => undefined,
+            new AbortController().signal
+          ),
+          /history unavailable/
+        )
+        assert.equal(fetch.mock.callCount(), 0)
+      }
+    )
 
     for (const [platform, run] of Object.entries({ Desktop: runDesktopAgent, 'CLI Web': runCliAgent })) {
       for (const chatKind of ['session', 'global'] as const) {
@@ -307,15 +326,15 @@ test('agent planning, request history and output limits', async (t) => {
                 dbManager: { open: () => ({}) } as never,
                 pathProvider: {} as never,
                 aiChatManager: manager,
-                createRunAgentStream: () => async (_params, onEvent) => {
-                  await runServerAgent({
-                    ...common,
-                    llmConfig: config,
-                    onEvent: (event) => {
+                createRunAgentStream: () => async (params, onEvent, signal) => {
+                  await runCliAgent(
+                    params,
+                    (event) => {
                       common.onEvent(event)
                       onEvent(event)
                     },
-                  })
+                    signal
+                  )
                 },
               }
             )
@@ -334,7 +353,11 @@ test('agent planning, request history and output limits', async (t) => {
               new AbortController().signal
             )
           } else {
-            await runServerAgent({ ...common, llmConfig: config })
+            await runCliAgent(
+              { ...common, sessionId: 'session-1', chatType: 'private' },
+              common.onEvent,
+              new AbortController().signal
+            )
           }
 
           assert.equal(
