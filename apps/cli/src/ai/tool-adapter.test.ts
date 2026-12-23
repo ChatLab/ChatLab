@@ -1,9 +1,9 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { adaptToolsForAgent } from './tool-adapter'
-import type { ToolDefinition } from '@openchatlab/tools'
+import { searchMessagesTool, recentMessagesTool, type ToolDefinition } from '@openchatlab/tools'
 import type { ChartPayload, DatabaseAdapter } from '@openchatlab/core'
-import { CHART_SCHEMA_REQUIRED_MESSAGE } from '@openchatlab/node-runtime'
+import { CHART_SCHEMA_REQUIRED_MESSAGE, initTokenizer } from '@openchatlab/node-runtime'
 
 const chart: ChartPayload = {
   version: 1,
@@ -122,6 +122,30 @@ describe('adaptToolsForAgent', () => {
     assert.ok(text.includes('total: 2'))
     assert.ok(text.includes('hello world'))
     assert.ok(text.includes('hi there'))
+  })
+
+  it('retains the most relevant search hits and the newest recent messages under a small budget', async () => {
+    await initTokenizer()
+    const rawMessages = Array.from({ length: 30 }, (_, index) => ({
+      id: index + 1,
+      senderName: 'User' + index,
+      content: `item-${index}-text`,
+      timestamp: 1710000000 + index * 200,
+    }))
+    const adapters = adaptToolsForAgent(
+      [searchMessagesTool, recentMessagesTool].map((tool) => ({
+        ...tool,
+        handler: () => ({ content: '', rawMessages }),
+      })),
+      () => ({ db: {} as DatabaseAdapter, sessionId: 'session-1' }),
+      { maxToolResultTokens: 300 }
+    )
+    for (const adapter of adapters) {
+      const result = await adapter.execute('call', {})
+      const text = result.content[0].text
+      assert.equal(text.includes('item-0-text'), adapter.name === 'search_messages')
+      assert.equal(text.includes('item-29-text'), adapter.name === 'get_recent_messages')
+    }
   })
 
   it('bridges shared tool progress to Pi tool updates', async () => {

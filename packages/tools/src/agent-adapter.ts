@@ -1,6 +1,16 @@
-import { CROSS_CHAT_AGENT_TOOL_REGISTRY } from './registry'
+import { normalizeBuiltinToolNames } from '@openchatlab/core'
+import { AGENT_TOOL_REGISTRY, CROSS_CHAT_AGENT_TOOL_REGISTRY, SEMANTIC_SEARCH_TOOL_NAME } from './registry'
 import { getLocalizedToolMetadata } from './tool-metadata'
-import type { CrossChatToolExecutionContext, JsonSchema, ToolDefinition, ToolProgress, ToolResult } from './types'
+import type {
+  CrossChatToolExecutionContext,
+  JsonSchema,
+  ToolDefinition,
+  ToolProgress,
+  ToolResult,
+  ToolExecutionContext,
+  RawMessage,
+  TruncationStrategy,
+} from './types'
 
 interface AgentToolParameters {
   type: 'object'
@@ -65,6 +75,75 @@ export async function executeToolForAgent<TContext>(
     const message = error instanceof Error ? error.message : String(error)
     return { content: [{ type: 'text', text: `Error: ${message}` }], details: null, isError: true }
   }
+}
+
+interface SessionToolSelection {
+  /** null leaves analysis unrestricted, an empty list allows only core tools. */
+  allowedAnalysisTools: readonly string[] | null
+  chartCoreTools?: readonly string[]
+  canSemanticSearch: boolean
+}
+
+/** Filter in the input order so each host keeps its existing model request. */
+export function selectSessionToolDefs(
+  { allowedAnalysisTools, chartCoreTools, canSemanticSearch }: SessionToolSelection,
+  definitions: readonly ToolDefinition[] = AGENT_TOOL_REGISTRY
+): ToolDefinition[] {
+  const allowed = allowedAnalysisTools === null ? null : new Set(normalizeBuiltinToolNames(allowedAnalysisTools))
+  return definitions.filter((tool) => {
+    if (tool.name === SEMANTIC_SEARCH_TOOL_NAME && !canSemanticSearch) return false
+    if (tool.category !== 'analysis') return !chartCoreTools || chartCoreTools.includes(tool.name)
+    if (chartCoreTools && (tool.name === 'execute_sql' || !allowed)) return false
+    return !allowed || allowed.has(tool.name)
+  })
+}
+
+interface SessionToolAdapterOptions {
+  locale?: string
+  createContext: (signal?: AbortSignal) => ToolExecutionContext
+  preprocess: (
+    input: {
+      rawMessages: RawMessage[]
+      extraDetails: Record<string, unknown>
+      truncationStrategy: TruncationStrategy
+    },
+    context: ToolExecutionContext
+  ) => { text: string; details: unknown }
+}
+
+export function createSessionAgentToolAdapters(tools: ToolDefinition[], options: SessionToolAdapterOptions) {
+  return tools.map((tool) => {
+    const { description, inputSchema } = getLocalizedToolMetadata(tool, options.locale)
+    return {
+      name: tool.name,
+      label: tool.name,
+      description,
+      parameters: toAgentToolParameters(inputSchema),
+      executionMode: tool.executionMode,
+      async execute(
+        _id: string,
+        params: unknown,
+        signal?: AbortSignal,
+        onUpdate?: (update: { content: []; details: { progress: ToolProgress } }) => void
+      ): Promise<AgentToolExecutionResult> {
+        const context = options.createContext(signal)
+        context.reportProgress = (progress) => onUpdate?.({ content: [], details: { progress } })
+        const result = await executeToolForAgent(tool, params, context)
+        const details = result.details as Record<string, unknown> | null
+        if (!Array.isArray(details?.rawMessages)) return result
+        const { rawMessages, ...extraDetails } = details
+        const processed = options.preprocess(
+          {
+            rawMessages,
+            extraDetails,
+            truncationStrategy: tool.truncationStrategy ?? 'keep_last',
+          },
+          context
+        )
+        return { content: [{ type: 'text', text: processed.text }], details: processed.details }
+      },
+    }
+  })
 }
 
 /** Desktop 与 CLI Web 共用同一套跨会话工具装配，避免平台 wrapper 漏注册或产生 schema 漂移。 */

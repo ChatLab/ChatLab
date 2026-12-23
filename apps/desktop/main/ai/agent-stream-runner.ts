@@ -5,6 +5,7 @@
 
 import type {
   AgentStreamChunk,
+  DataSnapshot,
   SkillContext,
   AgentCompletionInfo,
   LLMConfigStore,
@@ -260,7 +261,7 @@ export function createElectronRunAgentStream(
     const maxToolResultPercent = DEFAULT_CONTEXT_COMPRESSION_CONFIG.maxToolResultPercent ?? 50
     const maxToolResultTokens = Math.floor(resolvedContextWindow * (maxToolResultPercent / 100))
 
-    let dataSnapshot: ToolContext['dataSnapshot'] | undefined
+    let dataSnapshot: DataSnapshot | undefined
     try {
       dataSnapshot = createDataSnapshotFromOverview(await workerManager.getChatOverview(sessionId, 10))
     } catch (error) {
@@ -270,17 +271,13 @@ export function createElectronRunAgentStream(
     if (abortSignal.aborted) return
     const context: ToolContext = {
       sessionId,
-      aiChatId,
-      historyLeafMessageId,
       timeFilter: params.timeFilter,
       maxMessagesLimit: params.maxMessagesLimit,
       ownerInfo,
-      mentionedMembers,
       locale: locale ?? 'zh-CN',
       preprocessConfig: params.preprocessConfig as ToolContext['preprocessConfig'],
       semanticIndexService,
       maxToolResultTokens,
-      dataSnapshot,
       abortSignal,
     }
 
@@ -307,7 +304,7 @@ export function createElectronRunAgentStream(
     const allowedTools = assistantConfig?.allowedBuiltinTools
     let tools
     try {
-      tools = await getAllTools(context, allowedTools)
+      tools = getAllTools(context, allowedTools, canSemanticSearch)
       if (skillCtx?.skillMenu && !skillCtx.skillDef) {
         tools.push(createActivateSkillTool(chatType ?? 'group', allowedTools, locale))
       }
