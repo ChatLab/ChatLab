@@ -4,6 +4,18 @@ import { checkAndCompress, createCompressionLlmAdapter, DEFAULT_CONTEXT_COMPRESS
 import type { EventHandlerConfig } from './event-handler'
 import type { AgentCoreOptions, SimpleHistoryMessage } from './types'
 
+export function validateAgentTarget(
+  manager: AIChatManager,
+  {
+    aiChatId,
+    chatKind = 'session',
+    sessionId,
+  }: { aiChatId: string; chatKind?: 'session' | 'global'; sessionId?: string }
+): boolean {
+  const chat = manager.getAIChat(aiChatId)
+  return chat?.kind === chatKind && (chatKind === 'global' || chat.sessionId === sessionId)
+}
+
 export interface TurnHistoryOptions extends Pick<AgentCoreOptions, 'piModel' | 'apiKey' | 'abortSignal'> {
   aiChatId: string
   aiChatManager: AIChatManager
@@ -24,7 +36,12 @@ export async function compressTurnHistory(
     aiChatId,
     DEFAULT_CONTEXT_COMPRESSION_CONFIG,
     systemPrompt,
-    createCompressionLlmAdapter({ piModel, apiKey, onCompressing }),
+    createCompressionLlmAdapter({
+      piModel,
+      apiKey,
+      onCompressing,
+      onError: (error) => logger?.warn('Compression', 'LLM compression attempt failed', error),
+    }),
     aiChatManager,
     logger,
     { signal: abortSignal }

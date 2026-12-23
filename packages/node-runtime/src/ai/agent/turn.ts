@@ -1,4 +1,5 @@
 import type { Message } from '@earendil-works/pi-ai'
+import type { streamSimple } from '../pi-runtime'
 import { formatAIError } from '../error-formatter'
 import { runAgentCore } from './core'
 import type { AiLogger } from '../ai-logger'
@@ -15,7 +16,7 @@ interface TurnPlanOptions extends Pick<AgentCoreOptions, 'piModel' | 'apiKey' | 
 
 type TurnPlanResult = { aborted: true } | { aborted: false; systemPrompt: string }
 
-export async function resolveTurnPlan(input: PlannerInput, options: TurnPlanOptions): Promise<TurnPlanResult> {
+async function resolveTurnPlan(input: PlannerInput, options: TurnPlanOptions): Promise<TurnPlanResult> {
   const { piModel, apiKey, systemPrompt, abortSignal, onEvent, logger } = options
   if (abortSignal?.aborted) return { aborted: true }
 
@@ -70,7 +71,22 @@ export async function resolveTurnPlan(input: PlannerInput, options: TurnPlanOpti
   return { aborted: false, systemPrompt: `${systemPrompt}\n\n${buildPlanGuidance(plan)}` }
 }
 
+export interface AgentCompletionInfo {
+  stopReason: AgentCoreResult['stopReason']
+  provider?: string
+  model?: string
+  api?: string
+}
+
+export interface TurnDiagnostics {
+  streamFn: typeof streamSimple
+  onConvertToLlm?: AgentCoreOptions['onConvertToLlm']
+  statusBeforeError: boolean
+  formatError: (error: unknown, completion?: AgentCompletionInfo) => { error: unknown; isFinished?: boolean }
+}
+
 interface TurnEvents {
+  diagnostics?: TurnDiagnostics
   handler: AgentEventHandler
   onEvent: TurnPlanOptions['onEvent']
 }
@@ -90,22 +106,36 @@ type TurnOutcome =
   | { kind: 'returned'; result: AgentCoreResult }
   | { kind: 'exception'; error: unknown }
 
-export function finishTurn({ handler, onEvent }: TurnEvents, outcome: TurnOutcome, messages: Message[] = []): void {
+export function finishTurn(
+  { handler, onEvent, diagnostics }: TurnEvents,
+  outcome: TurnOutcome,
+  messages: Message[] = []
+): void {
   const result = outcome.kind === 'returned' ? outcome.result : undefined
   if (outcome.kind === 'aborted') {
     handler.emitStatus('aborted', messages, { force: true })
   } else if (outcome.kind === 'exception' || result?.error) {
     const error = outcome.kind === 'exception' ? outcome.error : outcome.result.error
-    const chunk: AgentStreamChunk = {
-      type: 'error',
-      error: {
-        name: result?.stopReason === 'length' ? 'OutputLimitError' : 'AgentError',
-        message: formatAIError(error),
-      },
+    let chunk: AgentStreamChunk
+    if (diagnostics) {
+      const last = result?.finalMessages.findLast((message) => message.role === 'assistant')
+      const completion = result
+        ? { stopReason: result.stopReason, provider: last?.provider, model: last?.model, api: last?.api }
+        : undefined
+      chunk = { type: 'error', ...diagnostics.formatError(error, completion) }
+    } else {
+      chunk = {
+        type: 'error',
+        error: {
+          name: result?.stopReason === 'length' ? 'OutputLimitError' : 'AgentError',
+          message: formatAIError(error),
+        },
+      }
     }
-    if (outcome.kind === 'returned') onEvent(chunk)
+    const statusFirst = outcome.kind === 'exception' || diagnostics?.statusBeforeError
+    if (!statusFirst) onEvent(chunk)
     handler.emitStatus('error', messages, { force: true })
-    if (outcome.kind === 'exception') onEvent(chunk)
+    if (statusFirst) onEvent(chunk)
   } else {
     handler.emitStatus('completed', messages, { force: true })
   }
@@ -146,9 +176,11 @@ export async function runAgentTurn(options: AgentTurnOptions): Promise<void> {
         logger,
         steerMessage,
         thinkingLevel,
+        streamFn: options.diagnostics?.streamFn,
         ...options.getCoreContext(),
         onConvertToLlm: (filtered) => {
           messages = filtered
+          options.diagnostics?.onConvertToLlm?.(filtered)
         },
         onEvent: (event) => handler.handleCoreEvent(event, messages),
       })

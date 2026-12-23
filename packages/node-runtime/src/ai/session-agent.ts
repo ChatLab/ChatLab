@@ -3,7 +3,7 @@ import { getChartPlannerCapabilityForMessage, shouldUseChartCapabilityForMessage
 import { AgentEventHandler, type EventHandlerContext } from './agent/event-handler'
 import { buildSystemPrompt, type BuildSystemPromptOptions } from './agent/prompt-builder'
 import { compressTurnHistory, readTurnHistory, type TurnHistoryOptions } from './agent/turn-context'
-import { finishTurn, runAgentTurn } from './agent/turn'
+import { finishTurn, runAgentTurn, type TurnDiagnostics } from './agent/turn'
 import type { AgentCoreOptions } from './agent/types'
 import { initTokenizer } from './tokenizer'
 
@@ -14,6 +14,10 @@ export interface RunSessionAgentOptions extends TurnHistoryOptions, BuildSystemP
   chartAutoMode?: ChartAutoMode
   isExplicitChartSkill?: boolean
   eventHandlerContext?: EventHandlerContext
+  assistantSummary?: string
+  diagnostics?: TurnDiagnostics
+  /** An entry point that already compressed with the assistant prompt reads history after planning. */
+  historyMode?: 'read-after-planning' | 'compress-and-read'
 }
 
 export async function runSessionAgent(options: RunSessionAgentOptions): Promise<void> {
@@ -38,10 +42,11 @@ export async function runSessionAgent(options: RunSessionAgentOptions): Promise<
   await initTokenizer()
   const systemPrompt = buildSystemPrompt(options)
   const handler = new AgentEventHandler({ onChunk: onEvent, context: options.eventHandlerContext ?? {}, systemPrompt })
-  await compressTurnHistory(options, systemPrompt, () => handler.emitStatus('compressing', []))
+  const deferredHistory = options.historyMode === 'read-after-planning'
+  if (!deferredHistory) await compressTurnHistory(options, systemPrompt, () => handler.emitStatus('compressing', []))
   if (abortSignal?.aborted) return finishTurn({ handler, onEvent }, { kind: 'aborted' })
 
-  const history = readTurnHistory(options, 'session')
+  const history = deferredHistory ? undefined : readTurnHistory(options, 'session')
   const effectiveTools =
     chartAutoMode === 'explicit' && !options.isExplicitChartSkill && !shouldUseChartCapabilityForMessage(userMessage)
       ? tools.filter((tool) => tool.name !== 'render_chart')
@@ -58,6 +63,7 @@ export async function runSessionAgent(options: RunSessionAgentOptions): Promise<
     logger,
     systemPrompt,
     providerSessionId: aiChatId,
+    diagnostics: options.diagnostics,
     tools: effectiveTools,
     thinkingLevel,
     steerMessage: t('ai.agent.answerWithoutTools', { lng: locale }),
@@ -68,8 +74,12 @@ export async function runSessionAgent(options: RunSessionAgentOptions): Promise<
       dataSnapshot,
       availableTools,
       availableCapabilities: chart ? [chart] : [],
+      assistantSummary: options.assistantSummary,
       skillSummary: skillCtx?.skillDef?.name ?? (skillCtx?.skillMenu ? 'auto_skill_menu' : undefined),
     },
-    getCoreContext: () => ({ history, onDebugContext: aiChatManager.getDebugContextHandler(aiChatId) }),
+    getCoreContext: () => ({
+      history: history ?? readTurnHistory(options, 'session'),
+      onDebugContext: aiChatManager.getDebugContextHandler(aiChatId),
+    }),
   })
 }
