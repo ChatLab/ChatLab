@@ -34,8 +34,17 @@ test('agent planning, request history and output limits', async (t) => {
         getHistoryForAgent: manager.getHistoryForAgent.bind(manager),
       },
     })
+    const findModelDefinition = (_provider: string, model: string) =>
+      model === 'small-window' ? { contextWindow: 1000 } : null
     await t.mock.module('../apps/desktop/main/ai/llm', {
-      namedExports: { buildPiModel, findModelDefinition: () => null, getProviderInfo: () => null },
+      namedExports: {
+        buildPiModel: (input: typeof config) => ({
+          ...buildPiModel(input),
+          ...findModelDefinition(input.provider, input.model),
+        }),
+        findModelDefinition,
+        getProviderInfo: () => null,
+      },
     })
     await t.mock.module('../apps/desktop/main/ai/logger', {
       namedExports: {
@@ -55,8 +64,9 @@ test('agent planning, request history and output limits', async (t) => {
     await t.mock.module('../apps/desktop/main/ai/skills/manager', {
       namedExports: { getSkillConfig: () => null, getSkillMenu: () => '' },
     })
+    const getChatOverview = t.mock.fn(async () => null)
     await t.mock.module('../apps/desktop/main/worker/workerManager', {
-      namedExports: { getChatOverview: async () => null },
+      namedExports: { getChatOverview },
     })
     const { createElectronRunAgentStream } = await import('../apps/desktop/main/ai/agent-stream-runner')
     const llmConfigStore = { getDefaultAssistantConfig: () => config } as LLMConfigStore
@@ -76,6 +86,34 @@ test('agent planning, request history and output limits', async (t) => {
         crossChatAnalysisService: crossChat.analysisService,
       }
     )
+
+    await t.test('Desktop stops before reading session data after compression cancellation', async (t) => {
+      const controller = new AbortController()
+      const chat = manager.createAIChat('session-1', 'Stop compression', 'general_en')
+      for (let i = 0; i < 6; i++) {
+        const message = manager.addMessage(chat.id, i % 2 ? 'assistant' : 'user', 'history '.repeat(200))
+        manager.executeAiSQL(`UPDATE ai_message SET timestamp = ${1700000000 + i} WHERE id = '${message.id}'`)
+      }
+      const activeMessage = manager.getAIChat(chat.id)?.activeMessageId
+      const canSearch = t.mock.fn(async () => false)
+      const run = createElectronRunAgentStream(
+        { getDefaultAssistantConfig: () => ({ ...config, model: 'small-window' }) } as LLMConfigStore,
+        { canSearch } as unknown as nodeRuntime.SemanticIndexRuntime
+      )
+      t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 400 }))
+      await run(
+        { aiChatId: chat.id, sessionId: 'session-1', userMessage: 'Continue' },
+        (event) => {
+          if (event.status?.phase === 'compressing') controller.abort()
+        },
+        controller.signal
+      )
+      assert.ok(controller.signal.aborted)
+      assert.equal(manager.getLatestSummary(chat.id), null)
+      assert.equal(manager.getAIChat(chat.id)?.activeMessageId, activeMessage)
+      assert.equal(canSearch.mock.callCount(), 0)
+      assert.equal(getChatOverview.mock.callCount(), 0)
+    })
 
     for (const [platform, run] of Object.entries({ Desktop: runDesktopAgent, 'CLI Web': runCliAgent })) {
       for (const chatKind of ['session', 'global'] as const) {
@@ -105,6 +143,32 @@ test('agent planning, request history and output limits', async (t) => {
           ],
           successCriteria: ['Cover the year'],
         }
+        const planningReply = (valid: boolean) =>
+          `<draft>Check dates</draft><plan>Compare quarters</plan><json>${JSON.stringify(valid ? plan : { title: plan.title })}</json>`
+        const response = (content: string) => {
+          const chunk = { choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }] }
+          return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+            headers: { 'Content-Type': 'text/event-stream' },
+          })
+        }
+        for (const stopAt of ['route', 'plan_delta'] as const) {
+          await t.test(`${platform} ${chatKind} stops planning on ${stopAt}`, async (t) => {
+            const controller = new AbortController()
+            const afterStop: string[] = []
+            const fetch = t.mock.method(globalThis, 'fetch', async () => response(planningReply(true)))
+            await run(
+              params,
+              (event) => {
+                if (controller.signal.aborted) afterStop.push(event.status?.phase ?? event.type)
+                if (event.type === stopAt) controller.abort()
+              },
+              controller.signal
+            )
+            assert.ok(controller.signal.aborted)
+            assert.deepEqual(afterStop, platform === 'Desktop' && !global ? [] : ['aborted', 'done'])
+            assert.equal(fetch.mock.callCount(), stopAt === 'route' ? 0 : 1)
+          })
+        }
         for (const valid of [true, false]) {
           await t.test(
             `${platform} ${chatKind} ${valid ? 'uses the visible plan for the answer' : 'answers without invalid guidance'}`,
@@ -114,14 +178,7 @@ test('agent planning, request history and output limits', async (t) => {
               t.mock.method(globalThis, 'fetch', async (input: RequestInfo, init?: RequestInit) => {
                 const { messages } = await new Request(input, init).json()
                 requests.push(JSON.stringify(messages))
-                const content =
-                  requests.length === 1
-                    ? `<draft>Check dates</draft><plan>Compare quarters</plan><json>${JSON.stringify(valid ? plan : { title: plan.title })}</json>`
-                    : 'Done'
-                const chunk = { choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }] }
-                return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
-                  headers: { 'Content-Type': 'text/event-stream' },
-                })
+                return response(requests.length === 1 ? planningReply(valid) : 'Done')
               })
               await run(params, (event) => events.push(event), new AbortController().signal)
               assert.equal(requests.length, 2)
