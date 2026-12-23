@@ -94,6 +94,17 @@ test('desktop paths switch configured data directories without deleting the sour
   assert.equal(dataDirSwitch.getPendingDataDirCleanups(path.join(root, '.chatlab'))[0]?.sourceDir, currentDir)
 })
 
+test('desktop refuses to migrate over a different database but allows an explicit path-only switch', () => {
+  fs.mkdirSync(path.join(targetDir, 'databases'), { recursive: true })
+  fs.writeFileSync(path.join(targetDir, 'databases', 'current.db'), 'backup')
+  assert.equal(paths.setCustomDataDir(targetDir, true).success, false)
+  assert.equal(paths.applyPendingDataDirMigration().skipped, true)
+  assert.equal(configuredUserDataDir, currentDir)
+  assert.equal(paths.setCustomDataDir(targetDir, false).success, true)
+  assert.equal(paths.applyPendingDataDirMigration().success, true)
+  assert.equal(configuredUserDataDir, targetDir)
+})
+
 test('desktop paths convert legacy automatic deletion into manual cleanup', () => {
   const legacyCleanupDir = path.join(root, 'legacy-cleanup-data')
   fs.mkdirSync(path.join(legacyCleanupDir, 'databases'), { recursive: true })

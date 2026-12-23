@@ -260,6 +260,7 @@
       "reset": "恢复默认",
       "open": "打开",
       "serverPathHint": "请输入运行 CLI 服务的机器可访问的绝对路径。",
+      "databaseConflict": "无法确认目标目录中的同名聊天数据库与当前数据一致。为保留两份数据，请选择空目录迁移。",
       "migrateHint": "检测到聊天数据库数据仍在旧位置，建议迁移至统一目录：",
       "ignoreMigrateHint": "忽略",
       "migrateAction": "一键迁移",

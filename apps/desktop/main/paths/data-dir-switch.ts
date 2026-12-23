@@ -8,6 +8,7 @@ import * as path from 'node:path'
 import { writeConfigField } from '@openchatlab/config'
 import {
   createPendingDataDirMigration,
+  hasDataDirMigrationConflict,
   isDirectoryEmptyOrMissing,
   isExistingUserDataDir,
   isUserDataDirSafeToUse,
@@ -73,6 +74,10 @@ export function setCustomDataDir(
       const config = readStorageConfig()
       writeStorageConfig({ ...config, pendingDataDirMigration: undefined })
       return { success: true, from: oldDir, to: newDir, requiresRelaunch: false }
+    }
+
+    if (migrate && hasDataDirMigrationConflict(oldDir, newDir)) {
+      return { success: false, error: 'DATA_DIR_DATABASE_CONFLICT' }
     }
 
     const config = readStorageConfig()
