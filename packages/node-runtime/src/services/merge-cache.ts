@@ -60,8 +60,13 @@ export class MergeSessionCache {
   /** Create a writable temp DB for streaming parse. */
   createTempDatabase(filename: string): { db: DatabaseAdapter; tempDbPath: string } {
     const tempDbPath = this.generateTempDbPath(filename)
-    const adapter = openBetterSqliteDatabase(tempDbPath, { nativeBinding: this.nativeBinding })
-    return { db: adapter, tempDbPath }
+    try {
+      const db = openBetterSqliteDatabase(tempDbPath, { nativeBinding: this.nativeBinding })
+      return { db, tempDbPath }
+    } catch (error) {
+      deleteTempDatabase(tempDbPath)
+      throw error
+    }
   }
 
   /** Remove a single entry and its temp DB file. */

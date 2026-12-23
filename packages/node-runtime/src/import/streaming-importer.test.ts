@@ -8,7 +8,6 @@ import { CHAT_DB_TABLES, generateSessionIndex, type DatabaseAdapter } from '@ope
 import { isNativeFormatAvailable } from '@openchatlab/parser'
 import { BetterSqliteAdapter } from '../better-sqlite3-adapter'
 import { computeAndSetOverviewCache } from '../cache/session-cache'
-import { TEMP_DB_SCHEMA } from '../merger/temp-db'
 import {
   analyzeNewImport,
   streamingImport,
@@ -387,7 +386,6 @@ test('streamParseFileInfo preserves member metadata from a batched ChatLab JSONL
   await streamParseFileInfo(filePath, {
     createTempDatabase() {
       const db = new Database(tempDbPath, { nativeBinding })
-      db.exec(TEMP_DB_SCHEMA)
       return { db: new BetterSqliteAdapter(db), tempDbPath }
     },
     onProgress() {
@@ -402,6 +400,29 @@ test('streamParseFileInfo preserves member metadata from a batched ChatLab JSONL
   db.close()
 
   assert.equal(row?.avatar, 'data:image/png;base64,AAAA')
+})
+
+test('closes and removes the temporary database if preview initialization fails', async (t) => {
+  const root = makeTempDir()
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const filePath = writeSystemChatLabExport(root)
+  const tempDbPath = path.join(root, 'preview.db')
+  const db = new Database(tempDbPath, { nativeBinding })
+  db.pragma('journal_mode = WAL')
+  db.exec('BEGIN')
+  try {
+    await assert.rejects(
+      streamParseFileInfo(filePath, {
+        createTempDatabase: () => ({ db: new BetterSqliteAdapter(db), tempDbPath }),
+        onProgress: () => {},
+      }),
+      /within a transaction/
+    )
+    assert.equal(db.open, false)
+    assert.deepEqual(fs.readdirSync(root), [path.basename(filePath)])
+  } finally {
+    if (db.open) db.close()
+  }
 })
 
 test('streamingImport updates avatars without creating a per-session FTS table', async (t) => {

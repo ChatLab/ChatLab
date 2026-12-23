@@ -41,8 +41,13 @@ export function initDbDir(
  */
 export function openRawDatabase(dbPath: string, options: { readonly?: boolean } = {}): Database.Database {
   const db = new Database(dbPath, { ...options, nativeBinding: NATIVE_BINDING })
-  db.pragma('journal_mode = WAL')
-  return db
+  try {
+    db.pragma('journal_mode = WAL')
+    return db
+  } catch (error) {
+    db.close()
+    throw error
+  }
 }
 
 /**

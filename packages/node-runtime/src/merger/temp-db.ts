@@ -63,6 +63,28 @@ export class TempDbWriter {
     db.exec('BEGIN TRANSACTION')
   }
 
+  /** Own the connection until commit. Only a completed preview can be handed to the cache. */
+  static async write(
+    { db, tempDbPath }: { db: DatabaseAdapter; tempDbPath: string },
+    populate: (writer: TempDbWriter) => void | Promise<void>
+  ): Promise<{ messageCount: number; memberCount: number }> {
+    let writer: TempDbWriter | undefined
+    try {
+      writer = new TempDbWriter(db)
+      await populate(writer)
+      return writer.finish()
+    } catch (error) {
+      try {
+        if (writer) writer.abort()
+        else db.close()
+      } catch {
+        // Keep the error that prevented the preview from being completed.
+      }
+      deleteTempDatabase(tempDbPath)
+      throw error
+    }
+  }
+
   writeMeta(meta: {
     name: string
     platform: string
@@ -421,14 +443,12 @@ export function exportSessionToJson(db: DatabaseAdapter): ExportedSession {
 // ==================== Filesystem cleanup helpers ====================
 
 export function deleteTempDatabase(dbPath: string): void {
-  try {
-    if (fs.existsSync(dbPath)) fs.unlinkSync(dbPath)
-    const walPath = dbPath + '-wal'
-    const shmPath = dbPath + '-shm'
-    if (fs.existsSync(walPath)) fs.unlinkSync(walPath)
-    if (fs.existsSync(shmPath)) fs.unlinkSync(shmPath)
-  } catch {
-    /* best-effort cleanup */
+  for (const suffix of ['', '-wal', '-shm']) {
+    try {
+      fs.rmSync(dbPath + suffix, { force: true })
+    } catch {
+      // Try the other files even when one could not be removed.
+    }
   }
 }
 

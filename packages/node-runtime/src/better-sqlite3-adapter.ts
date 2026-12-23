@@ -77,8 +77,11 @@ export function openBetterSqliteDatabase(
     readonly: options?.readonly ?? false,
     nativeBinding: options?.nativeBinding,
   })
-  if (!options?.readonly) {
-    db.pragma('journal_mode = WAL')
+  try {
+    if (!options?.readonly) db.pragma('journal_mode = WAL')
+    return new BetterSqliteAdapter(db)
+  } catch (error) {
+    db.close()
+    throw error
   }
-  return new BetterSqliteAdapter(db)
 }
