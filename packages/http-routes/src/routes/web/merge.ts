@@ -171,7 +171,10 @@ export function registerMergeRoutes(server: FastifyInstance, ctx: MergeRoutesCon
         fs.writeFileSync(tmpPath, jsonData, 'utf-8')
 
         try {
-          const importResult = await streamImport(dbManager, tmpPath, { sessionGapThreshold })
+          const importResult = await streamImport(dbManager, tmpPath, {
+            sessionGapThreshold,
+            expectedMessageCount: merged.chatLabData.messages.length,
+          })
           sessionId = importResult.sessionId
         } finally {
           try {

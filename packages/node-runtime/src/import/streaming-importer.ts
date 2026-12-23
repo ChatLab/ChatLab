@@ -111,6 +111,8 @@ export interface ImportLogger {
 }
 
 export interface StreamImportDeps {
+  /** Trusted merger output has already resolved overlapping occurrences and ID aliases. */
+  expectedMergedMessageCount?: number
   /** Open a new database for writing (tables only, no indexes). */
   openDatabase(sessionId: string): DatabaseAdapter
   /** Delete a database file (and WAL/SHM) on failure. */
@@ -662,7 +664,15 @@ async function streamImportSingle(
 
               const dedupMessage = prepared.message
 
-              if (registerMessageAndCheckDuplicate(dedupMessage, dedupState)) {
+              if (deps.expectedMergedMessageCount !== undefined) {
+                // A second fallback pass would pair an already backfilled ID with a different retained occurrence.
+                if (dedupMessage.platformMessageId) {
+                  if (dedupState.platformMessageIds.has(dedupMessage.platformMessageId)) {
+                    throw new Error('Duplicate merged message ID')
+                  }
+                  dedupState.platformMessageIds.add(dedupMessage.platformMessageId)
+                }
+              } else if (registerMessageAndCheckDuplicate(dedupMessage, dedupState)) {
                 duplicateCount++
                 continue
               }
@@ -753,6 +763,18 @@ async function streamImportSingle(
     timings.nicknameHistoryMs = elapsedMs(nicknameHistoryStartedAt, now)
     sampleRss()
     logger?.perf(`Nickname history written (${historyCount} entries)`, totalMessageCount)
+
+    if (deps.expectedMergedMessageCount !== undefined) {
+      const expected = deps.expectedMergedMessageCount
+      const stored = db.prepare('SELECT COUNT(*) AS count FROM message').get() as { count: number }
+      if (
+        callbackStats.totalMessagesReceived !== expected ||
+        totalMessageCount !== expected ||
+        stored.count !== expected
+      ) {
+        throw new Error('Merged message count mismatch')
+      }
+    }
 
     // Create indexes (deferred for performance)
     onProgress({
