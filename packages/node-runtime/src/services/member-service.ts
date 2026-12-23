@@ -29,7 +29,7 @@ export interface MembersPaginatedDTO {
   totalPages: number
 }
 
-function invalidateMemberMutationCaches(sessionId: string, cacheDir: string): void {
+export function invalidateMemberMutationCaches(sessionId: string, cacheDir: string): void {
   invalidateCache(sessionId, cacheDir, CACHE_KEY_OVERVIEW)
   invalidateCache(sessionId, cacheDir, CACHE_KEY_MEMBERS)
 }

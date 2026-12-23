@@ -11,6 +11,7 @@ import {
   DataDirCompatibilityError,
   IMPORT_IN_PROGRESS_ERROR_KEY,
   ImportInProgressError,
+  memberService,
   resolveDefaultBatchConcurrency,
   analyzeAutoImportFile as sharedAnalyzeAutoImportFile,
   autoImportBatch as sharedAutoImportBatch,
@@ -435,6 +436,10 @@ function buildIncrementalDeps(
         if (error instanceof DataDirCompatibilityError) onCompatibilityError?.(error)
         throw error
       }
+    },
+    postImportHook(_db, sessionId) {
+      // A new roster member can change the overview without advancing MAX(message.id).
+      memberService.invalidateMemberMutationCaches(sessionId, dbManager.getCacheDir())
     },
     onProgress: onProgress ?? (() => {}),
   }
