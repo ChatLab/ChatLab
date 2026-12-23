@@ -14,7 +14,7 @@ import {
   type AIEntityRef,
   type CrossChatEvidencePayload,
 } from '@openchatlab/shared-types'
-import type { PlanContentBlock, PlanDraftContentBlock } from './agent'
+import type { AgentCoreOptions, PlanContentBlock, PlanDraftContentBlock } from './agent'
 
 const DEFAULT_GENERAL_ID = DEFAULT_GENERAL_ASSISTANT_ID
 
@@ -115,6 +115,7 @@ interface AIMessageRow {
 }
 
 export interface AIChatManagerLogger {
+  isDebugMode?(): boolean
   warn(category: string, message: string, extra?: Record<string, unknown>): void
 }
 
@@ -762,10 +763,7 @@ export class AIChatManager {
     const branchIndex = 0
     const persistedEntityRefs = entityRefs?.length ? entityRefs : undefined
 
-    const pendingDebug = role === 'assistant' ? this.pendingDebugContextMap.get(aiChatId) : undefined
-    if (pendingDebug) {
-      this.pendingDebugContextMap.delete(aiChatId)
-    }
+    const pendingDebug = role === 'assistant' ? this.takeDebugContext(aiChatId) : undefined
 
     db.prepare(
       `INSERT INTO ai_message (
@@ -968,10 +966,7 @@ export class AIChatManager {
     const id = this.generateId('msg')
     const persistedEntityRefs = role === 'user' ? entityRefs : undefined
 
-    const pendingDebug = role === 'assistant' ? this.pendingDebugContextMap.get(aiChatId) : undefined
-    if (pendingDebug) {
-      this.pendingDebugContextMap.delete(aiChatId)
-    }
+    const pendingDebug = role === 'assistant' ? this.takeDebugContext(aiChatId) : undefined
 
     const childRow = db
       .prepare('SELECT id FROM ai_message WHERE parent_id = ? AND ai_chat_id = ? LIMIT 1')
@@ -1041,8 +1036,19 @@ export class AIChatManager {
 
   // ==================== Debug context ====================
 
-  setPendingDebugContext(aiChatId: string, debugContext: string): void {
-    this.pendingDebugContextMap.set(aiChatId, debugContext)
+  getDebugContextHandler(aiChatId: string): AgentCoreOptions['onDebugContext'] {
+    // A cancelled turn may never have saved its reply.
+    this.pendingDebugContextMap.delete(aiChatId)
+    if (!this.logger.isDebugMode?.()) return undefined
+    return (messages) => {
+      this.pendingDebugContextMap.set(aiChatId, JSON.stringify(messages, null, 2))
+    }
+  }
+
+  private takeDebugContext(aiChatId: string): string | undefined {
+    const pending = this.pendingDebugContextMap.get(aiChatId)
+    this.pendingDebugContextMap.delete(aiChatId)
+    return this.logger.isDebugMode?.() ? pending : undefined
   }
 
   setDebugContext(messageId: string, debugContext: string): void {
@@ -1051,6 +1057,7 @@ export class AIChatManager {
   }
 
   clearAllDebugContext(): number {
+    this.pendingDebugContextMap.clear()
     const db = this.getDb()
     const result = db.prepare('UPDATE ai_message SET debug_context = NULL WHERE debug_context IS NOT NULL').run()
     return result.changes

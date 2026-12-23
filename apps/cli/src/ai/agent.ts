@@ -261,13 +261,7 @@ export async function runServerAgent(options: RunAgentOptions): Promise<void> {
         cachedMessages = filteredMessages as PiMessage[]
       },
       onEvent: (coreEvent) => handler.handleCoreEvent(coreEvent, cachedMessages),
-      onDebugContext: (messages) => {
-        try {
-          aiChatManager.setPendingDebugContext(aiChatId, JSON.stringify(messages, null, 2))
-        } catch {
-          // silent
-        }
-      },
+      onDebugContext: aiChatManager.getDebugContextHandler(aiChatId),
     })
 
     if (result.error && !abortSignal?.aborted) {

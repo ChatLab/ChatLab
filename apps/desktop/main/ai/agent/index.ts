@@ -5,7 +5,7 @@
 
 import { getAllTools, createActivateSkillTool } from '../tools'
 import type { ToolContext } from '../tools/types'
-import { getHistoryForAgent, setPendingDebugContext } from '../chats'
+import { getHistoryForAgent, getManager } from '../chats'
 import { aiLogger, isDebugMode } from '../logger'
 import { t as i18nT } from '../../i18n'
 import {
@@ -268,15 +268,7 @@ export class Agent {
             debugLlmRound++
           }
         },
-        onDebugContext: (messages) => {
-          if (isDebugMode() && this.context.aiChatId) {
-            try {
-              setPendingDebugContext(this.context.aiChatId, JSON.stringify(messages, null, 2))
-            } catch {
-              // silent
-            }
-          }
-        },
+        onDebugContext: this.context.aiChatId ? getManager().getDebugContextHandler(this.context.aiChatId) : undefined,
         onEvent: (event) => handler.handleCoreEvent(event, cachedMessages),
       })
 

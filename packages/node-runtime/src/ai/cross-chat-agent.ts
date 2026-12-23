@@ -183,13 +183,7 @@ export async function runCrossChatAgent(options: RunCrossChatAgentOptions): Prom
         cachedMessages = messages as PiMessage[]
       },
       onEvent: (event) => handler.handleCoreEvent(event, cachedMessages),
-      onDebugContext: (messages) => {
-        try {
-          aiChatManager.setPendingDebugContext(aiChatId, JSON.stringify(messages, null, 2))
-        } catch {
-          // Debug context is best-effort.
-        }
-      },
+      onDebugContext: aiChatManager.getDebugContextHandler(aiChatId),
     })
     if (abortSignal?.aborted) {
       finishAborted()

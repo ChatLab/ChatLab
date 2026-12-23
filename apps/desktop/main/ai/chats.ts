@@ -8,7 +8,7 @@
 import { AIChatManager } from '@openchatlab/node-runtime'
 import { getPathProvider } from '../paths/provider'
 import { resolveDesktopNativeBinding } from '../runtime/native-sqlite'
-import { aiLogger } from './logger'
+import { aiLogger, isDebugMode } from './logger'
 
 export type {
   AIChat,
@@ -26,6 +26,7 @@ export function getManager(): AIChatManager {
   if (!manager) {
     manager = new AIChatManager(getPathProvider().getAiDataDir(), {
       logger: {
+        isDebugMode,
         warn(category, message, extra) {
           aiLogger.warn(category, message, extra)
         },
@@ -143,10 +144,6 @@ export function insertMessageAfter(
   entityRefs?: import('@openchatlab/node-runtime').AIEntityRef[]
 ) {
   return getManager().insertMessageAfter(aiChatId, afterMessageId, role, content, contentBlocks, tokenUsage, entityRefs)
-}
-
-export function setPendingDebugContext(aiChatId: string, debugContext: string) {
-  return getManager().setPendingDebugContext(aiChatId, debugContext)
 }
 
 export function setDebugContext(messageId: string, debugContext: string) {
