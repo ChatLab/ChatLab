@@ -23,6 +23,11 @@ import type {
 import { normalizeImportResult } from './types'
 import { get, fetchWithAuth, getBaseUrl } from '../utils/http'
 
+async function uploadError(response: Response): Promise<string> {
+  if (response.status === 413) return 'error.upload_limit_exceeded'
+  return `HTTP ${response.status}: ${await response.text()}`
+}
+
 async function consumeSseStream<T>(res: Response, fallback: T, onProgress?: (p: ImportProgress) => void): Promise<T> {
   const reader = res.body?.getReader()
   if (!reader) return fallback
@@ -91,8 +96,7 @@ export class FetchImportAdapter implements ImportAdapter {
     const res = await fetchWithAuth(`${getBaseUrl()}/import`, { method: 'POST', body: form })
 
     if (!res.ok) {
-      const text = await res.text()
-      return { success: false, error: `HTTP ${res.status}: ${text}` }
+      return { success: false, error: await uploadError(res) }
     }
 
     return normalizeImportResult(
@@ -130,11 +134,11 @@ export class FetchImportAdapter implements ImportAdapter {
       })
       if (activeBatch.cancelRequested) await this.requestBatchCancellation(activeBatch.id)
       if (!response.ok || !response.body) {
-        const text = await response.text()
+        const error = await uploadError(response)
         return items.map((item) => ({
           id: item.id,
           status: 'failed',
-          error: `HTTP ${response.status}: ${text}`,
+          error,
         }))
       }
 
@@ -210,6 +214,7 @@ export class FetchImportAdapter implements ImportAdapter {
     const form = new FormData()
     form.append('file', file)
     const res = await fetchWithAuth(`${getBaseUrl()}/detect-format`, { method: 'POST', body: form })
+    if (res.status === 413) throw new Error('error.upload_limit_exceeded')
     if (!res.ok) return null
     const data = (await res.json()) as { format: FormatInfo | null }
     return data.format
@@ -252,8 +257,7 @@ export class FetchImportAdapter implements ImportAdapter {
       body: JSON.stringify({ chatId, sessionGapThreshold: options?.sessionGapThreshold }),
     })
     if (!res.ok) {
-      const text = await res.text()
-      return { success: false, error: `HTTP ${res.status}: ${text}` }
+      return { success: false, error: await uploadError(res) }
     }
     return normalizeImportResult(
       await consumeSseStream<ImportResult>(res, { success: false, error: 'Unknown error' }, onProgress)
@@ -341,8 +345,7 @@ export class FetchImportAdapter implements ImportAdapter {
     })
 
     if (!res.ok) {
-      const text = await res.text()
-      return { newMessageCount: 0, duplicateCount: 0, totalInFile: 0, error: `HTTP ${res.status}: ${text}` }
+      return { newMessageCount: 0, duplicateCount: 0, totalInFile: 0, error: await uploadError(res) }
     }
 
     return (await res.json()) as IncrementalAnalysis
@@ -366,8 +369,7 @@ export class FetchImportAdapter implements ImportAdapter {
     })
 
     if (!res.ok) {
-      const text = await res.text()
-      return { success: false, newMessageCount: 0, error: `HTTP ${res.status}: ${text}` }
+      return { success: false, newMessageCount: 0, error: await uploadError(res) }
     }
 
     return consumeSseStream<IncrementalImportResult>(
@@ -402,8 +404,7 @@ export class FetchImportAdapter implements ImportAdapter {
     const res = await fetchWithAuth(`${getBaseUrl()}/import-directory`, { method: 'POST', body: form })
 
     if (!res.ok) {
-      const text = await res.text()
-      return { success: false, error: `HTTP ${res.status}: ${text}` }
+      return { success: false, error: await uploadError(res) }
     }
 
     return normalizeImportResult(

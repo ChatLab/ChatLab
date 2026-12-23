@@ -261,7 +261,11 @@ async function handleFileDrop({ files, paths }: { files: File[]; paths: string[]
   if (IS_ELECTRON && paths.length > 0) {
     await processFilePaths(paths)
   } else if (files.length > 0) {
-    await processWebFiles(files)
+    try {
+      await processWebFiles(files)
+    } catch (error) {
+      importError.value = error instanceof Error ? error.message : String(error)
+    }
   } else {
     importError.value = t('home.import.cannotReadPath')
   }

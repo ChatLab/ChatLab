@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { DatabaseManager, NodePathProvider } from '@openchatlab/node-runtime'
 import { describe, it } from 'node:test'
 import Fastify from 'fastify'
 import multipart from '@fastify/multipart'
@@ -80,6 +83,76 @@ function batchMultipartPayload(): { payload: Buffer; contentType: string } {
 }
 
 describe('CLI Web automatic import route', () => {
+  it('rejects a truncated JSONL before preview, creation or append even if the prefix is valid', async (t) => {
+    const root = fs.mkdtempSync(path.join(tmpdir(), 'upload-limit-'))
+    const paths = new NodePathProvider(root)
+    paths.getCacheDir = () => path.join(root, 'cache')
+    fs.mkdirSync(paths.getDatabaseDir())
+    const manager = new DatabaseManager(paths, { runtime: { kind: 'cli', version: '0.38.0' } })
+    const app = Fastify()
+    t.after(async () => {
+      await app.close()
+      manager.closeAll()
+      fs.rmSync(root, { recursive: true, force: true })
+    })
+    const lines = [
+      {
+        _type: 'header',
+        chatlab: { version: '0.0.2', exportedAt: 1711468800 },
+        meta: { name: 'Chat', type: 'group', platform: 'qq', groupId: 'g' },
+      },
+      { _type: 'member', platformId: 'a', accountName: 'Alice' },
+      ...[1, 2, 3].map((i) => ({
+        _type: 'message',
+        sender: 'a',
+        accountName: 'Alice',
+        timestamp: 1711468800 + i,
+        type: 0,
+        content: 'message ' + i,
+      })),
+    ].map((row) => JSON.stringify(row) + '\n')
+    const upload = (url: string, content: string) =>
+      app.inject({
+        method: 'POST',
+        url,
+        headers: { 'content-type': 'multipart/form-data; boundary=chatlab' },
+        payload: [
+          '--chatlab',
+          'Content-Disposition: form-data; name="file"; filename="chat.jsonl"',
+          'Content-Type: application/octet-stream',
+          '',
+          content,
+          '--chatlab--',
+          '',
+        ].join('\r\n'),
+      })
+    const limit = Buffer.byteLength(lines.slice(0, -1).join(''))
+    await app.register(multipart, { limits: { fileSize: limit } })
+    registerImportRoutes(app, manager)
+    const oversized = lines.join('')
+    const result = await upload('/_web/import', oversized)
+    assert.equal(result.statusCode, 413)
+    assert.deepEqual(manager.listSessionIds(), [])
+    const normal = await upload('/_web/import', lines.slice(0, 3).join(''))
+    assert.match(normal.body, /event: done/)
+    const [id] = manager.listSessionIds()
+    const append = `/_web/sessions/${id}/import/incremental`
+    for (const url of [
+      '/_web/import/analyze',
+      '/_web/detect-format',
+      '/_web/scan-multi-chat',
+      append + '/analyze',
+      append,
+      '/_web/import/batch',
+      '/_web/import-directory',
+    ]) {
+      const rejected = await upload(url, oversized)
+      assert.equal(rejected.statusCode, 413, url)
+      assert.equal(rejected.json().success, false)
+    }
+    assert.deepEqual(manager.open(id)?.prepare('SELECT COUNT(*) AS n FROM message').get(), { n: 1 })
+  })
+
   it('runs uploaded files through one backend batch coordinator', async () => {
     const app = Fastify()
     const calls: Array<{ ids: string[]; paths: string[]; threshold?: number; concurrency?: number }> = []

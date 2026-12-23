@@ -52,6 +52,7 @@
       "archive_encrypted": "Encrypted archives are not supported",
       "archive_corrupt": "The archive is corrupt or incomplete",
       "archive_unsafe_path": "The archive contains an unsafe file path",
+      "upload_limit_exceeded": "File exceeds the upload limit. Import a smaller file or use the desktop app.",
       "archive_limit_exceeded": "The archive exceeds the safe processing limit",
       "google_chat_structure_not_found": "No Google Chat export data was found",
       "google_chat_conversation_incomplete": "A Google Chat conversation is missing required files",

@@ -52,6 +52,7 @@
       "archive_encrypted": "不支持加密压缩包",
       "archive_corrupt": "压缩包已损坏或内容不完整",
       "archive_unsafe_path": "压缩包包含不安全的文件路径",
+      "upload_limit_exceeded": "文件超过上传大小限制，请选择较小的文件或使用桌面端导入。",
       "archive_limit_exceeded": "压缩包超过安全处理限制",
       "google_chat_structure_not_found": "未找到 Google Chat 导出数据",
       "google_chat_conversation_incomplete": "Google Chat 会话文件不完整",

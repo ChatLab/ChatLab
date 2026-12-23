@@ -52,6 +52,7 @@
       "archive_encrypted": "暗号化されたアーカイブはサポートされていません",
       "archive_corrupt": "アーカイブが破損しているか不完全です",
       "archive_unsafe_path": "アーカイブに安全でないファイルパスが含まれています",
+      "upload_limit_exceeded": "ファイルがアップロード上限を超えています。小さいファイルを選択するか、デスクトップ版でインポートしてください。",
       "archive_limit_exceeded": "アーカイブが安全な処理上限を超えています",
       "google_chat_structure_not_found": "Google Chat のエクスポートデータが見つかりません",
       "google_chat_conversation_incomplete": "Google Chat の会話ファイルが不足しています",

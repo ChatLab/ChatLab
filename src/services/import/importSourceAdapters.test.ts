@@ -17,6 +17,14 @@ afterEach(() => {
 })
 
 describe('archive import source adapters', () => {
+  it('reports oversized uploads instead of falling back to another import attempt', async () => {
+    globalThis.fetch = async () => new Response(null, { status: 413 })
+    const adapter = new FetchImportAdapter()
+    const file = new File(['data'], 'chat.jsonl')
+    await assert.rejects(adapter.detectFormat(file), /error\.upload_limit_exceeded/)
+    assert.equal((await adapter.analyzeIncrementalImport('chat', file)).error, 'error.upload_limit_exceeded')
+  })
+
   it('uses the Electron backend batch API and forwards cancellation', async () => {
     const calls: unknown[][] = []
     let progressCallback: ((progress: any) => void) | undefined
