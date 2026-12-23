@@ -136,6 +136,7 @@ export type {
 
 // Agent Core
 export type { AgentCoreOptions, AgentCoreEvent, AgentCoreResult, AgentTokenUsage, SimpleHistoryMessage } from './agent'
+export { resolveTurnPlan } from './agent/turn'
 export { DEFAULT_MAX_TOOL_ROUNDS, createLlmRouteDecider, decideRequestRoute, runAgentCore } from './agent'
 export type { LlmRouteDecider, RequestRoute, RouteDecision, RouteDecisionSource, RouterInput } from './agent'
 export { buildPlanGuidance, createAnalysisPlanner, createPlanContentBlock } from './agent'

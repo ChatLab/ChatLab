@@ -11,11 +11,7 @@ import { t as i18nT } from '../../i18n'
 import {
   CHART_CAPABILITY_SKILL_ID,
   DEFAULT_MAX_TOOL_ROUNDS,
-  buildPlanGuidance,
-  createAnalysisPlanner,
-  createLlmRouteDecider,
-  createPlanContentBlock,
-  decideRequestRoute,
+  resolveTurnPlan,
   getChartPlannerCapabilityForMessage,
   shouldUseChartCapabilityForMessage,
   runAgentCore,
@@ -169,55 +165,14 @@ export class Agent {
       skillSummary: this.skillCtx?.skillDef?.name ?? (this.skillCtx?.skillMenu ? 'auto_skill_menu' : undefined),
     }
 
-    const routeStartedAt = Date.now()
-    const routeDecision = await decideRequestRoute(routeInput, {
-      llmRouter: createLlmRouteDecider({
-        piModel: this.piModel,
-        apiKey: this.apiKey,
-        abortSignal: this.abortSignal,
-      }),
+    const effectiveSystemPrompt = await resolveTurnPlan(routeInput, {
+      piModel: this.piModel,
+      apiKey: this.apiKey,
+      systemPrompt,
+      abortSignal: this.abortSignal,
+      onEvent: onChunk,
+      logger: aiLogger,
     })
-    aiLogger.info('Router', 'Shadow route decision', {
-      ...routeDecision,
-      elapsedMs: Date.now() - routeStartedAt,
-      availableToolCount: piTools.length,
-      shadowOnly: true,
-    })
-    onChunk({ type: 'route', routeDecision })
-
-    let effectiveSystemPrompt = systemPrompt
-    if (routeDecision.route === 'planned_execution') {
-      const planStartedAt = Date.now()
-      const planner = createAnalysisPlanner({
-        piModel: this.piModel,
-        apiKey: this.apiKey,
-        onPlanDelta: (delta) => onChunk({ type: 'plan_delta', planDelta: delta }),
-        onThinkingDelta: (delta) => onChunk({ type: 'think', content: delta, thinkTag: 'thinking' }),
-        onThinkingEnd: (durationMs) =>
-          onChunk({ type: 'think', content: '', thinkTag: 'thinking', thinkDurationMs: durationMs }),
-        onValidationDelta: (delta) => onChunk({ type: 'think', content: delta, thinkTag: 'plan_validation' }),
-        onValidationEnd: (durationMs) =>
-          onChunk({ type: 'think', content: '', thinkTag: 'plan_validation', thinkDurationMs: durationMs }),
-      })
-      const plan = await planner(routeInput, this.abortSignal)
-      if (plan) {
-        const planBlock = createPlanContentBlock(plan)
-        onChunk({ type: 'plan', plan: planBlock })
-        effectiveSystemPrompt = `${systemPrompt}\n\n${buildPlanGuidance(plan)}`
-        aiLogger.info('Planner', 'Plan generated', {
-          title: plan.title,
-          steps: plan.steps.length,
-          successCriteria: plan.successCriteria.length,
-          elapsedMs: Date.now() - planStartedAt,
-        })
-      } else {
-        aiLogger.warn('Planner', 'Plan generation skipped or failed', {
-          elapsedMs: Date.now() - planStartedAt,
-          route: routeDecision.route,
-        })
-        onChunk({ type: 'plan_skipped' })
-      }
-    }
 
     const historyMessages = this.loadHistory()
 
