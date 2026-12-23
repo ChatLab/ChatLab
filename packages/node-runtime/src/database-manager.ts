@@ -365,6 +365,10 @@ export class DatabaseManager {
     return this.pathProvider.getUserDataDir()
   }
 
+  getCacheDir(): string {
+    return this.pathProvider.getCacheDir()
+  }
+
   /**
    * 获取数据库文件路径
    */

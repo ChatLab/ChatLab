@@ -8,8 +8,10 @@ import { CHAT_DB_SCHEMA, type PathProvider } from '@openchatlab/core'
 import {
   DatabaseManager,
   IMPORT_IN_PROGRESS_ERROR_KEY,
+  createDatabaseManagerAdapter,
   raiseDataDirMinRuntimeVersion,
   readDataDirCompatibilityMeta,
+  sessionService,
   withDataDirImportLock,
 } from '@openchatlab/node-runtime'
 import { analyzeAutoImport, autoImport, autoImportBatch, streamImport } from './stream-import'
@@ -236,6 +238,37 @@ test('autoImport creates once and then incrementally imports the same stable cha
   assert.equal(incremental.newMessageCount, 0)
   assert.equal(incremental.duplicateCount, 1)
   assert.equal(manager.listSessionIds().length, 1)
+})
+
+test('autoImport refreshes the cached list and details when only a silent member is added', async (t) => {
+  const root = makeTempDir()
+  const paths = createPathProvider(root)
+  fs.mkdirSync(paths.getDatabaseDir(), { recursive: true })
+  const manager = new DatabaseManager(paths, { nativeBinding, runtime: { version: '0.25.1', kind: 'cli' } })
+  t.after(() => {
+    manager.closeAll()
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+  const adapter = createDatabaseManagerAdapter(manager)
+  const options: sessionService.ListSessionsOptions = {
+    resolveOverview: (db, id) => sessionService.resolveValidatedSessionOverview(db, id, paths.getCacheDir()),
+  }
+  const file = writeTempChatFile(root)
+  const created = await autoImport(manager, file, { nativeBinding })
+  assert.ok(created.success && created.sessionId)
+  assert.equal(sessionService.listAnalysisSessions(adapter, options)[0].memberCount, 1)
+
+  const data = JSON.parse(fs.readFileSync(file, 'utf8'))
+  data.members.push({ platformId: 'u2', accountName: 'Bob' })
+  fs.writeFileSync(file, JSON.stringify(data))
+  const result = await autoImport(manager, file, { nativeBinding })
+  assert.equal(result.success, true)
+  assert.equal(result.sessionId, created.sessionId)
+  assert.equal(result.newMessageCount, 0)
+  assert.equal(result.updates?.membersAdded, 1)
+  assert.equal(result.session?.memberCount, 2)
+  assert.equal(sessionService.listAnalysisSessions(adapter, options)[0].memberCount, 2)
+  assert.equal(sessionService.getAnalysisSession(adapter, created.sessionId, options)?.memberCount, 2)
 })
 
 test('autoImportBatch holds one lock, coalesces the same target, and preserves independent results', async (t) => {
