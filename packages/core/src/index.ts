@@ -376,8 +376,30 @@ export {
 export type { OwnerMatchCandidate, OwnerMatchResult } from './owner'
 
 // Import utilities
-export { generateMessageKey, buildMemberIdMap, writeParseResultToDb } from './import'
-export type { ImportMeta, WriteParseResultStats } from './import'
+export {
+  generateMessageKey,
+  buildMemberIdMap,
+  writeParseResultToDb,
+  applyPlatformMessageIdScope,
+  generateCandidateFallbackKey,
+  createMessageDedupState,
+  generateFallbackMessageKey,
+  hasUnmatchedFallbackOnlyMessage,
+  consumeExistingMessageMatch,
+  normalizeImportContent,
+  parsePlatformMessageId,
+  registerMessageAndCheckDuplicate,
+} from './import'
+export type {
+  ImportMeta,
+  WriteParseResultStats,
+  DedupMessage,
+  ExistingMessageCandidate,
+  ExistingMessageDedupState,
+  MessageDedupOptions,
+  MessageDedupState,
+  ParsedPlatformMessageId,
+} from './import'
 
 // Merger algorithms
 export {

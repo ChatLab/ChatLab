@@ -1,9 +1,14 @@
 import { createHash } from 'node:crypto'
-import { generateMessageKey, getSessionMeta, isChatSessionDb, type DatabaseAdapter } from '@openchatlab/core'
+import {
+  generateMessageKey,
+  getSessionMeta,
+  isChatSessionDb,
+  parsePlatformMessageId,
+  type DatabaseAdapter,
+} from '@openchatlab/core'
 import { streamParseFile, type ParsedMeta } from '@openchatlab/parser'
 import { MessageType } from '@openchatlab/shared-types'
 import { normalizeImportTimestamp, type SenderPlatformIdMapping } from './incremental-importer'
-import { parsePlatformMessageId } from './message-deduplicator'
 import type { ImportProgressCallback } from './streaming-importer'
 
 const MATCH_WINDOW_SIZE = 5
