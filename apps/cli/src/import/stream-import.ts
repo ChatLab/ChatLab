@@ -70,6 +70,16 @@ export interface StreamImportOptions {
   sessionId?: string
 }
 
+type FileFormatOptions = Pick<ImportOptions, 'formatId' | 'chatIndex' | 'preserveFallbackMultiplicity'>
+
+function getFileFormatOptions(options?: StreamImportOptions): FileFormatOptions {
+  const formatOptions: FileFormatOptions = {}
+  if (options?.formatId) formatOptions.formatId = options.formatId
+  if (options?.chatIndex !== undefined) formatOptions.chatIndex = options.chatIndex
+  if (options?.preserveFallbackMultiplicity) formatOptions.preserveFallbackMultiplicity = true
+  return formatOptions
+}
+
 function generateSessionId(): string {
   const ts = Date.now()
   const rand = crypto.randomBytes(4).toString('hex')
@@ -153,12 +163,8 @@ async function streamImportUnlocked(
   updateCompatibilityGate = true,
   progressOverride?: ImportProgressCallback
 ): Promise<StreamImportResult> {
-  const { formatId, chatIndex, sessionGapThreshold, onProgress, sessionId } = options || {}
-
-  const formatOptions: Record<string, unknown> = {}
-  if (formatId) formatOptions.formatId = formatId
-  if (chatIndex !== undefined) formatOptions.chatIndex = chatIndex
-  if (options?.preserveFallbackMultiplicity) formatOptions.preserveFallbackMultiplicity = true
+  const { sessionGapThreshold, onProgress, sessionId } = options || {}
+  const formatOptions = getFileFormatOptions(options)
 
   const progressAdapter = progressOverride ?? createProgressAdapter(onProgress)
 
@@ -222,10 +228,8 @@ async function autoImportUnlocked(
   options?: StreamImportOptions,
   updateCompatibilityGate = true
 ): Promise<AutoImportResult> {
-  const { formatId, chatIndex, onProgress, sessionId } = options ?? {}
-  const formatOptions: Record<string, unknown> = {}
-  if (formatId) formatOptions.formatId = formatId
-  if (chatIndex !== undefined) formatOptions.chatIndex = chatIndex
+  const { onProgress, sessionId } = options ?? {}
+  const formatOptions = getFileFormatOptions(options)
   const progressAdapter = createProgressAdapter(onProgress)
 
   return sharedAutoImportFile(
@@ -386,10 +390,8 @@ export async function analyzeAutoImport(
   filePath: string,
   options?: StreamImportOptions
 ): Promise<AutoImportAnalysisResult> {
-  const { formatId, chatIndex, onProgress, sessionId } = options ?? {}
-  const formatOptions: Record<string, unknown> = {}
-  if (formatId) formatOptions.formatId = formatId
-  if (chatIndex !== undefined) formatOptions.chatIndex = chatIndex
+  const { onProgress, sessionId } = options ?? {}
+  const formatOptions = getFileFormatOptions(options)
   const progressAdapter = createProgressAdapter(onProgress)
   let readonlySessionIds: string[] | undefined
   const listSessionIdsReadonly = (): string[] => (readonlySessionIds ??= dbManager.listSessionIdsReadonly())
@@ -402,14 +404,10 @@ export async function analyzeAutoImport(
       onProgress: progressAdapter,
       sessionExists: (candidateSessionId) => listSessionIdsReadonly().includes(candidateSessionId),
       analyzeCreateSession: (sourcePath, sourceFormatOptions) =>
-        sharedAnalyzeNewImport(sourcePath, progressAdapter, {
-          formatId: typeof sourceFormatOptions?.formatId === 'string' ? sourceFormatOptions.formatId : undefined,
-          chatIndex: typeof sourceFormatOptions?.chatIndex === 'number' ? sourceFormatOptions.chatIndex : undefined,
-        }),
+        sharedAnalyzeNewImport(sourcePath, progressAdapter, sourceFormatOptions),
       analyzeAppendSession: (targetSessionId, sourcePath, sourceFormatOptions, context) =>
         sharedAnalyzeIncremental(targetSessionId, sourcePath, buildIncrementalDeps(dbManager, progressAdapter), {
-          formatId: typeof sourceFormatOptions?.formatId === 'string' ? sourceFormatOptions.formatId : undefined,
-          chatIndex: typeof sourceFormatOptions?.chatIndex === 'number' ? sourceFormatOptions.chatIndex : undefined,
+          ...sourceFormatOptions,
           platformMessageIdScope: context?.platformMessageIdScope,
           senderPlatformIdMappings: context?.senderPlatformIdMappings,
         }),
@@ -521,7 +519,7 @@ export async function analyzeIncrementalImport(
 export async function analyzeNewImport(
   filePath: string,
   onProgress?: ImportProgressCallback,
-  options?: Pick<ImportOptions, 'formatId' | 'chatIndex'>
+  options?: FileFormatOptions
 ): Promise<AnalyzeNewImportResult> {
   return sharedAnalyzeNewImport(filePath, onProgress ?? (() => {}), options)
 }

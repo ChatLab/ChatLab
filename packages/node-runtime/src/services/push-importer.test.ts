@@ -151,6 +151,35 @@ test('analyzes incremental push deduplication without writing', async (t) => {
   assert.equal(outcome.result.batch.duplicateCount, analysis.result.duplicateCount)
 })
 
+test('push preview and write retain input order for creation and timestamp order for appends', async (t) => {
+  const root = makeTempDir()
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const manager = createDatabaseManager(root)
+  for (const [sender, expected] of [
+    ['alice', 1],
+    ['bob', 2],
+  ] as const) {
+    const copy = { sender, type: 0, timestamp: 100, content: 'later' }
+    const platformMessageId = 'id-' + sender
+    const payload: PushImportPayload = {
+      chatlab: { version: '0.0.2', exportedAt: 120 },
+      meta: { name: 'Order', platform: 'custom', type: 'group' },
+      messages: [
+        { ...copy, platformMessageId },
+        { ...copy, platformMessageId, timestamp: 50, content: 'earlier' },
+        copy,
+      ],
+    }
+    const preview = await analyzePushImport(manager, 'order', payload)
+    const written = await pushImport(manager, 'order', payload)
+    assert.ok(preview.ok && written.ok)
+    assert.equal(preview.result.newMessageCount, expected)
+    assert.equal(written.result.batch.writtenCount, expected)
+    assert.equal(written.result.batch.duplicateCount, 3 - expected)
+    assert.equal(preview.result.duplicateCount, 3 - expected)
+  }
+})
+
 test('continues incremental push indexing with the stored gap threshold', async (t) => {
   const tempDir = makeTempDir()
   t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }))
