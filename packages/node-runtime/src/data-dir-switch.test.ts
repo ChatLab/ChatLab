@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import Database from 'better-sqlite3'
 import {
   applyPendingNodeDataDirMigration,
   copyDirMerge,
@@ -262,7 +263,47 @@ test('applyPendingNodeDataDirMigration preserves old data directory for manual c
   ])
 })
 
-test('retrying a partially failed migration never offers the newer source database for cleanup', () => {
+test('returning to a default directory with a stale copy keeps the latest chat active', () => {
+  const root = makeTempDir()
+  const systemDir = path.join(root, 'system')
+  const defaultDir = path.join(systemDir, 'data')
+  const external = path.join(root, 'external')
+  const file = (dir: string) => path.join(dir, 'databases', 'chat.db')
+  fs.mkdirSync(path.dirname(file(defaultDir)), { recursive: true })
+  const original = new Database(file(defaultDir))
+  original.exec('CREATE TABLE message (id INTEGER PRIMARY KEY); INSERT INTO message VALUES (1)')
+  original.close()
+
+  let currentDir = defaultDir
+  const apply = () =>
+    applyPendingNodeDataDirMigration(systemDir, {
+      writeConfigField(_, key, value) {
+        if (key === 'user_data_dir') currentDir = String(value)
+      },
+    })
+  const reset = () => createNodeDataDirSwitch({ systemDir, currentDir, defaultDir, targetDir: null })
+  assert.equal(createNodeDataDirSwitch({ systemDir, currentDir, targetDir: external }).success, true)
+  assert.equal(apply().success, true)
+  assert.equal(currentDir, external)
+  // Identical copies are safe, but the active database can change before restart.
+  assert.equal(reset().success, true)
+  const db = new Database(file(external))
+  db.exec('INSERT INTO message VALUES (2)')
+  db.close()
+  assert.equal(apply().success, false)
+  assert.equal(currentDir, external)
+  assert.equal(reset().success, false)
+  for (const [dir, expected] of [
+    [currentDir, 2],
+    [defaultDir, 1],
+  ] as const) {
+    const stored = new Database(file(dir), { readonly: true })
+    assert.equal(stored.prepare('SELECT COUNT(*) FROM message').pluck().get(), expected)
+    stored.close()
+  }
+})
+
+test('retrying a partially failed migration refuses a stale copy until the databases match', () => {
   const root = makeTempDir()
   const systemDir = path.join(root, 'system')
   const source = path.join(root, 'source')
@@ -288,21 +329,28 @@ test('retrying a partially failed migration never offers the newer source databa
   assert.equal(firstResult.success, false)
 
   writeFile(sourceDb, 'new-data-after-failed-attempt')
-  const secondResult = runPendingDataDirMigration(pending, {
-    writeUserDataDir() {
-      // Config persistence is covered by the adapter-level test.
-    },
-    clearPendingMigration() {
-      // Pending task persistence is covered by the adapter-level test.
-    },
-    recordPendingCleanup(sourceDir, targetDir) {
-      registerPendingDataDirCleanup(systemDir, { sourceDir, targetDir })
-    },
-  })
+  let active = source
+  const retry = () =>
+    runPendingDataDirMigration(pending, {
+      writeUserDataDir(dir) {
+        active = dir
+      },
+      clearPendingMigration: () => {},
+      recordPendingCleanup(sourceDir, targetDir) {
+        registerPendingDataDirCleanup(systemDir, { sourceDir, targetDir })
+      },
+    })
 
-  assert.equal(secondResult.success, true)
+  assert.equal(retry().success, false)
+  assert.equal(active, source)
   assert.equal(fs.readFileSync(sourceDb, 'utf-8'), 'new-data-after-failed-attempt')
   assert.equal(fs.readFileSync(targetDb, 'utf-8'), 'before-first-attempt')
+  fs.copyFileSync(sourceDb, targetDb)
+  writeFile(targetDb + '-wal', 'pending changes')
+  assert.equal(retry().success, false)
+  fs.unlinkSync(targetDb + '-wal')
+  assert.equal(retry().success, true)
+  assert.equal(active, target)
   assert.deepEqual(getPendingDataDirCleanups(systemDir), [])
 })
 

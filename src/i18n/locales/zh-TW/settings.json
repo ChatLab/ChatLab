@@ -260,6 +260,7 @@
       "reset": "還原預設",
       "open": "開啟",
       "serverPathHint": "請輸入執行 CLI 服務的機器可存取的絕對路徑。",
+      "databaseConflict": "無法確認目標目錄中的同名聊天資料庫與目前資料一致。為保留兩份資料，請選擇空目錄遷移。",
       "migrateHint": "偵測到聊天資料庫資料仍在舊位置，建議遷移至統一目錄：",
       "ignoreMigrateHint": "忽略",
       "migrateAction": "一鍵遷移",

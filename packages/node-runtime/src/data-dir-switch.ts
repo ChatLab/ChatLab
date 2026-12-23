@@ -170,6 +170,53 @@ export function isDirectoryEmptyOrMissing(dirPath: string): boolean {
   }
 }
 
+// An interrupted copy can leave a full-size but incomplete database. Compare
+// in bounded chunks so retries can reuse identical files without loading a chat into memory.
+function sameDatabaseContents(source: string, target: string): boolean {
+  const size = fs.statSync(source).size
+  if (fs.statSync(target).size !== size) return false
+  const left = Buffer.allocUnsafe(64 * 1024)
+  const right = Buffer.allocUnsafe(left.length)
+  const a = fs.openSync(source, 'r')
+  let b: number | undefined
+  try {
+    b = fs.openSync(target, 'r')
+    for (let offset = 0; offset < size; offset += left.length) {
+      const length = Math.min(left.length, size - offset)
+      if (fs.readSync(a, left, 0, length, offset) !== length || fs.readSync(b, right, 0, length, offset) !== length)
+        return false
+      if (!left.subarray(0, length).equals(right.subarray(0, length))) return false
+    }
+    return true
+  } finally {
+    fs.closeSync(a)
+    if (b !== undefined) fs.closeSync(b)
+  }
+}
+
+export function hasDataDirMigrationConflict(from: string, to: string): boolean {
+  const src = path.join(from, 'databases')
+  const dest = path.join(to, 'databases')
+  try {
+    if (!fs.statSync(dest, { throwIfNoEntry: false }) || !fs.statSync(src, { throwIfNoEntry: false })) return false
+    for (const name of fs.readdirSync(src)) {
+      if (!name.endsWith('.db') || name.startsWith('._')) continue
+      const source = path.join(src, name)
+      const target = path.join(dest, name)
+      // Never combine a database with an unrelated journal, even if the main files match.
+      const hasJournal = (file: string) =>
+        ['-wal', '-journal'].some((suffix) => fs.statSync(file + suffix, { throwIfNoEntry: false })?.size)
+      if (hasJournal(target)) return true
+      if (!fs.statSync(target, { throwIfNoEntry: false })) continue
+      if (hasJournal(source) || !sameDatabaseContents(source, target)) return true
+    }
+    return false
+  } catch (error) {
+    appLogger.warn('data-dir', 'Could not verify overlapping chat databases', error)
+    return true
+  }
+}
+
 export function copyDirMerge(
   src: string,
   dest: string,
@@ -241,6 +288,15 @@ export function runPendingDataDirMigration(
       }
     }
 
+    if (hasDataDirMigrationConflict(pending.from, pending.to)) {
+      return {
+        ...stats,
+        success: false,
+        from: pending.from,
+        to: pending.to,
+        errors: ['Conflicting chat databases. Choose an empty target directory.'],
+      }
+    }
     stats = copy(pending.from, pending.to, mkdir)
     deps.log?.(
       `数据目录迁移完成: 从 ${pending.from} 到 ${pending.to}，复制 ${stats.copied} 项，跳过 ${stats.skipped} 项，错误 ${stats.errors.length} 项`
@@ -477,6 +533,10 @@ export function createNodeDataDirSwitch(input: {
   if (path.resolve(input.currentDir) === path.resolve(newDir)) {
     clearPendingNodeDataDirMigration(input.systemDir)
     return { success: true, from: input.currentDir, to: newDir, requiresRelaunch: false }
+  }
+
+  if (migrate && hasDataDirMigrationConflict(input.currentDir, newDir)) {
+    return { success: false, error: 'DATA_DIR_DATABASE_CONFLICT' }
   }
 
   const pending = createPendingDataDirMigration({

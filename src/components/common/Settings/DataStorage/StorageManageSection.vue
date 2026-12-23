@@ -262,7 +262,10 @@ async function applyDataDirChange(newDir: string | null, migrate: boolean) {
       ? await window.cacheApi.setDataDir(newDir, migrate)
       : await useCacheService().setDataDir(newDir, migrate)
     if (!result.success) {
-      dataDirError.value = result.error || '设置失败'
+      dataDirError.value =
+        result.error === 'DATA_DIR_DATABASE_CONFLICT'
+          ? t('settings.storage.dataLocation.databaseConflict')
+          : result.error || '设置失败'
       return
     }
 

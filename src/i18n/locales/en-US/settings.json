@@ -260,6 +260,7 @@
       "reset": "Reset",
       "open": "Open",
       "serverPathHint": "Enter an absolute path that is accessible from the machine running the CLI server.",
+      "databaseConflict": "ChatLab could not verify that the chat databases with the same name are identical. Choose an empty folder to keep both copies.",
       "migrateHint": "Chat database data is still at a legacy location. Migrate to the unified directory:",
       "ignoreMigrateHint": "Ignore",
       "migrateAction": "Migrate Now",
