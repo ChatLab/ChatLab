@@ -11,6 +11,7 @@ import {
   getHourlyActivity,
   getDailyOverview,
   getWeekdayActivity,
+  getTimeDistribution,
   getMessageTypeStats,
   getMonthlyActivity,
   getYearlyActivity,
@@ -102,6 +103,17 @@ export function registerAnalyticsRoutes(server: FastifyInstance, ctx: AnalyticsR
       const id = request.params.id
       const filter = parseTimeFilter(request.query)
       return cached('weekday', id, { ...filter }, () => getWeekdayActivity(adapter.ensureReadonly(id), filter))
+    }
+  )
+
+  server.get<{ Params: { id: string }; Querystring: FilteredQuery }>(
+    '/_web/sessions/:id/stats/time-distribution',
+    async (request) => {
+      const id = request.params.id
+      const filter = parseTimeFilter(request.query)
+      return cached('time-distribution', id, { ...filter }, () =>
+        getTimeDistribution(adapter.ensureReadonly(id), filter)
+      )
     }
   )
 

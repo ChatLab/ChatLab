@@ -132,6 +132,21 @@ describe('analytics routes', () => {
     fs.rmSync(root, { recursive: true, force: true })
   })
 
+  it('serves a time distribution scoped to the selected member and dates', async () => {
+    const url = `/_web/sessions/${SESSION_ID}/stats/time-distribution`
+    for (const [query, expected] of [
+      ['', 3],
+      ['?memberId=1&endTs=200', 1],
+    ] as const) {
+      const res = await app.inject({ method: 'GET', url: url + query })
+      assert.equal(res.statusCode, 200)
+      assert.equal(
+        res.json().heatmap.reduce((total: number, cell: number[]) => total + cell[2], 0),
+        expected
+      )
+    }
+  })
+
   it('serves the second identical request from cache without touching the db', async () => {
     const first = await app.inject({ method: 'GET', url: MEMBER_ACTIVITY_URL })
     assert.equal(first.statusCode, 200)

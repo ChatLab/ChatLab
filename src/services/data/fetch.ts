@@ -37,6 +37,7 @@ import type {
   TextStats,
   TextLengthPercentiles,
   MemberMonthlyTrend,
+  TimeDistribution,
   DragonKingAnalysis,
   DivingAnalysis,
   CheckInAnalysis,
@@ -257,6 +258,10 @@ export class FetchDataAdapter implements DataAdapter {
 
   getDailyActivity(sessionId: string, filter?: TimeFilter): Promise<DailyActivity[]> {
     return analyticsGet(`/sessions/${sessionId}/stats/daily${buildFilterParams(filter)}`)
+  }
+
+  getTimeDistribution(sessionId: string, filter?: TimeFilter): Promise<TimeDistribution> {
+    return analyticsGet(`/sessions/${sessionId}/stats/time-distribution${buildFilterParams(filter)}`)
   }
 
   getWeekdayActivity(sessionId: string, filter?: TimeFilter): Promise<WeekdayActivity[]> {

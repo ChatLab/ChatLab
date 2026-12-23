@@ -180,6 +180,10 @@ class FakeSessionRuntime implements WorkerSessionRuntime {
       : []
   }
 
+  async getTimeDistribution() {
+    return { hourly: [], weekday: [], heatmap: [] }
+  }
+
   async getTimeRange(id: string) {
     this.timeRangeCalls.push(id)
     return id === this.session.id ? { start: 1, end: 2 } : null

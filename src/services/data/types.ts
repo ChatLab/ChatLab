@@ -43,6 +43,7 @@ import type {
   TextStats,
   TextLengthPercentiles,
   MemberMonthlyTrend,
+  TimeDistribution,
   DragonKingAnalysis,
   DivingAnalysis,
   CheckInAnalysis,
@@ -191,6 +192,7 @@ export interface DataAdapter {
   getHourlyActivity(sessionId: string, filter?: TimeFilter): Promise<HourlyActivity[]>
   getDailyActivity(sessionId: string, filter?: TimeFilter): Promise<DailyActivity[]>
   getWeekdayActivity(sessionId: string, filter?: TimeFilter): Promise<WeekdayActivity[]>
+  getTimeDistribution(sessionId: string, filter?: TimeFilter): Promise<TimeDistribution>
   getMonthlyActivity(sessionId: string, filter?: TimeFilter): Promise<MonthlyActivity[]>
   getYearlyActivity(sessionId: string, filter?: TimeFilter): Promise<Array<{ year: number; messageCount: number }>>
   getMessageLengthDistribution(sessionId: string, filter?: TimeFilter): Promise<MessageLengthDistribution>
