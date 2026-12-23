@@ -153,6 +153,7 @@ export { buildSemanticSearchGuidance } from './agent'
 export {
   CROSS_CHAT_MAX_TOOL_RESULT_TOKENS,
   buildCrossChatSystemPrompt,
+  buildCrossChatToolContext,
   resolveCrossChatToolResultTokenBudget,
   runCrossChatAgent,
 } from './cross-chat-agent'

@@ -1,10 +1,18 @@
 import type { AgentTool } from '@earendil-works/pi-agent-core'
 import type { Api as PiApi, Model as PiModel } from '@earendil-works/pi-ai'
-import type { AIEntityRef } from '@openchatlab/shared-types'
+import type { AIEntityRef, CrossChatMessageSource, CrossChatRecentSessionSummary } from '@openchatlab/shared-types'
 import type { ThinkingLevel } from '@openchatlab/core'
+import type { SessionRuntimeAdapter } from '../services/adapters'
+import type { CrossChatAnalysisService } from '../services/cross-chat-analysis/service'
+import {
+  preprocessCrossChatLabel,
+  preprocessCrossChatMessages,
+  preprocessCrossChatSummaries,
+} from '../services/cross-chat-analysis/preprocess'
+import type { PreprocessConfig } from './preprocessor'
 import { DEFAULT_CONTEXT_COMPRESSION_CONFIG } from './compression'
 import { createAiTranslate } from './i18n'
-import { initTokenizer } from './tokenizer'
+import { countTokens, initTokenizer } from './tokenizer'
 import type { AIChatManager } from './chats'
 import { buildEntityMemoryPrompt, buildGlobalMemoryPrompt, type AIMemoryService } from './memory'
 import { AgentEventHandler, type AgentStreamChunk } from './agent/event-handler'
@@ -33,6 +41,30 @@ export interface RunCrossChatAgentOptions {
   abortSignal?: AbortSignal
   thinkingLevel?: ThinkingLevel
   logger?: CrossChatAgentLogger
+}
+
+export function buildCrossChatToolContext(options: {
+  analysisService: CrossChatAnalysisService
+  sessionAdapter: SessionRuntimeAdapter
+  locale?: string
+  entityRefs?: AIEntityRef[]
+  preprocessConfig?: Record<string, unknown>
+  maxToolResultTokens: number
+  memoryService: AIMemoryService
+  aiChatId: string
+  reportMemoryChange?: (memoryId: string) => void
+}) {
+  const { sessionAdapter, preprocessConfig, ...context } = options
+  const config = preprocessConfig as PreprocessConfig | undefined
+  return {
+    ...context,
+    countTokens,
+    preprocessMessagesBySession: (sessionId: string, messages: CrossChatMessageSource[]) =>
+      preprocessCrossChatMessages(sessionAdapter, sessionId, messages, config),
+    preprocessSummariesBySession: (sessionId: string, summaries: CrossChatRecentSessionSummary[]) =>
+      preprocessCrossChatSummaries(sessionAdapter, sessionId, summaries, config),
+    preprocessModelLabel: (value: string, pseudonym: string) => preprocessCrossChatLabel(value, pseudonym, config),
+  }
 }
 
 export const CROSS_CHAT_MAX_TOOL_RESULT_TOKENS = 128_000
