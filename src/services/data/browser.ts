@@ -19,7 +19,13 @@ import type {
   WeekdayActivity,
 } from '@/types/analysis'
 import type { LanguagePreferenceResult } from '@/types/quotes/languagePreference'
-import type { JourneyStats, MemberMonthlyTrend, WordFrequencyParams, WordFrequencyResult } from '@openchatlab/core'
+import type {
+  JourneyStats,
+  MemberMonthlyTrend,
+  TimeDistribution,
+  WordFrequencyParams,
+  WordFrequencyResult,
+} from '@openchatlab/core'
 import type { AnnualSummaryRange, TimeFilter, TimeInvestmentResponse } from '@openchatlab/shared-types'
 import type { BrowserRuntimeRpcPort } from '../browser-runtime/types'
 import { withAnalyticsRequestEpoch } from '../utils/http'
@@ -34,6 +40,7 @@ type BrowserSessionDataAdapter = Pick<
   | 'getHourlyActivity'
   | 'getDailyActivity'
   | 'getWeekdayActivity'
+  | 'getTimeDistribution'
   | 'getTimeRange'
   | 'getAvailableYears'
   | 'getMemberActivity'
@@ -90,6 +97,10 @@ export class BrowserDataAdapter implements BrowserSessionDataAdapter {
 
   getDailyActivity(sessionId: string, filter?: TimeFilter): Promise<DailyActivity[]> {
     return this.requestAnalysis('analysis.daily', { sessionId, filter })
+  }
+
+  getTimeDistribution(sessionId: string, filter?: TimeFilter): Promise<TimeDistribution> {
+    return this.requestAnalysis('analysis.timeDistribution', { sessionId, filter })
   }
 
   getWeekdayActivity(sessionId: string, filter?: TimeFilter): Promise<WeekdayActivity[]> {

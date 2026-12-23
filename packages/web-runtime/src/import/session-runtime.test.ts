@@ -993,6 +993,11 @@ describe('BrowserSessionRuntime', () => {
       ]
     )
     assert.ok(weekday.some((item) => item.messageCount > 0))
+    const distribution = await runtime.getTimeDistribution('overview-query-session', { endTs: firstTimestamp + 1 })
+    assert.equal(
+      distribution.heatmap.reduce((total, [, , count]) => total + count, 0),
+      2
+    )
     if (!timeRange) assert.fail('time range query should return imported session bounds')
     assert.ok(timeRange.start && timeRange.end)
     assert.ok(years.length > 0)

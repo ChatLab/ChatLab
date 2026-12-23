@@ -37,6 +37,7 @@ export type WorkerSessionRuntime = Pick<
   | 'getHourlyActivity'
   | 'getDailyActivity'
   | 'getWeekdayActivity'
+  | 'getTimeDistribution'
   | 'getTimeRange'
   | 'getAvailableYears'
   | 'getMemberActivity'
@@ -274,6 +275,12 @@ export class WebRuntimeWorkerController {
           message: 'Browser weekday activity query completed',
           data: { sessionId: request.payload.sessionId, durationMs: Math.round(performance.now() - startedAt) },
         })
+        return result
+      }
+      case 'analysis.timeDistribution': {
+        const startedAt = this.startAnalysisQuery()
+        const result = await this.sessionRuntime.getTimeDistribution(request.payload.sessionId, request.payload.filter)
+        this.emitAnalysisQueryCompleted(request, startedAt)
         return result
       }
       case 'analysis.timeRange': {

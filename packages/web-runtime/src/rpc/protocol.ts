@@ -16,6 +16,7 @@ import type {
   TextLengthPercentiles,
   TextStats,
   WeekdayActivity,
+  TimeDistribution,
   WordFrequencyParams,
   WordFrequencyResult,
   YearlyActivity,
@@ -109,6 +110,10 @@ export interface WebRuntimeTaskMap {
   'analysis.weekday': {
     payload: { sessionId: string; filter?: BrowserTimeFilter }
     result: WeekdayActivity[]
+  }
+  'analysis.timeDistribution': {
+    payload: { sessionId: string; filter?: BrowserTimeFilter }
+    result: TimeDistribution
   }
   'analysis.timeRange': {
     payload: { sessionId: string }
@@ -297,6 +302,7 @@ const WEB_RUNTIME_TASK_TYPES: Record<WebRuntimeTaskType, true> = {
   'analysis.hourly': true,
   'analysis.daily': true,
   'analysis.weekday': true,
+  'analysis.timeDistribution': true,
   'analysis.timeRange': true,
   'analysis.availableYears': true,
   'analysis.members': true,

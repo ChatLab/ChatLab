@@ -24,6 +24,7 @@ import {
   getTextStats as queryTextStats,
   getTimeRange as queryTimeRange,
   getWeekdayActivity as queryWeekdayActivity,
+  getTimeDistribution as queryTimeDistribution,
   getYearlyActivity as queryYearlyActivity,
   aggregateTimeInvestmentFacts,
   getTimeInvestmentSessionFacts,
@@ -44,6 +45,7 @@ import {
   type TextLengthPercentiles,
   type TextStats,
   type WeekdayActivity,
+  type TimeDistribution,
   type WordFrequencyParams,
   type WordFrequencyResult,
   type YearlyActivity,
@@ -331,6 +333,10 @@ export class BrowserSessionRuntime {
     return this.database.withDatabase(sessionDatabaseFilename(id), CHAT_DB_TABLES, (db) =>
       queryWeekdayActivity(db, filter)
     )
+  }
+
+  async getTimeDistribution(id: string, filter?: BrowserTimeFilter): Promise<TimeDistribution> {
+    return this.withSessionDatabase(id, (db) => queryTimeDistribution(db, filter))
   }
 
   async getTimeRange(id: string): Promise<{ start: number; end: number } | null> {

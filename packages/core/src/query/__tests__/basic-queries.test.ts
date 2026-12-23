@@ -13,6 +13,9 @@ import assert from 'node:assert/strict'
 import Database from 'better-sqlite3'
 import {
   getDailyOverview,
+  getHourlyActivity,
+  getTimeDistribution,
+  getWeekdayActivity,
   getTextStats,
   getLongMessageCount,
   getMemberMonthlyTrend,
@@ -91,6 +94,38 @@ describe('basic-queries text/length stats', () => {
     } catch {
       /* already closed */
     }
+  })
+
+  it('counts actual local weekday/hour pairs and keeps the filtered chart totals consistent', () => {
+    raw.exec('DELETE FROM message')
+    const insert = raw.prepare('INSERT INTO message (sender_id, ts, type) VALUES (?, ?, 0)')
+    const local = (day: number, hour: number) => new Date(2024, 0, day, hour).getTime() / 1000
+    insert.run(1, local(1, 9))
+    insert.run(1, local(2, 21))
+    insert.run(99, local(1, 21))
+    insert.run(2, local(2, 9))
+    insert.run(1, local(7, 23))
+    const filter = { startTs: local(1, 9), endTs: local(2, 21), memberId: 1 }
+    const { heatmap, hourly, weekday } = getTimeDistribution(db, filter)
+    assert.equal(heatmap.length, 168)
+    assert.deepEqual(
+      heatmap.filter(([, , count]) => count > 0),
+      [
+        [9, 0, 1],
+        [21, 1, 1],
+      ]
+    )
+    assert.deepEqual(hourly, getHourlyActivity(db, filter))
+    assert.deepEqual(weekday, getWeekdayActivity(db, filter))
+    assert.deepEqual(
+      getTimeDistribution(db).heatmap.filter(([, , count]) => count > 0),
+      [
+        [9, 0, 1],
+        [9, 1, 1],
+        [21, 1, 1],
+        [23, 6, 1],
+      ]
+    )
   })
 
   it('counts text characters and message types per active day in the selected scope', () => {

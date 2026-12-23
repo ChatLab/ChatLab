@@ -40,6 +40,13 @@ export interface WeekdayActivity {
   messageCount: number
 }
 
+export interface TimeDistribution {
+  hourly: HourlyActivity[]
+  weekday: WeekdayActivity[]
+  /** Local [hour, weekday index (Monday = 0), message count], including empty cells. */
+  heatmap: Array<[number, number, number]>
+}
+
 export interface MonthlyActivity {
   month: number
   messageCount: number
@@ -258,6 +265,33 @@ export function getWeekdayActivity(db: DatabaseAdapter, filter?: TimeFilter): We
     result.push({ weekday: w, messageCount: found ? found.messageCount : 0 })
   }
   return result
+}
+
+export function getTimeDistribution(db: DatabaseAdapter, filter?: TimeFilter): TimeDistribution {
+  const { clause, params } = buildTimeFilter(filter)
+  const rows = db
+    .prepare(
+      `SELECT
+        (CAST(strftime('%w', msg.ts, 'unixepoch', 'localtime') AS INTEGER) + 6) % 7 AS dayIndex,
+        CAST(strftime('%H', msg.ts, 'unixepoch', 'localtime') AS INTEGER) AS hour,
+        COUNT(*) AS messageCount
+      FROM message msg
+      JOIN member m ON msg.sender_id = m.id
+      ${buildSystemMessageFilter(clause)}
+      GROUP BY dayIndex, hour`
+    )
+    .all(...params) as Array<{ dayIndex: number; hour: number; messageCount: number }>
+
+  const hourly = Array.from({ length: 24 }, (_, hour) => ({ hour, messageCount: 0 }))
+  const weekday = Array.from({ length: 7 }, (_, day) => ({ weekday: day + 1, messageCount: 0 }))
+  const heatmap = Array.from({ length: 7 * 24 }, (_, i): [number, number, number] => [i % 24, Math.floor(i / 24), 0])
+  for (const { dayIndex, hour, messageCount } of rows) {
+    if (dayIndex == null || hour == null) continue
+    hourly[hour].messageCount += messageCount
+    weekday[dayIndex].messageCount += messageCount
+    heatmap[dayIndex * 24 + hour][2] = messageCount
+  }
+  return { hourly, weekday, heatmap }
 }
 
 /**

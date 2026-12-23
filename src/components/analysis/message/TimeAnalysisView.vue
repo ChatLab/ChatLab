@@ -6,12 +6,10 @@ import type { EChartBarData, EChartHeatmapData, EChartCalendarData } from '@/com
 import { SectionCard, LoadingState } from '@/components/UI'
 import { useDataService } from '@/services/data/service'
 import type {
-  HourlyActivity,
-  WeekdayActivity,
+  TimeDistribution,
   MonthlyActivity,
   DailyActivity,
   YearlyActivity,
-  MessageTypeStats,
   MemberMonthlyTrend,
 } from '@openchatlab/core'
 import TimeProfileCard from './TimeProfileCard.vue'
@@ -27,9 +25,7 @@ const props = defineProps<{
 const { t } = useI18n()
 
 const isLoading = ref(true)
-const messageTypes = ref<MessageTypeStats[]>([])
-const hourlyActivity = ref<HourlyActivity[]>([])
-const weekdayActivity = ref<WeekdayActivity[]>([])
+const distribution = ref<TimeDistribution>({ hourly: [], weekday: [], heatmap: [] })
 const monthlyActivity = ref<MonthlyActivity[]>([])
 const yearlyActivity = ref<YearlyActivity[]>([])
 const dailyActivity = ref<DailyActivity[]>([])
@@ -73,27 +69,15 @@ const monthNames = computed(() => [
   t('common.month.dec'),
 ])
 
-// 小时分布
-const hourlyChartData = computed<EChartBarData>(() => {
-  const hourMap = new Map(hourlyActivity.value.map((h) => [h.hour, h.messageCount]))
-  const labels: string[] = []
-  const values: number[] = []
-  for (let i = 0; i < 24; i++) {
-    labels.push(`${i}`)
-    values.push(hourMap.get(i) || 0)
-  }
-  return { labels, values }
-})
+const hourlyChartData = computed<EChartBarData>(() => ({
+  labels: distribution.value.hourly.map(({ hour }) => String(hour)),
+  values: distribution.value.hourly.map(({ messageCount }) => messageCount),
+}))
 
-// 星期分布
-const weekdayChartData = computed<EChartBarData>(() => {
-  const dayMap = new Map(weekdayActivity.value.map((w) => [w.weekday, w.messageCount]))
-  const values: number[] = []
-  for (let i = 1; i <= 7; i++) {
-    values.push(dayMap.get(i) || 0)
-  }
-  return { labels: weekdayNames.value, values }
-})
+const weekdayChartData = computed<EChartBarData>(() => ({
+  labels: weekdayNames.value,
+  values: distribution.value.weekday.map(({ messageCount }) => messageCount),
+}))
 
 // 月份分布
 const monthlyChartData = computed<EChartBarData>(() => {
@@ -115,23 +99,11 @@ const yearlyChartData = computed<EChartBarData>(() => {
 })
 
 // 热力图
-const heatmapChartData = computed<EChartHeatmapData>(() => {
-  const xLabels = Array.from({ length: 24 }, (_, i) => `${i}:00`)
-  const yLabels = weekdayNames.value
-  const total = messageTypes.value.reduce((sum, item) => sum + item.count, 0) || 1
-  const data: Array<[number, number, number]> = []
-
-  for (let day = 1; day <= 7; day++) {
-    for (let hour = 0; hour < 24; hour++) {
-      const dayCount = weekdayActivity.value.find((w) => w.weekday === day)?.messageCount || 0
-      const hourCount = hourlyActivity.value.find((h) => h.hour === hour)?.messageCount || 0
-      const value = Math.round((dayCount * hourCount) / total)
-      data.push([hour, day - 1, value])
-    }
-  }
-
-  return { xLabels, yLabels, data }
-})
+const heatmapChartData = computed<EChartHeatmapData>(() => ({
+  xLabels: distribution.value.hourly.map(({ hour }) => `${hour}:00`),
+  yLabels: weekdayNames.value,
+  data: distribution.value.heatmap,
+}))
 
 // 日历
 const calendarChartData = computed<EChartCalendarData[]>(() =>
@@ -257,19 +229,15 @@ async function loadData() {
   isLoading.value = true
   try {
     const data = useDataService()
-    const [types, hourly, weekday, monthly, yearly, daily, trend] = await Promise.all([
-      data.getMessageTypeDistribution(props.sessionId, props.timeFilter),
-      data.getHourlyActivity(props.sessionId, props.timeFilter),
-      data.getWeekdayActivity(props.sessionId, props.timeFilter),
+    const [time, monthly, yearly, daily, trend] = await Promise.all([
+      data.getTimeDistribution(props.sessionId, props.timeFilter),
       data.getMonthlyActivity(props.sessionId, props.timeFilter),
       data.getYearlyActivity(props.sessionId, props.timeFilter),
       data.getDailyActivity(props.sessionId, props.timeFilter),
       data.getMemberMonthlyTrend(props.sessionId, props.timeFilter),
     ])
 
-    messageTypes.value = types
-    hourlyActivity.value = hourly
-    weekdayActivity.value = weekday
+    distribution.value = time
     monthlyActivity.value = monthly
     yearlyActivity.value = yearly
     dailyActivity.value = daily
@@ -300,8 +268,8 @@ watch(
       <!-- 时间画像卡 -->
       <TimeProfileCard
         v-if="dailyActivity.length > 0"
-        :hourly-activity="hourlyActivity"
-        :weekday-activity="weekdayActivity"
+        :hourly-activity="distribution.hourly"
+        :weekday-activity="distribution.weekday"
         :daily-activity="dailyActivity"
       />
 
