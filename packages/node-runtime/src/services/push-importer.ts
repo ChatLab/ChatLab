@@ -25,6 +25,7 @@ import {
 } from '../import/message-deduplicator'
 import { appLogger } from '../logging/app-logger'
 import { isValidImportSessionId } from '../import/session-id'
+import { invalidateMemberMutationCaches } from './member-service'
 
 const SYSTEM_SENDER_ID = 'SYSTEM'
 const SYSTEM_MEMBER_NAME = '系统消息'
@@ -610,6 +611,12 @@ export async function pushImport(
         payload
       )
       if (!outcome.ok) return outcome
+
+      // A committed roster change can leave MAX(message.id) unchanged.
+      const { membersAdded, membersUpdated } = outcome.result.updates
+      if (membersAdded > 0 || membersUpdated > 0) {
+        invalidateMemberMutationCaches(sessionId, dbManager.getCacheDir())
+      }
 
       try {
         dbManager.raiseCurrentChatDbCompatibilityGate()
