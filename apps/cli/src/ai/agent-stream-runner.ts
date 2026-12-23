@@ -28,6 +28,8 @@ import {
   resolveChartRuntimeForRequest,
   resolveCrossChatToolResultTokenBudget,
   runCrossChatAgent,
+  runSessionAgent,
+  createAiTranslate,
 } from '@openchatlab/node-runtime'
 import { getChatOverview, normalizeBuiltinToolNames } from '@openchatlab/core'
 import type { ChartAutoMode } from '@openchatlab/shared-types'
@@ -37,7 +39,6 @@ import { AGENT_TOOL_REGISTRY, SEMANTIC_SEARCH_TOOL_NAME } from '@openchatlab/too
 import { buildSemanticSearchGuidance } from '@openchatlab/node-runtime'
 import { adaptToolsForAgent } from './tool-adapter'
 import { loadAssistantConfig } from './assistant-loader'
-import { runServerAgent } from './agent'
 import { createCliCrossChatTools } from './cross-chat-tool-adapter'
 import { getServerAiLogger } from './logger'
 
@@ -98,7 +99,7 @@ export function createCliRunAgentStream(
       aiChatId,
       historyLeafMessageId,
       chatKind = 'session',
-      sessionId,
+      sessionId = '',
       entityRefs,
       chatType,
       locale,
@@ -125,6 +126,18 @@ export function createCliRunAgentStream(
       return
     }
 
+    if (chatKind === 'session' && !sessionId) {
+      onEvent({ type: 'error', error: { name: 'ValidationError', message: 'Session ID is required' } })
+      onEvent({ type: 'done', isFinished: true })
+      return
+    }
+    const llmConfig = llmConfigStore.getDefaultAssistantConfig()
+    if (!llmConfig) {
+      onEvent({ type: 'error', error: { name: 'ConfigError', message: 'LLM service not configured' } })
+      onEvent({ type: 'done', isFinished: true })
+      return
+    }
+    const piModel = buildPiModel(llmConfig)
     let assistantSystemPrompt: string | undefined
     let assistantAllowedTools: string[] | undefined
     if (assistantId) {
@@ -135,17 +148,11 @@ export function createCliRunAgentStream(
       assistantAllowedTools = assistantConfig?.allowedBuiltinTools
     }
 
-    const llmConfig = llmConfigStore.getDefaultAssistantConfig()
     const maxToolResultPercent = DEFAULT_CONTEXT_COMPRESSION_CONFIG.maxToolResultPercent ?? 50
-    const contextWindow = llmConfig ? (buildPiModel(llmConfig).contextWindow ?? 128000) : 128000
+    const contextWindow = piModel.contextWindow ?? 128000
     const maxToolResultTokens = Math.floor(contextWindow * (maxToolResultPercent / 100))
 
     if (chatKind === 'global') {
-      if (!llmConfig) {
-        onEvent({ type: 'error', error: { name: 'ConfigError', message: 'LLM service not configured' } })
-        onEvent({ type: 'done', isFinished: true })
-        return
-      }
       if (!options.crossChatAnalysisService || !options.sessionAdapter || !options.memoryService) {
         onEvent({ type: 'error', error: { name: 'RuntimeError', message: 'Cross-chat analysis is unavailable' } })
         onEvent({ type: 'done', isFinished: true })
@@ -168,7 +175,7 @@ export function createCliRunAgentStream(
         aiChatId,
         historyLeafMessageId,
         locale,
-        piModel: buildPiModel(llmConfig),
+        piModel,
         apiKey: llmConfig.apiKey,
         tools,
         aiChatManager,
@@ -178,12 +185,6 @@ export function createCliRunAgentStream(
         thinkingLevel: thinkingLevel as import('@openchatlab/core').ThinkingLevel | undefined,
         logger: getServerAiLogger() ?? undefined,
       })
-      return
-    }
-
-    if (!sessionId) {
-      onEvent({ type: 'error', error: { name: 'ValidationError', message: 'Session ID is required' } })
-      onEvent({ type: 'done', isFinished: true })
       return
     }
 
@@ -278,24 +279,30 @@ export function createCliRunAgentStream(
       }
     }
 
-    await runServerAgent({
+    await runSessionAgent({
       userMessage,
       aiChatId,
       historyLeafMessageId,
       chatType,
       locale,
       assistantSystemPrompt,
-      skillMenu: resolvedSkillMenu,
-      skillDef: resolvedSkillDef,
+      skillCtx: resolvedSkillDef
+        ? { skillDef: resolvedSkillDef }
+        : resolvedSkillMenu
+          ? { skillMenu: resolvedSkillMenu }
+          : undefined,
       tools: agentTools,
-      llmConfig,
+      piModel,
+      apiKey: llmConfig.apiKey,
+      t: createAiTranslate(locale),
+      logger: getServerAiLogger() ?? undefined,
       aiChatManager,
       onEvent,
       abortSignal,
       ownerInfo,
       mentionedMembers,
       dataSnapshot,
-      thinkingLevel,
+      thinkingLevel: thinkingLevel as import('@openchatlab/core').ThinkingLevel | undefined,
       chartAutoMode: resolvedChartAutoMode,
     })
   }

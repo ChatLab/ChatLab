@@ -1,18 +1,16 @@
 import type { AgentTool } from '@earendil-works/pi-agent-core'
-import type { Api as PiApi, Message as PiMessage, Model as PiModel } from '@earendil-works/pi-ai'
+import type { Api as PiApi, Model as PiModel } from '@earendil-works/pi-ai'
 import type { AIEntityRef } from '@openchatlab/shared-types'
 import type { ThinkingLevel } from '@openchatlab/core'
-import { DEFAULT_CONTEXT_COMPRESSION_CONFIG, checkAndCompress, createCompressionLlmAdapter } from './compression'
+import { DEFAULT_CONTEXT_COMPRESSION_CONFIG } from './compression'
 import { createAiTranslate } from './i18n'
 import { initTokenizer } from './tokenizer'
 import type { AIChatManager } from './chats'
 import { buildEntityMemoryPrompt, buildGlobalMemoryPrompt, type AIMemoryService } from './memory'
 import { AgentEventHandler, type AgentStreamChunk } from './agent/event-handler'
 import { appendEntityRefsForModel } from './agent/history'
-import { DEFAULT_MAX_TOOL_ROUNDS } from './agent/constants'
-import { runAgentCore } from './agent/core'
-import { resolveTurnPlan } from './agent/turn'
-import { formatAIError } from './error-formatter'
+import { finishTurn, runAgentTurn } from './agent/turn'
+import { compressTurnHistory, readTurnHistory } from './agent/turn-context'
 
 export interface CrossChatAgentLogger {
   info(category: string, message: string, data?: unknown): void
@@ -50,7 +48,6 @@ export async function runCrossChatAgent(options: RunCrossChatAgentOptions): Prom
     userMessage,
     entityRefs,
     aiChatId,
-    historyLeafMessageId,
     locale = 'zh-CN',
     piModel,
     apiKey,
@@ -81,122 +78,32 @@ export async function runCrossChatAgent(options: RunCrossChatAgentOptions): Prom
   )
   const systemPrompt = buildCrossChatSystemPrompt(locale, new Date(), globalMemoryPrompt, entityMemoryPrompt)
   const handler = new AgentEventHandler({ onChunk: onEvent, context: {}, systemPrompt })
-  let cachedMessages: PiMessage[] = []
+  if (abortSignal?.aborted) return finishTurn({ handler, onEvent }, { kind: 'aborted' })
+  await compressTurnHistory(options, systemPrompt, () => handler.emitStatus('compressing', []))
+  if (abortSignal?.aborted) return finishTurn({ handler, onEvent }, { kind: 'aborted' })
 
-  const finishAborted = () => {
-    handler.emitStatus('aborted', cachedMessages, { force: true })
-    onEvent({ type: 'done', isFinished: true, usage: handler.cloneUsage() })
-  }
-
-  if (abortSignal?.aborted) {
-    finishAborted()
-    return
-  }
-
-  if (historyLeafMessageId === undefined) {
-    const compressionResult = await checkAndCompress(
-      aiChatId,
-      DEFAULT_CONTEXT_COMPRESSION_CONFIG,
-      systemPrompt,
-      createCompressionLlmAdapter({
-        piModel,
-        apiKey,
-        onCompressing: () => handler.emitStatus('compressing', []),
-      }),
-      aiChatManager,
-      logger,
-      { signal: abortSignal }
-    )
-    if (compressionResult.compressed) {
-      onEvent({
-        type: 'compression_done',
-        compressionResult: {
-          summaryContent: compressionResult.summaryContent ?? '',
-          tokensBefore: compressionResult.tokensBefore ?? 0,
-          tokensAfter: compressionResult.tokensAfter ?? 0,
-          timestamp: Date.now(),
-        },
-      })
-    }
-  }
-
-  if (abortSignal?.aborted) {
-    finishAborted()
-    return
-  }
-
-  const history = aiChatManager.getHistoryForAgent(aiChatId, undefined, historyLeafMessageId)
-  const modelUserMessage = appendEntityRefsForModel(userMessage, entityRefs)
-  handler.emitStatus('preparing', [], { pendingUserMessage: modelUserMessage, force: true })
-
-  try {
-    const routeInput = {
-      userMessage: modelUserMessage,
-      chatType: 'group' as const,
+  const history = readTurnHistory(options, 'global')
+  await runAgentTurn({
+    piModel,
+    apiKey,
+    abortSignal,
+    onEvent,
+    handler,
+    logger,
+    systemPrompt,
+    providerSessionId: aiChatId,
+    tools,
+    thinkingLevel,
+    steerMessage: createAiTranslate(locale)('ai.agent.answerWithoutTools'),
+    input: {
+      userMessage: appendEntityRefsForModel(userMessage, entityRefs),
+      chatType: 'group',
       locale,
       availableTools: tools.map((tool) => tool.name),
       availableCapabilities: [],
-    }
-    const turn = await resolveTurnPlan(routeInput, {
-      piModel,
-      apiKey,
-      systemPrompt,
-      abortSignal,
-      onEvent,
-    })
-
-    if (turn.aborted || abortSignal?.aborted) return finishAborted()
-    const result = await runAgentCore({
-      piModel,
-      apiKey,
-      systemPrompt: turn.systemPrompt,
-      tools,
-      history,
-      userMessage: modelUserMessage,
-      maxToolRounds: DEFAULT_MAX_TOOL_ROUNDS,
-      abortSignal,
-      providerSessionId: aiChatId,
-      locale,
-      logger,
-      steerMessage: createAiTranslate(locale)('ai.agent.answerWithoutTools'),
-      thinkingLevel,
-      onConvertToLlm: (messages) => {
-        cachedMessages = messages as PiMessage[]
-      },
-      onEvent: (event) => handler.handleCoreEvent(event, cachedMessages),
-      onDebugContext: aiChatManager.getDebugContextHandler(aiChatId),
-    })
-    if (abortSignal?.aborted) {
-      finishAborted()
-      return
-    }
-    if (result.error) {
-      onEvent({
-        type: 'error',
-        error: {
-          name: result.stopReason === 'length' ? 'OutputLimitError' : 'AgentError',
-          message: formatAIError(result.error),
-        },
-      })
-    }
-    handler.emitStatus(result.error ? 'error' : 'completed', cachedMessages, { force: true })
-    logger?.info('CrossChatAgent', 'Cross-chat agent execution ended', {
-      aiChatId,
-      stopReason: result.stopReason,
-      toolRounds: result.toolRounds,
-      toolsUsed: result.toolsUsed.length,
-    })
-    onEvent({ type: 'done', isFinished: true, usage: result.usage })
-  } catch (error) {
-    if (abortSignal?.aborted) {
-      finishAborted()
-      return
-    }
-    logger?.error('CrossChatAgent', 'Cross-chat agent execution failed', error)
-    handler.emitStatus('error', cachedMessages, { force: true })
-    onEvent({ type: 'error', error: { name: 'AgentError', message: formatAIError(error) } })
-    onEvent({ type: 'done', isFinished: true, usage: handler.cloneUsage() })
-  }
+    },
+    getCoreContext: () => ({ history, onDebugContext: aiChatManager.getDebugContextHandler(aiChatId) }),
+  })
 }
 
 export function buildCrossChatSystemPrompt(

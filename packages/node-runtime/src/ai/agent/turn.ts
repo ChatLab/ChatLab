@@ -1,9 +1,12 @@
+import type { Message } from '@earendil-works/pi-ai'
+import { formatAIError } from '../error-formatter'
+import { runAgentCore } from './core'
 import type { AiLogger } from '../ai-logger'
-import type { AgentStreamChunk } from './event-handler'
+import type { AgentEventHandler, AgentStreamChunk } from './event-handler'
 import { buildPlanGuidance, createAnalysisPlanner, createPlanContentBlock } from './planner'
 import type { PlannerInput } from './planning-types'
 import { createLlmRouteDecider, decideRequestRoute } from './router'
-import type { AgentCoreOptions } from './types'
+import type { AgentCoreOptions, AgentCoreResult } from './types'
 
 interface TurnPlanOptions extends Pick<AgentCoreOptions, 'piModel' | 'apiKey' | 'systemPrompt' | 'abortSignal'> {
   onEvent: (event: AgentStreamChunk) => void
@@ -65,4 +68,99 @@ export async function resolveTurnPlan(input: PlannerInput, options: TurnPlanOpti
     elapsedMs,
   })
   return { aborted: false, systemPrompt: `${systemPrompt}\n\n${buildPlanGuidance(plan)}` }
+}
+
+interface TurnEvents {
+  handler: AgentEventHandler
+  onEvent: TurnPlanOptions['onEvent']
+}
+
+interface AgentTurnOptions extends TurnPlanOptions, TurnEvents {
+  input: PlannerInput
+  tools: AgentCoreOptions['tools']
+  thinkingLevel?: AgentCoreOptions['thinkingLevel']
+  providerSessionId: string
+  steerMessage: string
+  logger?: Pick<AiLogger, 'info' | 'warn' | 'error'>
+  getCoreContext: () => Pick<AgentCoreOptions, 'history' | 'onDebugContext'>
+}
+
+type TurnOutcome =
+  | { kind: 'aborted' }
+  | { kind: 'returned'; result: AgentCoreResult }
+  | { kind: 'exception'; error: unknown }
+
+export function finishTurn({ handler, onEvent }: TurnEvents, outcome: TurnOutcome, messages: Message[] = []): void {
+  const result = outcome.kind === 'returned' ? outcome.result : undefined
+  if (outcome.kind === 'aborted') {
+    handler.emitStatus('aborted', messages, { force: true })
+  } else if (outcome.kind === 'exception' || result?.error) {
+    const error = outcome.kind === 'exception' ? outcome.error : outcome.result.error
+    const chunk: AgentStreamChunk = {
+      type: 'error',
+      error: {
+        name: result?.stopReason === 'length' ? 'OutputLimitError' : 'AgentError',
+        message: formatAIError(error),
+      },
+    }
+    if (outcome.kind === 'returned') onEvent(chunk)
+    handler.emitStatus('error', messages, { force: true })
+    if (outcome.kind === 'exception') onEvent(chunk)
+  } else {
+    handler.emitStatus('completed', messages, { force: true })
+  }
+  onEvent({ type: 'done', isFinished: true, usage: result?.usage ?? handler.cloneUsage() })
+}
+
+export async function runAgentTurn(options: AgentTurnOptions): Promise<void> {
+  const {
+    input,
+    handler,
+    piModel,
+    apiKey,
+    abortSignal,
+    logger,
+    tools,
+    providerSessionId,
+    thinkingLevel,
+    steerMessage,
+  } = options
+  const { userMessage, locale } = input
+  let messages: Message[] = []
+  let outcome: TurnOutcome
+  handler.emitStatus('preparing', messages, { pendingUserMessage: userMessage, force: true })
+  try {
+    const turn = await resolveTurnPlan(input, options)
+    if (turn.aborted || abortSignal?.aborted) {
+      outcome = { kind: 'aborted' }
+    } else {
+      const result = await runAgentCore({
+        piModel,
+        apiKey,
+        systemPrompt: turn.systemPrompt,
+        tools,
+        userMessage,
+        abortSignal,
+        providerSessionId,
+        locale,
+        logger,
+        steerMessage,
+        thinkingLevel,
+        ...options.getCoreContext(),
+        onConvertToLlm: (filtered) => {
+          messages = filtered
+        },
+        onEvent: (event) => handler.handleCoreEvent(event, messages),
+      })
+      outcome = abortSignal?.aborted ? { kind: 'aborted' } : { kind: 'returned', result }
+    }
+  } catch (error) {
+    if (abortSignal?.aborted) {
+      outcome = { kind: 'aborted' }
+    } else {
+      logger?.error('Agent', 'Agent execution failed', error)
+      outcome = { kind: 'exception', error }
+    }
+  }
+  finishTurn(options, outcome, messages)
 }

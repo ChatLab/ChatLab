@@ -67,47 +67,52 @@ describe('CLI chart capability tool filtering', () => {
 })
 
 describe('CLI agent conversation target validation', () => {
-  it('rejects a global conversation before the default session tool path can run', async () => {
-    let databaseOpenCalls = 0
-    const dbManager = {
-      pathProvider: { getAiDataDir: () => '/tmp/chatlab-agent-runner-test' },
-      open() {
-        databaseOpenCalls++
-        throw new Error('session database must not be opened')
-      },
-    } as unknown as DatabaseManager
-    const aiChatManager = {
-      getAIChat: () => ({
-        id: 'global-chat-1',
-        sessionId: '',
-        kind: 'global',
-        title: null,
-        assistantId: 'default',
-        createdAt: 1,
-        updatedAt: 1,
-      }),
-    } as unknown as AIChatManager
-    const llmConfigStore = {
-      getDefaultAssistantConfig: () => null,
-    } as unknown as LLMConfigStore
-    const events: AgentStreamChunk[] = []
-    const runAgentStream = createCliRunAgentStream(dbManager, aiChatManager, { llmConfigStore })
+  for (const [kind, error] of [
+    ['global', 'ValidationError'],
+    ['session', 'ConfigError'],
+  ] as const) {
+    it(`returns ${error} before opening a session database without a configured model`, async () => {
+      let databaseOpenCalls = 0
+      const dbManager = {
+        pathProvider: { getAiDataDir: () => '/tmp/chatlab-agent-runner-test' },
+        open() {
+          databaseOpenCalls++
+          throw new Error('session database must not be opened')
+        },
+      } as unknown as DatabaseManager
+      const aiChatManager = {
+        getAIChat: () => ({
+          id: 'global-chat-1',
+          sessionId: kind === 'session' ? 'private-session-1' : '',
+          kind,
+          title: null,
+          assistantId: 'default',
+          createdAt: 1,
+          updatedAt: 1,
+        }),
+      } as unknown as AIChatManager
+      const llmConfigStore = {
+        getDefaultAssistantConfig: () => null,
+      } as unknown as LLMConfigStore
+      const events: AgentStreamChunk[] = []
+      const runAgentStream = createCliRunAgentStream(dbManager, aiChatManager, { llmConfigStore })
 
-    await runAgentStream(
-      {
-        userMessage: '分析一下',
-        aiChatId: 'global-chat-1',
-        sessionId: 'private-session-1',
-      },
-      (event) => events.push(event),
-      new AbortController().signal
-    )
+      await runAgentStream(
+        {
+          userMessage: '分析一下',
+          aiChatId: 'global-chat-1',
+          sessionId: 'private-session-1',
+        },
+        (event) => events.push(event),
+        new AbortController().signal
+      )
 
-    assert.equal(databaseOpenCalls, 0)
-    assert.deepEqual(
-      events.map((event) => event.type),
-      ['error', 'done']
-    )
-    assert.match(String(events[0]?.error && (events[0].error as { message?: string }).message), /does not match/)
-  })
+      assert.equal(databaseOpenCalls, 0)
+      assert.deepEqual(
+        events.map((event) => event.type),
+        ['error', 'done']
+      )
+      assert.equal((events[0].error as { name: string }).name, error)
+    })
+  }
 })

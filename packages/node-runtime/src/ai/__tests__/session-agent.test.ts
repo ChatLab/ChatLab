@@ -3,14 +3,16 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import test from 'node:test'
-import { AIChatManager } from '../../../../packages/node-runtime/src/ai/chats'
-import type { AgentStreamChunk } from '@openchatlab/node-runtime'
+import { AIChatManager } from '../chats'
+import type { AgentStreamChunk } from '../agent/event-handler'
+import { buildPiModel } from '../llm-builder'
+import { createAiTranslate } from '../i18n'
 
 test('cancelling a session agent must not persist a compression summary', async (t) => {
   let controller: AbortController
   let compressionCalls = 0
   let compressionSignal: AbortSignal | undefined
-  await t.mock.module('../../../../packages/node-runtime/src/ai/compression/adapter-factory', {
+  await t.mock.module('../compression/adapter-factory', {
     namedExports: {
       createCompressionLlmAdapter: (options: { onCompressing?: () => void }) => ({
         contextWindow: 1000,
@@ -24,7 +26,7 @@ test('cancelling a session agent must not persist a compression summary', async 
       }),
     },
   })
-  const { runServerAgent } = await import('./agent')
+  const { runSessionAgent } = await import('../session-agent')
 
   for (const alreadyAborted of [true, false]) {
     await t.test(alreadyAborted ? 'cancelled before compression' : 'cancelled during compression', async () => {
@@ -44,11 +46,14 @@ test('cancelling a session agent must not persist a compression summary', async 
         const events: AgentStreamChunk[] = []
         if (alreadyAborted) controller.abort()
 
-        await runServerAgent({
+        await runSessionAgent({
           userMessage: 'Continue',
           aiChatId: chat.id,
           aiChatManager: manager,
-          llmConfig: { provider: 'openai-compatible', model: 'test-model', apiKey: 'test-placeholder' },
+          piModel: buildPiModel({ provider: 'openai-compatible', model: 'test-model' }),
+          apiKey: 'test-placeholder',
+          t: createAiTranslate('zh-CN'),
+          tools: [],
           abortSignal: controller.signal,
           onEvent: (event) => events.push(event),
         })
