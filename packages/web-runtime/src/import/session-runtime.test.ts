@@ -910,6 +910,63 @@ describe('BrowserSessionRuntime', () => {
     database.dispose()
   })
 
+  it('keeps the first and last lines and samples intervening months in order without repeating short chats', async () => {
+    const database = new MemoryWorkspaceDatabase(await sqlite3InitModule())
+    const runtime = new BrowserSessionRuntime(database, { createSessionId: () => 'recap' })
+    const startTs = new Date(2025, 0, 1).getTime() / 1000
+    const june = new Date(2025, 5, 1).getTime() / 1000
+    const endTs = new Date(2026, 0, 1).getTime() / 1000 - 1
+    const line = (timestamp: number, content: string) => ({
+      sender: 'alice',
+      accountName: 'Alice',
+      timestamp,
+      type: 0,
+      content,
+    })
+    await runtime.importSource(
+      source('recap.json', {
+        chatlab: { version: '1', exportedAt: endTs + 2 },
+        meta: { name: 'Recap', platform: 'wechat', type: 'private', ownerId: 'alice' },
+        members: [{ platformId: 'alice', accountName: 'Alice' }],
+        messages: [
+          line(startTs - 1, 'previous'),
+          line(startTs, 'hello'),
+          line(startTs + 1, '[图片]'),
+          line(startTs + 2, '[系统消息] notice'),
+          line(startTs + 3, 'reply'),
+          ...Array.from({ length: 100 }, (_, i) => line(startTs + 4 + i, 'January ' + i)),
+          line(june, 'June'),
+          ...Array.from({ length: 100 }, (_, i) => line(endTs - 100 + i, 'December ' + i)),
+          line(endTs, 'bye'),
+          line(endTs + 1, 'next'),
+        ],
+      }),
+      { formatId: 'chatlab' }
+    )
+
+    const recap = await runtime.getReportMessages('recap', { startTs, endTs })
+    assert.equal(recap[0].content, 'hello')
+    assert.equal(recap.at(-1)?.content, 'bye')
+    assert.ok(recap.some((row) => row.content === 'June'))
+    assert.ok(recap.length < 204)
+    assert.ok(recap.every((row, i) => !i || row.timestamp > recap[i - 1].timestamp))
+    const short = await runtime.getReportMessages('recap', { startTs, endTs: startTs + 3 })
+    assert.deepEqual(
+      short.map((m) => m.content),
+      ['hello', 'reply']
+    )
+    const topics = await runtime.getWordFrequency(
+      'recap',
+      { locale: 'en-US', timeFilter: { startTs, endTs } },
+      { includeMonthlyTopics: true }
+    )
+    assert.deepEqual(topics.monthlyTopics?.[0], ['january'])
+    assert.deepEqual(topics.monthlyTopics?.[5], [])
+    assert.deepEqual(topics.monthlyTopics?.[11], ['december'])
+    assert.equal(topics.words.find(({ word }) => word === 'january')?.count, 100)
+    database.dispose()
+  })
+
   it('connects the member activity query and preserves the missing-session guard', async () => {
     const sqlite3 = await sqlite3InitModule()
     const database = new MemoryWorkspaceDatabase(sqlite3)

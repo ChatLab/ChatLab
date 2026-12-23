@@ -2,6 +2,7 @@ import type { BrowserImportFormatId, BrowserParseSource } from '../import/browse
 import type { BrowserSessionCatalogItem } from '../import/session-catalog'
 import type {
   DailyOverview,
+  getReportMessages,
   HourlyActivity,
   MemberActivity,
   MemberMonthlyTrend,
@@ -107,6 +108,10 @@ export interface WebRuntimeTaskMap {
     payload: { sessionId: string; filter?: BrowserTimeFilter }
     result: DailyOverview[]
   }
+  'analysis.reportMessages': {
+    payload: { sessionId: string; range: { startTs: number; endTs: number } }
+    result: ReturnType<typeof getReportMessages>
+  }
   'analysis.weekday': {
     payload: { sessionId: string; filter?: BrowserTimeFilter }
     result: WeekdayActivity[]
@@ -192,8 +197,8 @@ export interface WebRuntimeTaskMap {
     result: unknown
   }
   'analysis.wordFrequency': {
-    payload: { sessionId: string; params: Omit<WordFrequencyParams, 'sessionId'> }
-    result: WordFrequencyResult
+    payload: { sessionId: string; params: Omit<WordFrequencyParams, 'sessionId'>; includeMonthlyTopics?: boolean }
+    result: WordFrequencyResult & { monthlyTopics?: string[][] }
   }
   'globalInsight.timeInvestment': {
     payload: { range: AnnualSummaryRange }
@@ -301,6 +306,7 @@ const WEB_RUNTIME_TASK_TYPES: Record<WebRuntimeTaskType, true> = {
   'session.rename': true,
   'analysis.hourly': true,
   'analysis.daily': true,
+  'analysis.reportMessages': true,
   'analysis.weekday': true,
   'analysis.timeDistribution': true,
   'analysis.timeRange': true,

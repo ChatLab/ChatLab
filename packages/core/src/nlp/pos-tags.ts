@@ -39,3 +39,5 @@ export const POS_TAG_DEFINITIONS: PosTagInfo[] = [
 ]
 
 export const MEANINGFUL_POS_TAGS = new Set(POS_TAG_DEFINITIONS.filter((t) => t.meaningful).map((t) => t.tag))
+
+export const TOPIC_POS_TAGS = ['n', 'nr', 'ns', 'nt', 'nz', 'nw', 'vn', 'a', 'an'] as const

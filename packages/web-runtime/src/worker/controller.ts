@@ -1,3 +1,4 @@
+import type { JiebaInstance } from '@openchatlab/core'
 import { detectBrowserCapabilities } from '../capabilities'
 import type {
   RpcRequestEnvelope,
@@ -36,6 +37,7 @@ export type WorkerSessionRuntime = Pick<
   | 'renameSession'
   | 'getHourlyActivity'
   | 'getDailyActivity'
+  | 'getReportMessages'
   | 'getWeekdayActivity'
   | 'getTimeDistribution'
   | 'getTimeRange'
@@ -61,6 +63,7 @@ export type WorkerSessionRuntime = Pick<
 >
 
 export class WebRuntimeWorkerController {
+  private jieba?: JiebaInstance
   private readonly abortControllers = new Map<string, AbortController>()
   private readonly cancelled = new Set<string>()
   private readonly pending = new Set<string>()
@@ -92,6 +95,22 @@ export class WebRuntimeWorkerController {
     this.abortControllers.set(request.id, abortController)
     try {
       this.throwIfCancelled(request.id)
+      // Download outside the OPFS lease. The Worker queue serializes first use across views.
+      if (request.type === 'analysis.wordFrequency' && request.payload.params.locale.startsWith('zh') && !this.jieba) {
+        this.emitProgress(request, 'preparing-jieba', 0)
+        try {
+          const { loadJieba } = await import('./jieba')
+          this.jieba = await loadJieba(abortController.signal)
+        } catch (error) {
+          this.throwIfCancelled(request.id)
+          this.emitLog(request.id, {
+            level: 'info',
+            scope: 'web-runtime',
+            message: 'Jieba unavailable, falling back to browser segmentation',
+            data: { error },
+          })
+        }
+      }
       const result = requiresWorkspaceLease(request.type)
         ? await this.databaseRuntime.withWorkspaceLease(
             () => this.dispatch(request, abortController.signal),
@@ -107,7 +126,7 @@ export class WebRuntimeWorkerController {
     } catch (error) {
       const serialized = serializeRpcError(error)
       this.emitLog(request.id, {
-        level: 'error',
+        level: serialized.code === 'REQUEST_CANCELLED' ? 'debug' : 'error',
         scope: 'web-runtime',
         message: 'Worker task failed',
         data: { taskType: request.type, code: serialized.code, error: serialized.message },
@@ -263,6 +282,12 @@ export class WebRuntimeWorkerController {
           message: 'Browser daily activity query completed',
           data: { sessionId: request.payload.sessionId, durationMs: Math.round(performance.now() - startedAt) },
         })
+        return result
+      }
+      case 'analysis.reportMessages': {
+        const startedAt = this.startAnalysisQuery()
+        const result = await this.sessionRuntime.getReportMessages(request.payload.sessionId, request.payload.range)
+        this.emitAnalysisQueryCompleted(request, startedAt)
         return result
       }
       case 'analysis.weekday': {
@@ -476,7 +501,12 @@ export class WebRuntimeWorkerController {
       }
       case 'analysis.wordFrequency': {
         const startedAt = this.startAnalysisQuery()
-        const result = await this.sessionRuntime.getWordFrequency(request.payload.sessionId, request.payload.params)
+        const { sessionId, params, includeMonthlyTopics } = request.payload
+        this.emitProgress(request, 'counting-words', 0)
+        const result = await this.sessionRuntime.getWordFrequency(sessionId, params, {
+          jieba: params.locale.startsWith('zh') ? this.jieba : undefined,
+          includeMonthlyTopics,
+        })
         this.emitAnalysisQueryCompleted(request, startedAt)
         return result
       }

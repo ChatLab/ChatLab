@@ -10,6 +10,8 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
+    "@node-rs/jieba": "2.0.1",
+    "@node-rs/jieba-wasm32-wasi": "2.0.1",
     "@openchatlab/core": "workspace:*",
     "@openchatlab/parser": "workspace:*",
     "@openchatlab/shared-types": "workspace:*",

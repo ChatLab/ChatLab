@@ -5,50 +5,58 @@ import { usePreferredReducedMotion } from '@vueuse/core'
 import dayjs from 'dayjs'
 import type { AnalysisSession } from '@/types/base'
 import { LoadingDots } from '@/components/UI'
-import ReportIllustration from './ReportIllustration.vue'
+import { useToast } from '@/composables/useToast'
+import { reportError } from '@/services/log-report'
+import logo from '@/assets/images/logo.svg'
+import ReportOpening from './ReportOpening.vue'
 import { useAnnualReport } from './useAnnualReport'
 
 const props = defineProps<{ session: AnalysisSession; visible: boolean }>()
-const page = defineModel<number>('page', { required: true })
+const playing = defineModel<boolean>('playing', { required: true })
+const page = ref(0)
 const year = defineModel<number>('year')
 const { t, locale } = useI18n()
-const { years, report, loading, failed, words, retry } = useAnnualReport(
+const { years, report, loading, failed, stage, retry } = useAnnualReport(
   props.session.id,
   year,
-  page,
   toRef(props, 'visible')
 )
-const story = ref<HTMLElement>()
+const words = computed(() => report.value?.words ?? [])
+const toast = useToast()
 const motion = usePreferredReducedMotion()
-const scenes = ['cover', 'evening', 'topics', 'media', 'people']
-const colors = ['porcelain', 'lemon', 'aqua', 'gold', 'salmon', 'porcelain', 'lemon', 'aqua']
+const opening = computed(() => playing.value && motion.value !== 'reduce')
+const replayId = ref(0)
+const story = ref<HTMLElement>()
+const saving = ref(false)
+const scenes = ['cover', 'overview', 'rhythm', 'topics', 'peak', 'summary']
 const isPrivate = computed(() => props.session.type === 'private')
+const rightSpeakerId = computed(() => props.session.ownerId || report.value?.mostActiveMemberId)
 const format = (value: number) => value.toLocaleString(locale.value)
 const messages = (count: number) => t('browser.sessions.messages', { count: format(count) }, count)
-const privateName = computed(() => {
-  const name = Array.from(props.session.name)
-  return name.length > 12 ? name.slice(0, 12).join('') + '…' : props.session.name
-})
 const hour = (value: number) => String(value).padStart(2, '0') + ':00'
+const monthName = (month: number) => new Date(2000, month).toLocaleDateString(locale.value, { month: 'short' })
 const dates = computed(() => {
   if (!report.value) return ''
   const { first, last } = report.value
   return first.replaceAll('-', '.') + (first === last ? '' : ' — ' + last.slice(5).replace('-', '.'))
 })
+const peakMonth = computed(() => report.value?.months.reduce((best, m) => (m.count > best.count ? m : best)))
 const peakDate = computed(() =>
   dayjs(report.value?.peakDay.date).toDate().toLocaleDateString(locale.value, {
     month: 'long',
     day: 'numeric',
-    weekday: 'long',
   })
 )
-const signs = computed(() => {
-  if (words.value && words.value.length === 2) return words.value
-  if (!report.value) return []
-  const { total, weekend } = report.value
+const summary = computed<[string, number][]>(() => {
+  const data = report.value
+  if (!data) return []
   return [
-    { word: t('browser.report.weekdays'), count: total - weekend },
-    { word: t('browser.report.weekends'), count: weekend },
+    [t('analysis.overview.identity.activeDays'), data.activeDays],
+    [t('analysis.overview.identity.totalMessages'), data.total],
+    [t('analysis.overview.identity.totalCharacters'), data.characters],
+    data.images
+      ? [t('analysis.overview.statCards.imageMessages'), data.images]
+      : [t('analysis.overview.identity.dailyAvgMessages'), Math.round(data.total / data.activeDays)],
   ]
 })
 
@@ -61,211 +69,296 @@ function onScroll() {
     Array.from(el.children).filter((section) => (section as HTMLElement).offsetTop <= middle).length - 1
   )
 }
-function goTo(index: number, animate = true) {
+function goTo(index: number) {
   const el = story.value
   const target = el?.children[index] as HTMLElement | undefined
   if (!el || !target) return
-  el.scrollTo({ top: target.offsetTop, behavior: animate && index && motion.value !== 'reduce' ? 'smooth' : 'instant' })
-  if (animate) target.querySelector<HTMLButtonElement>('footer button')?.focus({ preventScroll: true })
+  const smooth = index && motion.value !== 'reduce'
+  el.scrollTo({ top: target.offsetTop, behavior: smooth ? 'smooth' : 'instant' })
+  target.focus({ preventScroll: true })
 }
-watch(story, () => goTo(page.value, false), { flush: 'post' })
+function replay() {
+  page.value = 0
+  if (motion.value === 'reduce') goTo(0)
+  else {
+    replayId.value++
+    playing.value = true
+  }
+}
+watch(
+  () => props.visible,
+  () => {
+    page.value = 0
+  }
+)
+watch(motion, () => {
+  playing.value = false
+})
+
+async function savePoster() {
+  const poster = story.value?.querySelector<HTMLElement>('.poster')
+  if (!poster || saving.value) return
+  saving.value = true
+  try {
+    const { captureAsImageData } = await import('@/utils/snapCapture')
+    const link = document.createElement('a')
+    link.download = 'ChatLab-' + year.value + '.png'
+    link.href = await captureAsImageData(poster, { minScale: 3, fullContent: false })
+    link.click()
+  } catch (error) {
+    reportError('Failed to save the annual report', error instanceof Error ? error.stack : undefined)
+    toast.fail(t('common.saveFailed'))
+  } finally {
+    saving.value = false
+  }
+}
 </script>
 
 <template>
-  <div class="annual" :class="{ 'private-chat': isPrivate }" :inert="!visible">
-    <ReportIllustration scene="symbols" class="absolute" />
-    <article v-if="report" ref="story" class="story" :aria-label="t('browser.report.title')" @scroll.passive="onScroll">
-      <section v-for="(scene, index) in scenes" :key="scene" :class="scene">
-        <template v-if="scene === 'cover'">
-          <div class="intro">
-            <div class="date relative flex w-fit items-center gap-1">
+  <div v-if="visible" class="annual">
+    <article
+      v-if="report"
+      :key="replayId"
+      ref="story"
+      class="story"
+      :aria-label="t('browser.report.title')"
+      @scroll.passive="onScroll"
+    >
+      <section
+        v-for="(scene, index) in opening ? ['cover'] : scenes"
+        :key="scene"
+        :class="[scene, { active: page === index }]"
+        tabindex="-1"
+      >
+        <ReportOpening
+          v-if="scene === 'cover'"
+          v-slot="{ joined }"
+          :autoplay="opening"
+          :session-id="session.id"
+          :right-speaker-id="rightSpeakerId"
+          :months="report.months"
+          :range="report.timeFilter"
+          @finish="playing = false"
+        >
+          <div class="front" :class="{ joined }">
+            <div v-if="!joined" class="emblem" aria-hidden="true">
+              <div class="note">
+                <i v-for="height in [10, 22, 13, 31, 21, 12, 18, 8]" :key="height" :style="{ height: height + '%' }" />
+              </div>
+              <div class="typing"><i v-for="n in 3" :key="n" /></div>
+              <svg viewBox="0 0 220 132" fill="currentColor">
+                <path
+                  d="M28 3Q30 19 44 20Q30 21 28 37Q26 21 12 20Q26 19 28 3M202 22Q203 32 213 34Q203 35 202 46Q201 35 191 34Q201 32 202 22M52 100Q53 108 60 109Q53 110 52 118Q51 110 44 109Q51 108 52 100"
+                />
+              </svg>
+            </div>
+            <h1>
+              <span class="year">{{ report.year }}</span>
+              {{ t('browser.report.cover') }}
+            </h1>
+            <div class="dates">
               {{ dates }}
               <template v-if="years.length > 1">
                 <UIcon name="i-heroicons-chevron-down" class="size-4" />
-                <select
-                  v-model="year"
-                  class="absolute inset-0 size-full cursor-pointer opacity-0"
-                  :aria-label="t('common.timeSelect.mode.year')"
-                  @change="page = 0"
-                >
+                <select v-model="year" :aria-label="t('common.timeSelect.mode.year')" @change="replay">
                   <option v-for="y in years" :key="y" :value="y">
                     {{ t('common.timeSelect.year.label', { year: y }) }}
                   </option>
                 </select>
               </template>
             </div>
-            <h1>
-              {{ t('browser.report.intro') }}
-              <br />
+            <div class="actions">
+              <button class="primary" type="button" @click="goTo(1)">
+                {{ t('browser.report.start') }}
+                <UIcon name="i-heroicons-arrow-right" class="size-5" />
+              </button>
+            </div>
+          </div>
+        </ReportOpening>
+
+        <template v-else-if="scene === 'overview' && peakMonth">
+          <div class="chapter">
+            <h2>{{ t('browser.report.overview') }}</h2>
+            <div class="hero">
               <i18n-t keypath="browser.report.days" scope="global" :plural="report.activeDays">
                 <template #days>
                   <strong>{{ format(report.activeDays) }}</strong>
                 </template>
               </i18n-t>
-            </h1>
-            <p class="line-clamp-2">
+            </div>
+            <p class="line-clamp-3">
               {{
                 report.memberCount === 1
                   ? messages(report.total)
                   : isPrivate
-                    ? t('browser.report.privateIntro', { name: privateName, count: format(report.total) })
+                    ? t('browser.report.privateIntro', { name: session.name, count: format(report.total) })
                     : t('browser.report.groupIntro', {
                         members: format(report.memberCount),
                         count: format(report.total),
                       })
               }}
             </p>
+            <div class="months" aria-hidden="true">
+              <div v-for="m in report.months" :key="m.month" :class="{ hot: m.month === peakMonth.month }">
+                <i :style="{ height: (m.count / peakMonth.count) * 100 + '%' }" />
+                <small>{{ m.month + 1 }}</small>
+              </div>
+            </div>
+            <p class="caption">
+              {{
+                t('browser.report.peakMonth', { month: monthName(peakMonth.month), count: messages(peakMonth.count) })
+              }}
+            </p>
           </div>
-          <ReportIllustration scene="sunset" class="sunset" />
         </template>
 
-        <template v-else-if="scene === 'evening'">
-          <ReportIllustration scene="moon" class="moon" />
-          <h2>
-            {{ hour(report.peakHour.hour) }}
-            <br />
-            {{ t('browser.report.meeting') }}
-          </h2>
-          <p>
-            {{
-              t(
-                'browser.report.hourCount',
-                {
-                  start: hour(report.peakHour.hour),
-                  end: hour(report.peakHour.hour + 1),
-                  count: format(report.peakHour.messageCount),
-                },
-                report.peakHour.messageCount
-              )
-            }}
-          </p>
-          <div class="bars" aria-hidden="true">
-            <i
-              v-for="slot in report.hours"
-              :key="slot.hour"
-              :style="{ height: (slot.messageCount / report.peakHour.messageCount) * 100 + '%' }"
-              :class="{ hot: slot.hour === report.peakHour.hour }"
-            >
-              <b v-if="slot.hour === report.peakHour.hour">{{ hour(slot.hour) }}</b>
-            </i>
+        <template v-else-if="scene === 'rhythm'">
+          <div class="chapter">
+            <h2>{{ t('browser.report.meeting') }}</h2>
+            <div class="hero">
+              <strong>{{ hour(report.peakHour.hour) }}</strong>
+            </div>
+            <p>
+              {{
+                t(
+                  'browser.report.hourCount',
+                  {
+                    start: hour(report.peakHour.hour),
+                    end: hour(report.peakHour.hour + 1),
+                    count: format(report.peakHour.messageCount),
+                  },
+                  report.peakHour.messageCount
+                )
+              }}
+            </p>
+            <div class="wave" aria-hidden="true">
+              <i
+                v-for="slot in report.hours"
+                :key="slot.hour"
+                :class="{ hot: slot.hour === report.peakHour.hour }"
+                :style="{ height: (slot.messageCount / report.peakHour.messageCount) * 100 + '%' }"
+              />
+            </div>
+            <div class="axis">
+              <small v-for="n in [0, 6, 12, 18, 24]" :key="n">{{ hour(n) }}</small>
+            </div>
           </div>
-          <div class="axis" aria-hidden="true">
-            <span v-for="n in [0, 6, 12, 18, 24]" :key="n">{{ hour(n) }}</span>
-          </div>
-          <ReportIllustration scene="dawn" class="dawn" />
         </template>
 
         <template v-else-if="scene === 'topics'">
-          <template v-if="words && words.length === 2">
-            <h2 v-if="words[0].count > words[1].count">
-              {{ t('browser.report.compare', { word: words[1].word }) }}
-              <br />
-              {{ t('browser.report.favorite', { word: words[0].word }) }}
-            </h2>
-            <h2 v-else>{{ t('browser.report.tie', { first: words[0].word, second: words[1].word }) }}</h2>
-            <p>{{ t('browser.report.frequency', { word: words[0].word, count: format(words[0].count) }) }}</p>
-          </template>
-          <template v-else-if="words">
+          <div v-if="words.length" class="chapter">
+            <h2>{{ t('browser.report.words') }}</h2>
+            <div class="hero">
+              <strong class="word" :class="{ long: words[0].word.length > 5 }">{{ words[0].word }}</strong>
+            </div>
+            <p>{{ t('browser.report.frequency', { count: format(words[0].count) }, words[0].count) }}</p>
+            <div v-if="words.length > 1" class="cloud">
+              <span v-for="item in words.slice(1)" :key="item.word" class="truncate">{{ item.word }}</span>
+            </div>
+          </div>
+          <div v-else class="chapter">
             <h2>{{ t('browser.report.weekTitle') }}</h2>
-            <p>{{ t('browser.report.weekCount', { count: format(report.weekend) }) }}</p>
-          </template>
-          <div v-else role="status" :aria-label="t('common.loading')"><LoadingDots /></div>
-          <div class="signs">
-            <ReportIllustration scene="signs" />
-            <template v-if="words">
-              <span v-for="(sign, i) in signs" :key="i">
-                <b class="truncate">{{ sign.word }}</b>
-                {{ format(sign.count) }}
-              </span>
-            </template>
+            <div class="hero">
+              <strong>{{ Math.round((report.weekend / report.total) * 100) }}%</strong>
+            </div>
+            <p>{{ t('browser.report.weekCount', { count: format(report.weekend) }, report.weekend) }}</p>
+            <div class="split"><i :style="{ width: (report.weekend / report.total) * 100 + '%' }" /></div>
+            <div class="axis">
+              <small>{{ t('browser.report.weekends') }} · {{ format(report.weekend) }}</small>
+              <small>{{ t('browser.report.weekdays') }} · {{ format(report.total - report.weekend) }}</small>
+            </div>
           </div>
         </template>
 
-        <template v-else-if="scene === 'media'">
-          <h2>
-            {{ t(report.images ? 'browser.report.photos' : 'browser.report.perDay') }}
-            <br />
-            {{
-              report.images
-                ? t('browser.report.photoCount', { count: format(report.images) })
-                : messages(Math.round(report.total / report.activeDays))
-            }}
-          </h2>
-          <p v-if="report.images">
-            {{
-              t('browser.report.photoAverage', {
-                count: (report.images / report.activeDays).toLocaleString(locale, { maximumSignificantDigits: 2 }),
-              })
-            }}
-          </p>
-          <p v-else>
-            {{
-              t(
-                'browser.report.dailyAverage',
-                { days: format(report.activeDays), count: format(report.total) },
-                report.activeDays
-              )
-            }}
-          </p>
-          <ReportIllustration scene="photos" class="photos" />
+        <template v-else-if="scene === 'peak'">
+          <div class="chapter">
+            <h2>{{ t('browser.report.peakTitle') }}</h2>
+            <div class="hero">
+              <strong class="date">{{ peakDate }}</strong>
+            </div>
+            <p>
+              {{
+                isPrivate || report.participantCount === 1
+                  ? t(
+                      'browser.report.peak',
+                      { count: format(report.peakDay.messageCount) },
+                      report.peakDay.messageCount
+                    )
+                  : t('browser.report.groupPeak', {
+                      members: format(report.participantCount),
+                      count: format(report.peakDay.messageCount),
+                    })
+              }}
+            </p>
+            <div class="speakers" :class="{ crowd: report.speakers.length > 2 }">
+              <div
+                v-for="speaker in report.speakers"
+                :key="speaker.platformId"
+                :class="{ right: speaker.platformId === rightSpeakerId }"
+              >
+                <span class="truncate">{{ speaker.name }}</span>
+                <b>{{ messages(speaker.messageCount) }}</b>
+              </div>
+            </div>
+          </div>
         </template>
 
         <template v-else>
-          <div class="date">{{ peakDate }}</div>
-          <h2>
-            {{
-              isPrivate || report.participantCount === 1
-                ? t('browser.report.privatePeak')
-                : t(
-                    report.memberCount === report.participantCount
-                      ? 'browser.report.everyone'
-                      : 'browser.report.participants',
-                    { count: format(report.participantCount) }
-                  )
-            }}
-          </h2>
-          <p>
-            {{ t('browser.report.peak', { count: format(report.peakDay.messageCount) }, report.peakDay.messageCount) }}
-          </p>
-          <div class="party" :class="{ 'small-party': report.names.length <= 2 }">
-            <span v-for="(name, i) in report.names" :key="i">
-              <svg
-                aria-hidden="true"
-                viewBox="0 0 60 60"
-                :style="{ color: 'var(--cl-' + colors[i] + ')', transform: 'rotate(' + (i % 2 ? 6 : -6) + 'deg)' }"
-              >
-                <use href="#cl-face" />
-                <path v-if="i === 0" d="M10 16Q16-4 43 9l10 9H9Z" fill="var(--cl-rouge)" />
-                <g v-else-if="i === 1">
-                  <path d="M9 15Q24-8 47 14Z" fill="var(--cl-blue)" />
-                  <path d="M10 14h37" stroke="var(--cl-aqua)" stroke-linecap="round" stroke-width="6" />
-                </g>
-                <path v-else-if="i === 3" d="m24 9-9-7q-1 12 9 7m0 0q9 6 11-8Z" fill="var(--cl-blue)" />
-                <circle v-else-if="i === 5" cx="29" cy="7" r="6" fill="var(--cl-rouge)" />
-                <path v-else-if="i === 7" d="M8 15Q15-3 35 5l18 12H8Z" fill="var(--cl-iris)" />
-              </svg>
-              <span class="max-w-full truncate">{{ name }}</span>
-            </span>
+          <div class="poster">
+            <div class="brand">
+              <img :src="logo" alt="" />
+              ChatLab
+            </div>
+            <div class="year">{{ report.year }}</div>
+            <h2 class="line-clamp-2">{{ session.name }}</h2>
+            <p>{{ dates }}</p>
+            <dl>
+              <div v-for="[label, value] in summary" :key="label">
+                <dt>{{ label }}</dt>
+                <dd>{{ format(value) }}</dd>
+              </div>
+            </dl>
+            <div class="signature" aria-hidden="true">
+              <i
+                v-for="slot in report.hours"
+                :key="slot.hour"
+                :style="{ height: (slot.messageCount / report.peakHour.messageCount) * 100 + '%' }"
+              />
+            </div>
+            <small>
+              {{
+                t('browser.analysis.busiestHour', {
+                  start: hour(report.peakHour.hour),
+                  end: hour(report.peakHour.hour + 1),
+                })
+              }}
+            </small>
+          </div>
+          <div class="actions">
+            <button type="button" class="primary" :disabled="saving" @click="savePoster">
+              <UIcon name="i-heroicons-arrow-down-tray" class="size-5" />
+              {{ saving ? t('common.generating') : t('browser.report.save') }}
+            </button>
+            <button type="button" class="replay" @click="replay">
+              <UIcon name="i-heroicons-arrow-path" />
+              {{ t('browser.report.replay') }}
+            </button>
           </div>
         </template>
-
-        <footer>
-          <span aria-hidden="true">
-            <svg><use href="#cl-brand" /></svg>
-            ChatLab
-          </span>
-          <button type="button" @click="goTo((index + 1) % scenes.length)">
-            <template v-if="index === scenes.length - 1">{{ t('browser.report.replay') }}</template>
-            <template v-else>
-              {{ index + 1 }} / {{ scenes.length }}
-              <UIcon name="i-heroicons-chevron-down" class="size-[19px]" />
-            </template>
-          </button>
-        </footer>
+        <button v-if="index > 0 && index < scenes.length - 1" type="button" class="next" @click="goTo(index + 1)">
+          <span>{{ index }} / {{ scenes.length - 1 }}</span>
+          <UIcon name="i-heroicons-chevron-down" class="size-4" />
+        </button>
       </section>
     </article>
     <div v-else class="flex h-full flex-col items-center justify-center gap-3 px-5 text-center" role="status">
-      <LoadingDots v-if="loading" />
+      <div v-if="loading" class="pending">
+        <LoadingDots />
+        <strong>{{ t('browser.report.preparing') }}</strong>
+        <span v-if="stage === 'jieba'">{{ t('browser.report.preparingJieba') }}</span>
+        <span v-else-if="stage === 'topics'">{{ t('browser.report.preparingTopics') }}</span>
+        <span v-else>{{ t('browser.analysis.runtimeNote') }}</span>
+      </div>
       <template v-else-if="failed">
         {{ t('common.loadFailed') }}
         <UButton variant="soft" @click="retry++">{{ t('common.retry') }}</UButton>
@@ -277,52 +370,41 @@ watch(story, () => goTo(page.value, false), { flush: 'post' })
 
 <style scoped>
 .annual {
-  --cl-ink: light-dark(#26233e, #fff1ed);
-  --cl-sky: light-dark(#fff4f2, #262036);
-  --cl-peach: light-dark(#ffcec6, #72435d);
-  --cl-paper: light-dark(#fff4e9, #332337);
-  --cl-gold: light-dark(#ffcf8f, #b66269);
-  --cl-sun: light-dark(#fff3c5, #ffdc97);
-  --cl-salmon: light-dark(#fc9a86, #a35064);
-  --cl-mauve: light-dark(#c37494, #733c65);
-  --cl-plum: light-dark(#663b63, #4b2043);
-  --cl-iris: light-dark(#8764a1, #634677);
-  --cl-ocean: light-dark(#514579, #3b3260);
-  --cl-indigo: light-dark(#393364, #312a52);
-  --cl-night: light-dark(#1d2145, #141835);
-  --cl-starlight: light-dark(#fffbef, #fff6f4);
-  --cl-dusk: light-dark(#413968, #292751);
-  --cl-star: light-dark(#ffe1c6, #ffe5be);
-  --cl-porcelain: light-dark(#fffef9, #fff8ef);
-  --cl-lemon: light-dark(#ffdc75, #ffe099);
-  --cl-aqua: light-dark(#89ded3, #80cfca);
-  --cl-blue: light-dark(#398f98, #328597);
-  --cl-charcoal: light-dark(#241931, #231833);
-  --cl-rouge: light-dark(#ff476b, #ff6280);
-  --cl-cherry: light-dark(#c62652, #cf234e);
-  --cl-accent: light-dark(#c1194b, #ff94ac);
-  --top: calc(60px + env(safe-area-inset-top));
-  --bottom: calc(58px + env(safe-area-inset-bottom));
+  --ink: light-dark(#202138, #fff6fc);
+  --muted: light-dark(#66667d, #c4bbd0);
+  --paper: light-dark(#fff, #342b3b);
+  --base: light-dark(#faf9fc, #1c1925);
+  --accent: light-dark(#ed2a78, #ff85bb);
+  --pink: light-dark(#f82a83, #d62271);
+  --rose: light-dark(#ffe2ed, #452238);
+  --lavender: light-dark(#ece8ff, #282445);
+  --shadow: light-dark(#36133d10, #120c2059);
+  --top: calc(64px + env(safe-area-inset-top));
+  --bottom: calc(64px + env(safe-area-inset-bottom));
   position: absolute;
   inset: 0;
   container-type: size;
-  color: var(--cl-ink);
-  background: var(--cl-sky);
+  color: var(--ink);
   font:
-    400 15px/1.55 'PingFang SC',
-    'Hiragino Sans GB',
-    'Microsoft YaHei',
+    400 16px/1.5 'PingFang SC',
+    system-ui,
     sans-serif;
 }
-.annual[inert] {
-  visibility: hidden;
+.pending {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
 }
-.private-chat .cover {
-  --cl-sky: light-dark(#edf8ff, #1d243e);
-  --cl-peach: light-dark(#c2e2fc, #544671);
-  --cl-gold: light-dark(#ffdbb0, #835571);
+.pending strong {
+  margin-top: 12px;
+  font-size: 20px;
+}
+.pending span {
+  font-size: 14px;
+  color: var(--muted);
 }
 .story {
+  --u: min(1cqw, 0.54cqh, 5px);
   position: relative;
   height: 100%;
   overflow-y: auto;
@@ -330,7 +412,7 @@ watch(story, () => goTo(page.value, false), { flush: 'post' })
   scroll-snap-type: y mandatory;
   scrollbar-width: none;
   overscroll-behavior-y: contain;
-  --unit: min(1cqw, 0.61cqh);
+  text-align: center;
 }
 .story::-webkit-scrollbar {
   display: none;
@@ -338,285 +420,572 @@ watch(story, () => goTo(page.value, false), { flush: 'post' })
 section {
   position: relative;
   display: flex;
+  align-items: center;
   flex-direction: column;
   justify-content: center;
   min-height: 100%;
-  padding: var(--top) 7.7cqw var(--bottom);
-  isolation: isolate;
+  padding: var(--top) 6.5cqw var(--bottom);
   scroll-snap-align: start;
   scroll-snap-stop: always;
   overflow-wrap: anywhere;
 }
-.cover {
-  padding: var(--top) 0 0;
-  background: var(--cl-sky);
+.annual {
+  background:
+    radial-gradient(ellipse 90% 53% at 8% 33%, var(--rose), transparent),
+    radial-gradient(ellipse 75% 55% at 93% 76%, var(--lavender), transparent) var(--base);
 }
-.intro {
-  flex: 1;
+section:focus {
+  outline: none;
+}
+section:nth-child(even):not(.overview) {
+  background:
+    radial-gradient(ellipse 85% 48% at 95% 29%, var(--lavender), transparent),
+    radial-gradient(ellipse 100% 62% at 12% 72%, var(--rose), transparent) var(--base);
+}
+.front,
+.chapter,
+.actions {
   display: flex;
   flex-direction: column;
+  align-items: center;
+}
+.front,
+.chapter {
+  width: min(100%, 420px);
+}
+.emblem {
+  position: relative;
+  width: calc(48 * var(--u));
+  aspect-ratio: 220/132;
+  margin: 0 auto calc(6 * var(--u));
+}
+.emblem svg {
+  position: absolute;
+  inset: 0;
+  color: var(--pink);
+}
+.note,
+.typing {
+  position: absolute;
+  display: flex;
+  align-items: center;
   justify-content: center;
-  padding: 0 7.7cqw 2cqw;
-  background: linear-gradient(var(--cl-sky), var(--cl-peach));
+  width: 51%;
+  height: 56%;
+  gap: 5%;
+  border-radius: 40% / 50%;
+  box-shadow: 0 9px 30px var(--shadow);
 }
-.date {
-  font:
-    600 max(13px, 3.65 * var(--unit))/1.55 'Avenir Next',
-    'PingFang SC',
-    sans-serif;
-  letter-spacing: 0.05em;
-  color: var(--cl-accent);
+.note {
+  left: 9%;
+  top: 17%;
+  transform: rotate(-13deg);
+  background: var(--paper);
+  border-bottom-left-radius: 8%;
 }
-.date:has(select) {
-  min-height: 44px;
-  margin: -10px 0;
+.note i {
+  width: 4%;
+  border-radius: 8px;
+  background: var(--accent);
 }
-.date:focus-within {
-  outline: 2px solid currentColor;
+.typing {
+  bottom: 12%;
+  right: 9%;
+  transform: rotate(10deg);
+  background: linear-gradient(155deg, #ff86bb 0%, #ff4798 41%, #f52778);
+  border-bottom-right-radius: 8%;
+  box-shadow:
+    0 9px 28px #e62b7730,
+    inset 0 2px 4px #fff4;
+}
+.typing i {
+  width: 10%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: white;
 }
 h1,
 h2 {
-  font-weight: 750;
-  letter-spacing: -0.045em;
-  line-height: 1.32;
+  font-size: clamp(21px, 6.6 * var(--u), 32px);
+  font-weight: 650;
+  letter-spacing: -0.035em;
+  line-height: 1.35;
   text-wrap: balance;
-  white-space: pre-line;
 }
-h1 {
-  margin-top: calc(4 * var(--unit));
-  font-size: max(26px, 9.5 * var(--unit));
-}
-h1 strong {
+.year,
+.hero strong {
+  display: block;
   font:
-    800 1.36em/1 'Avenir Next',
+    700 calc(25 * var(--u))/1.1 'Avenir Next',
     system-ui,
     sans-serif;
-  letter-spacing: -0.068em;
+  letter-spacing: -0.05em;
+  color: var(--accent);
+  padding-right: 0.07em;
 }
-h2 {
-  font-size: max(24px, 7.55 * var(--unit));
-  line-height: 1.4;
+.year {
+  margin-bottom: calc(3.5 * var(--u));
+  background: linear-gradient(115deg, var(--accent), light-dark(#fb68ab, #ffaecb));
+  background-clip: text;
+  color: transparent;
 }
-p {
-  font-size: max(14px, 3.95 * var(--unit));
-  line-height: 1.7;
-  margin-top: calc(3.7 * var(--unit));
-  text-wrap: pretty;
-}
-.sunset,
-.dawn,
-.signs svg {
-  display: block;
-  width: 100%;
-}
-.sunset {
-  background: var(--cl-night);
-  margin-top: -1px;
-}
-.evening {
-  padding-bottom: calc(var(--bottom) + 26cqw);
-  color: var(--cl-starlight);
-  background: linear-gradient(var(--cl-night) 32%, var(--cl-dusk));
-}
-.evening p {
-  text-wrap: balance;
-}
-.evening:before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  opacity: 0.65;
-  background:
-    radial-gradient(circle at 12% 24%, var(--cl-star) 1px, transparent 1.5px) 0 0/88px 94px,
-    radial-gradient(circle at 78% 60%, var(--cl-star) 0.6px, transparent 1px) 0 0/58px 81px;
-  mask-image: linear-gradient(110deg, transparent 22%, black 76%);
-}
-.evening:after {
-  content: '';
-  position: absolute;
-  inset: auto 0 0;
-  height: var(--bottom);
-  background: var(--cl-paper);
-  z-index: -1;
-}
-.moon {
-  position: absolute;
-  width: calc(17 * var(--unit));
-  right: 6cqw;
-  top: max(14%, var(--top));
-  z-index: -1;
-  transform: rotate(-13deg);
-}
-.dawn {
-  position: absolute;
-  bottom: calc(var(--bottom) - 1px);
-  left: 0;
-}
-.bars {
-  display: flex;
-  align-items: end;
-  gap: 1.06cqw;
-  height: calc(30 * var(--unit));
-  margin-top: max(42px, 13 * var(--unit));
-}
-.bars i {
-  background: linear-gradient(var(--cl-mauve), var(--cl-iris));
-  border-radius: 10px 10px 3px 3px;
-  flex: 1;
+.dates {
   position: relative;
-}
-.bars .hot {
-  background: var(--cl-lemon);
-}
-.hot b {
-  position: absolute;
-  bottom: calc(100% + 8px);
-  left: 50%;
-  transform: translateX(-50%);
-  color: var(--cl-lemon);
-  font:
-    700 14px/1.2 'Avenir Next',
-    sans-serif;
-  white-space: nowrap;
-}
-.axis {
-  display: flex;
-  justify-content: space-between;
-  font-size: 12px;
-  margin-top: 10px;
-  opacity: 0.82;
-}
-.topics {
-  background: var(--cl-paper);
-}
-.signs {
-  margin: calc(11 * var(--unit)) -7.7cqw 0;
-  position: relative;
-}
-.signs span {
-  position: absolute;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 1.6cqw;
-  font-weight: 650;
-  font-size: 4.15cqw;
-  color: var(--cl-porcelain);
-  width: 43%;
-  height: 20%;
-  padding: 0 2cqw;
-}
-.signs span:first-of-type {
-  background: var(--cl-cherry);
-  top: 14%;
-  left: 23%;
-  transform: rotate(-4deg);
-  clip-path: polygon(0 50%, 11% 0, 100% 0, 100% 100%, 11% 100%);
-  padding-left: 6%;
-}
-.signs span:last-of-type {
-  background: var(--cl-ocean);
-  top: 36%;
-  left: 36%;
-  transform: rotate(5deg);
-  clip-path: polygon(0 0, 89% 0, 100% 50%, 89% 100%, 0 100%);
-  padding-right: 6%;
-}
-.media {
-  background: linear-gradient(var(--cl-paper), var(--cl-peach));
-}
-.photos {
-  width: calc(66 * var(--unit));
-  margin: calc(7 * var(--unit)) auto 0;
-}
-.people {
-  background: linear-gradient(var(--cl-peach), var(--cl-sky));
-}
-.people h2 {
-  margin-top: calc(3.6 * var(--unit));
-  font-size: max(23px, 7 * var(--unit));
-}
-.party {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: calc(5 * var(--unit)) 2cqw;
-  margin-top: calc(10 * var(--unit));
-}
-.party > span {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 3px;
-  width: 19cqw;
-  font-size: 13px;
-}
-.party svg {
-  width: calc(15 * var(--unit));
-  filter: drop-shadow(0 3px 0 color-mix(in srgb, var(--cl-plum) 10%, transparent));
-}
-.small-party > span {
-  width: 33cqw;
-}
-.small-party svg {
-  width: calc(21 * var(--unit));
-}
-footer {
-  position: absolute;
-  bottom: calc(7px + env(safe-area-inset-bottom));
-  left: 7.2cqw;
-  right: 6.4cqw;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  color: var(--cl-ink);
-}
-.cover footer {
-  color: var(--cl-starlight);
-}
-footer > span,
-footer button {
   display: flex;
   align-items: center;
   gap: 5px;
-  height: 44px;
+  margin: 8px auto 0;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  min-height: 44px;
 }
-footer > span {
+.dates select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.dates:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.actions {
+  gap: 12px;
+  margin-top: calc(15 * var(--u));
+}
+.front.joined {
+  width: min(88%, 420px);
+  margin: clamp(24px, 5.5cqh, 60px) auto 0;
+}
+.joined .year {
+  font-size: calc(22 * var(--u));
+  margin-bottom: calc(1.5 * var(--u));
+}
+.joined .dates {
+  margin-top: 0;
+}
+.joined .actions {
+  margin-top: calc(7 * var(--u));
+}
+.primary,
+.next,
+.replay {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  gap: 8px;
+}
+.primary {
+  border-radius: 40px;
+  min-width: 186px;
+  min-height: 54px;
+  padding: 0 29px;
+  background: var(--pink);
+  color: white;
+  font-weight: 600;
+  box-shadow: 0 10px 26px #e923762e;
+  transition: transform 0.2s;
+}
+.primary:active {
+  transform: scale(0.96);
+}
+small,
+.next,
+.replay,
+p {
+  color: var(--muted);
+}
+small {
+  font-size: 13px;
+}
+.next {
+  position: absolute;
+  bottom: calc(9px + env(safe-area-inset-bottom));
+  padding: 0 16px;
   font:
-    700 15px/1 'Avenir Next',
+    500 13px/1.4 system-ui,
     sans-serif;
-  letter-spacing: -0.04em;
-  opacity: 0.85;
+  font-variant-numeric: tabular-nums;
 }
-footer svg {
+.hero {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 0.4em;
+  max-width: 100%;
+  margin: calc(5 * var(--u)) 0;
+  font-size: clamp(20px, 6 * var(--u), 32px);
+  font-weight: 600;
+  color: var(--accent);
+}
+.hero strong {
+  font-size: max(48px, 21 * var(--u));
+}
+p {
+  font-size: clamp(15px, 4.3 * var(--u), 20px);
+  line-height: 1.8;
+  text-wrap: balance;
+  white-space: pre-line;
+}
+.months,
+.wave,
+.signature,
+.axis {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+}
+.wave,
+.months {
+  gap: 1.55%;
+  margin-top: calc(15 * var(--u));
+  height: calc(31 * var(--u));
+}
+.months {
+  gap: 3%;
+  margin-bottom: 32px;
+}
+.months div {
+  flex: 1;
+  display: flex;
+  align-items: end;
+  justify-content: center;
+  height: 100%;
+  position: relative;
+  border-radius: 20px;
+  background: color-mix(in srgb, var(--paper) 65%, transparent);
+}
+.months small {
+  position: absolute;
+  top: calc(100% + 8px);
+  font-size: 12px;
+}
+.months i,
+.wave i,
+.signature i {
+  display: block;
+  flex: 1;
+  border-radius: 20px;
+  background: color-mix(in srgb, var(--accent) 38%, transparent);
+  transform-origin: bottom;
+}
+.wave i,
+.signature i {
+  min-height: 4px;
+  transform-origin: center;
+}
+.hot small {
+  color: var(--accent);
+  font-weight: 700;
+}
+.hot i,
+.wave .hot {
+  background: var(--accent);
+}
+.caption {
+  font-size: 14px;
+  margin-top: 14px;
+}
+.axis {
+  margin-top: 14px;
+}
+.axis small {
+  font-size: 12px;
+}
+.hero .word {
+  font-size: max(38px, 16 * var(--u));
+  line-height: 1.38;
+  letter-spacing: -0.045em;
+  overflow-wrap: anywhere;
+}
+.hero .long {
+  font-size: max(27px, 9 * var(--u));
+}
+.cloud {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: wrap;
+  max-width: 100%;
+  margin-top: calc(12 * var(--u));
+  gap: calc(5 * var(--u));
+  font-size: clamp(17px, 5 * var(--u), 25px);
+  color: var(--muted);
+  font-weight: 550;
+}
+.cloud span {
+  max-width: 45%;
+}
+.cloud span:nth-child(3n + 1) {
+  font-size: 1.26em;
+  transform: rotate(-6deg);
+  color: var(--accent);
+}
+.cloud span:nth-child(3n + 2) {
+  color: var(--ink);
+  transform: rotate(4deg);
+}
+.split {
+  width: 100%;
+  margin-top: calc(13 * var(--u));
+  border-radius: 15px;
+  background: var(--paper);
+  overflow: hidden;
+}
+.split i {
+  display: block;
+  height: 14px;
+  background: var(--pink);
+}
+.hero .date {
+  font-size: max(35px, 13 * var(--u));
+  line-height: 1.36;
+  letter-spacing: -0.04em;
+}
+.speakers {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: calc(10 * var(--u));
+}
+.speakers div {
+  display: flex;
+  align-self: start;
+  min-width: 70%;
+  align-items: center;
+  justify-content: space-between;
+  max-width: 92%;
+  gap: 16px;
+  background: var(--paper);
+  box-shadow: 0 4px 24px var(--shadow);
+  border-radius: 22px 22px 22px 5px;
+  padding: 13px 19px;
+  font-size: 15px;
+}
+.speakers .right {
+  align-self: end;
+  background: var(--pink);
+  color: #fff;
+  border-radius: 22px 22px 5px;
+}
+.speakers b {
+  white-space: nowrap;
+  font-weight: 600;
+}
+.crowd {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: min(10px, 1.2cqh);
+}
+.crowd div {
+  max-width: 100%;
+  flex-direction: column;
+  padding: min(10px, 1.2cqh);
+  gap: 1px;
+  font-size: 13px;
+}
+.crowd span {
+  max-width: 100%;
+}
+.summary {
+  padding-bottom: calc(10px + env(safe-area-inset-bottom));
+}
+.poster {
+  width: min(100%, 386px);
+  padding: clamp(18px, 8 * var(--u), 36px) 5%;
+  border-radius: 28px;
+  background-color: var(--paper);
+  background-image: radial-gradient(ellipse 88% 44% at 50% 18%, var(--rose), transparent);
+  box-shadow: 0 15px 44px var(--shadow);
+}
+.brand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+}
+.brand img {
   width: 21px;
   height: 21px;
 }
-footer button {
-  min-width: 72px;
-  justify-content: end;
-  gap: 7px;
-  font:
-    600 13px/1.4 'Avenir Next',
-    'PingFang SC',
-    sans-serif;
-  letter-spacing: 0.02em;
+.poster .year {
+  font-size: clamp(44px, 16 * var(--u), 74px);
+  margin: calc(5 * var(--u)) 0 4px;
+  color: var(--accent);
+  background: none;
 }
-@container (aspect-ratio > 3/4) {
-  .sunset {
-    height: 46cqh;
-    object-fit: cover;
+.poster h2 {
+  font-size: clamp(18px, 5.5 * var(--u), 27px);
+}
+.poster p {
+  margin-top: 6px;
+  font-size: 13px;
+  white-space: normal;
+}
+dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: calc(4 * var(--u)) 12px;
+  border-top: 1px dashed color-mix(in srgb, var(--muted) 25%, transparent);
+  margin-top: calc(6 * var(--u));
+  padding-top: calc(6 * var(--u));
+}
+dl div {
+  display: flex;
+  flex-direction: column-reverse;
+}
+dt {
+  color: var(--muted);
+  font-size: 13px;
+}
+dd {
+  font-weight: 700;
+  font-size: clamp(18px, 6 * var(--u), 28px);
+  letter-spacing: -0.045em;
+}
+.signature {
+  margin: calc(6 * var(--u)) auto 8px;
+  height: calc(10 * var(--u));
+  gap: 1.2%;
+  width: 75%;
+}
+.signature i {
+  background: var(--accent);
+}
+.summary .actions {
+  margin-top: calc(7 * var(--u));
+  gap: 5px;
+}
+.replay {
+  font-size: 14px;
+}
+@container (height < 740px) {
+  .poster {
+    padding-block: 14px;
   }
-  .signs {
-    width: min(100cqw, 80cqh);
-    align-self: center;
+  .poster .year {
+    font-size: 42px;
+    margin-top: 10px;
   }
-  .evening {
-    padding-bottom: calc(var(--bottom) + 16cqh);
+  dl {
+    margin-top: 12px;
+    padding-top: 12px;
+    row-gap: 9px;
   }
-  .dawn {
-    height: 16cqh;
+  .signature {
+    margin-top: 12px;
+  }
+  .summary .actions {
+    flex-direction: row-reverse;
+    gap: 16px;
+    margin-top: 14px;
+  }
+  .summary .primary {
+    min-width: 0;
+    min-height: 46px;
+    padding: 0 18px;
+  }
+}
+@container (height < 450px) {
+  .front.joined {
+    margin-top: 16px;
+  }
+  .joined h1 {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .joined .year {
+    font-size: calc(18 * var(--u));
+    margin-bottom: 0;
+  }
+  .joined .actions {
+    margin-top: 4px;
+  }
+  .joined .primary {
+    min-height: 44px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .cover:not(.active) .front:not(.joined),
+  .cover.active + .overview .chapter {
+    visibility: hidden;
+  }
+  .active .chapter > *,
+  .active .front:not(.joined) > *,
+  .active .poster {
+    animation: reveal 0.65s ease-out backwards;
+  }
+  .front.joined {
+    animation: fade-in 0.75s ease-out backwards;
+  }
+  .front.joined .actions {
+    animation: fade-in 0.5s 0.3s ease-out backwards;
+  }
+  .active .front:not(.joined) h1 {
+    animation-delay: 0.2s;
+  }
+  .active .front:not(.joined) .dates {
+    animation-delay: 0.4s;
+  }
+  .active .front:not(.joined) .actions {
+    animation: reveal 0.5s 0.65s ease-out backwards;
+  }
+  .active .chapter .hero {
+    animation-delay: 0.1s;
+  }
+  .active .chapter p {
+    animation-delay: 0.22s;
+  }
+  .active .chapter > div:not(.hero) {
+    animation-delay: 0.3s;
+  }
+  .active .wave i,
+  .active .months i {
+    animation: grow 0.65s 0.32s ease-out backwards;
+  }
+  .active .typing i {
+    animation: pulse 1.8s ease-in-out infinite;
+  }
+  .active .typing i:nth-child(2) {
+    animation-delay: 0.13s;
+  }
+  .active .typing i:nth-child(3) {
+    animation-delay: 0.26s;
+  }
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes reveal {
+  from {
+    opacity: 0;
+    transform: translateY(17px);
+  }
+}
+@keyframes grow {
+  from {
+    transform: scaleY(0);
+  }
+}
+@keyframes pulse {
+  0%,
+  38%,
+  100% {
+    transform: none;
+  }
+  19% {
+    transform: translateY(-50%);
   }
 }
 </style>

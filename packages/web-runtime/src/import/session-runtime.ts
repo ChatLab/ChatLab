@@ -13,6 +13,7 @@ import {
   getGroupRelationshipGalaxy as queryGroupRelationshipGalaxy,
   getAvailableYears as queryAvailableYears,
   getDailyOverview,
+  getReportMessages,
   getHourlyActivity as queryHourlyActivity,
   getLongMessageCount as queryLongMessageCount,
   getMemberActivity as queryMemberActivity,
@@ -49,7 +50,6 @@ import {
   type WeekdayActivity,
   type TimeDistribution,
   type WordFrequencyParams,
-  type WordFrequencyResult,
   type YearlyActivity,
   type TimeInvestmentSessionFacts,
 } from '@openchatlab/core'
@@ -346,6 +346,10 @@ export class BrowserSessionRuntime {
     return this.database.withDatabase(sessionDatabaseFilename(id), CHAT_DB_TABLES, (db) => getDailyOverview(db, filter))
   }
 
+  async getReportMessages(id: string, range: { startTs: number; endTs: number }) {
+    return this.withSessionDatabase(id, (db) => getReportMessages(db, range))
+  }
+
   async getWeekdayActivity(id: string, filter?: BrowserTimeFilter): Promise<WeekdayActivity[]> {
     validateSessionId(id)
     const session = await this.catalog.get(id)
@@ -488,8 +492,12 @@ export class BrowserSessionRuntime {
     return this.withSessionDatabase(id, (db) => queryLanguagePreferenceAnalysis(db, { locale, timeFilter: filter }))
   }
 
-  async getWordFrequency(id: string, params: Omit<WordFrequencyParams, 'sessionId'>): Promise<WordFrequencyResult> {
-    return this.withSessionDatabase(id, (db) => queryBrowserWordFrequency(db, { ...params, sessionId: id }))
+  async getWordFrequency(
+    id: string,
+    params: Omit<WordFrequencyParams, 'sessionId'>,
+    options?: Parameters<typeof queryBrowserWordFrequency>[2]
+  ) {
+    return this.withSessionDatabase(id, (db) => queryBrowserWordFrequency(db, { ...params, sessionId: id }, options))
   }
 
   async getTimeInvestment(range: AnnualSummaryRange): Promise<TimeInvestmentResponse> {

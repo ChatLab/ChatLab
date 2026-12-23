@@ -1,7 +1,6 @@
 <script lang="ts">
 // Match the lifetime of useTimeSelect's per-session cache. Keep navigation state only.
 interface MobileSessionState {
-  page: number
   year?: number
   tab: string
   memberId: number | null
@@ -32,10 +31,13 @@ const MobileReport = defineAsyncComponent(() => import('../components/session/mo
 const isMobile = useMediaQuery('(max-width: 767px)')
 const sessionId = String(route.params.id)
 const saved = mobileSessions.get(sessionId)
-const mobile = reactive<MobileSessionState>(saved ?? { page: 0, tab: 'overview', memberId: null })
+const mobile = reactive<MobileSessionState>(saved ?? { tab: 'overview', memberId: null })
+const playing = ref(false)
 const analysis = computed({
-  get: () => route.query.view === 'analysis' || (!route.query.view && route.query.tab === 'ranking'),
+  get: () => route.query.view !== 'report',
   set: (value: boolean) => {
+    // A restored report URL must not automatically reveal private messages.
+    if (!value) playing.value = true
     void router.replace({ query: { ...route.query, view: value ? 'analysis' : 'report' } })
   },
 })
@@ -44,7 +46,10 @@ const analysisMounted = ref(false)
 watch(
   showReport,
   (show) => {
-    if (!show) analysisMounted.value = true
+    if (!show) {
+      analysisMounted.value = true
+      playing.value = false
+    }
   },
   { immediate: true }
 )
@@ -106,6 +111,7 @@ const mobileTimeState = computed(() =>
 )
 watch(timeRangeValue, (range) => {
   if (range) mobile.hasTimeFilter = true
+  if (isMobile.value && range?.state.mode === 'year') mobile.year = range.state.year
 })
 
 watch(
@@ -161,15 +167,10 @@ watch(
     </div>
 
     <template v-if="session">
-      <MobileSessionHeader
-        v-if="isMobile"
-        v-model:analysis="analysis"
-        :session="session"
-        :night="showReport && mobile.page === 1"
-      />
+      <MobileSessionHeader v-if="isMobile" v-model:analysis="analysis" :session="session" />
       <MobileReport
         v-if="isMobile && session.id === sessionId"
-        v-model:page="mobile.page"
+        v-model:playing="playing"
         v-model:year="mobile.year"
         :session="session"
         :visible="showReport"
@@ -179,7 +180,7 @@ watch(
       <div
         v-if="analysisMounted && currentSessionId === sessionId && session.id === sessionId"
         class="flex min-h-0 flex-1 flex-col"
-        :class="{ invisible: showReport }"
+        :class="{ 'invisible opacity-0': showReport }"
         :inert="showReport"
       >
         <MobileAnalysisTools

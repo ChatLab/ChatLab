@@ -20,7 +20,8 @@ export type {
   DictInfo,
 } from './types'
 
-export { POS_TAG_DEFINITIONS, MEANINGFUL_POS_TAGS } from './pos-tags'
+export { POS_TAG_DEFINITIONS, MEANINGFUL_POS_TAGS, TOPIC_POS_TAGS } from './pos-tags'
+export { createChineseSegmenter, rankWordCounts, type JiebaInstance } from './word-frequency'
 
 export { CHINESE_STOPWORDS, ENGLISH_STOPWORDS, JAPANESE_STOPWORDS, getStopwords, isStopword } from './stopwords'
 

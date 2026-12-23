@@ -9,7 +9,7 @@ import { useSessionStore } from '@/stores/session'
 import { useLayoutStore } from '@/stores/layout'
 import type { AnalysisSession } from '@/types/base'
 
-const props = defineProps<{ session: AnalysisSession; night: boolean }>()
+const props = defineProps<{ session: AnalysisSession }>()
 const analysis = defineModel<boolean>('analysis', { required: true })
 const { t, locale } = useI18n()
 const sessionStore = useSessionStore()
@@ -28,7 +28,6 @@ function choose(item: AnalysisSession) {
   void router.push({
     name: item.type === 'private' ? 'private-chat' : 'group-chat',
     params: { id: item.id },
-    query: analysis.value ? { view: 'analysis' } : {},
   })
 }
 function add() {
@@ -43,7 +42,7 @@ function manage() {
 </script>
 
 <template>
-  <header class="mobile-header" :class="{ night: night, 'bg-white dark:bg-page-dark': analysis }">
+  <header class="mobile-header" :class="analysis ? 'bg-white dark:bg-page-dark' : 'report-header'">
     <button
       type="button"
       class="flex min-w-0 items-center gap-1.5 font-semibold"
@@ -70,6 +69,7 @@ function manage() {
     <button
       type="button"
       class="switch-view flex shrink-0 items-center gap-1.5 text-sm font-semibold"
+      :aria-description="analysis ? t('browser.report.previewHint') : undefined"
       @click="analysis = !analysis"
     >
       <svg viewBox="0 0 24 24" aria-hidden="true" class="size-5">
@@ -165,15 +165,19 @@ function manage() {
   padding: calc(8px + env(safe-area-inset-top)) 4vw 8px 5vw;
   z-index: 5;
 }
-.mobile-header.night {
-  color: #fffbef;
-}
-.mobile-header.night img {
-  filter: brightness(0) invert(1);
-}
 .mobile-header button {
   min-height: 44px;
   -webkit-tap-highlight-color: transparent;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .report-header {
+    animation: show-controls 0.3s 0.7s ease-out backwards;
+  }
+}
+@keyframes show-controls {
+  from {
+    opacity: 0;
+  }
 }
 .mobile-header button:active {
   opacity: 0.7;

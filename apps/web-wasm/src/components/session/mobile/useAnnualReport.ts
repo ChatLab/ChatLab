@@ -1,10 +1,20 @@
-import { computed, ref, shallowRef, watch, type Ref } from 'vue'
+import { ref, shallowRef, watch, type Ref } from 'vue'
 import dayjs from 'dayjs'
 import { useI18n } from 'vue-i18n'
+import { TOPIC_POS_TAGS } from '@openchatlab/core'
+import type { RpcRequestOptions } from '@openchatlab/web-runtime'
+import { useBrowserRuntimeRpc } from '@/services/browser-runtime/service'
+import { useWordFilterStore } from '@/stores/wordFilter'
 import type { LocaleType } from '@/i18n'
 import { useDataService } from '@/services'
 
-async function readYear(sessionId: string, year: number) {
+async function readYear(
+  sessionId: string,
+  year: number,
+  language: LocaleType,
+  excludeWords: string[],
+  options: RpcRequestOptions
+) {
   const start = dayjs(new Date(year, 0, 1))
   const timeFilter = { startTs: start.unix(), endTs: start.endOf('year').unix() }
   const data = useDataService()
@@ -21,58 +31,92 @@ async function readYear(sessionId: string, year: number) {
     startTs: date.unix(),
     endTs: date.endOf('day').unix(),
   })
+  options.signal?.throwIfAborted()
+  const { words, monthlyTopics } = await useBrowserRuntimeRpc().request(
+    'analysis.wordFrequency',
+    {
+      sessionId,
+      params: {
+        locale: language,
+        timeFilter,
+        topN: 9,
+        posFilterMode: 'custom',
+        customPosTags: [...TOPIC_POS_TAGS],
+        excludeWords,
+      },
+      includeMonthlyTopics: true,
+    },
+    options
+  )
   const total = days.reduce((sum, day) => sum + day.messageCount, 0)
   const images = days.reduce((sum, day) => sum + day.imageCount, 0)
+  const characters = days.reduce((sum, day) => sum + day.characterCount, 0)
+  const months = Array.from({ length: 12 }, (_, month) => ({
+    month,
+    count: 0,
+    topics: monthlyTopics?.[month] ?? [],
+    daily: Array<number>(start.month(month).daysInMonth()).fill(0),
+  }))
+  for (const day of days) {
+    const date = dayjs(day.date)
+    const month = months[date.month()]
+    month.count += day.messageCount
+    month.daily[date.date() - 1] = day.messageCount
+  }
   const weekend = days.reduce((sum, day) => sum + ([0, 6].includes(dayjs(day.date).day()) ? day.messageCount : 0), 0)
   return {
     year,
+    language,
+    topicsReady: !!monthlyTopics,
+    words,
     timeFilter,
     hours,
     peakDay,
     peakHour,
     total,
     images,
+    characters,
+    months,
     weekend,
     activeDays: days.length,
     first: days[0].date,
     last: days[days.length - 1].date,
     memberCount: members.length,
+    mostActiveMemberId: members[0]?.platformId,
     participantCount: participants.length,
-    names: participants.slice(0, 8).map((member) => member.name),
+    speakers: participants
+      .slice(0, 8)
+      .map(({ platformId, name, messageCount }) => ({ platformId, name, messageCount })),
   }
 }
 
-export function useAnnualReport(
-  sessionId: string,
-  year: Ref<number | undefined>,
-  page: Ref<number>,
-  visible: Ref<boolean>
-) {
+export function useAnnualReport(sessionId: string, year: Ref<number | undefined>, visible: Ref<boolean>) {
   const { locale } = useI18n()
+  const wordFilters = useWordFilterStore()
   const years = ref<number[]>([])
   const report = shallowRef<Awaited<ReturnType<typeof readYear>>>(null)
   const failed = ref(false)
   const loading = ref(true)
   const retry = ref(0)
-  const words = shallowRef<{ word: string; count: number }[] | null>(null)
+  const stage = ref<'messages' | 'jieba' | 'topics'>('messages')
 
   // An analysis filter change can invalidate an in-flight Worker request. Resume unfinished reads on return.
   watch(
-    [visible, year, retry],
-    async ([show, selected], _, onCleanup) => {
-      if (!show || (report.value && report.value.year === selected)) return
-      let stale = false
-      onCleanup(() => {
-        stale = true
-      })
+    [visible, year, locale, retry],
+    async ([show, selected, language], _, onCleanup) => {
+      const cached = report.value
+      if (!show || (cached?.topicsReady && cached.year === selected && cached.language === language)) return
+      const controller = new AbortController()
+      const { signal } = controller
+      onCleanup(() => controller.abort())
       failed.value = false
       loading.value = true
       report.value = null
-      words.value = null
+      stage.value = 'messages'
       try {
         if (!years.value.length) {
           const activity = await useDataService().getYearlyActivity(sessionId)
-          if (stale) return
+          if (signal.aborted) return
           years.value = activity.map((item) => item.year).sort((a, b) => b - a)
         }
         if (!years.value.length) return
@@ -80,42 +124,31 @@ export function useAnnualReport(
           year.value = years.value[0]
           return
         }
-        const data = await readYear(sessionId, selected)
-        if (!stale) report.value = data
+        const data = await readYear(
+          sessionId,
+          selected,
+          language as LocaleType,
+          [...wordFilters.getExcludeWords(sessionId)],
+          {
+            signal,
+            onProgress: ({ stage: current }) => {
+              if (current === 'preparing-jieba') stage.value = 'jieba'
+              if (current === 'counting-words') stage.value = 'topics'
+            },
+          }
+        )
+        if (!signal.aborted) report.value = data
       } catch (error) {
-        if (!stale) {
+        if (!signal.aborted) {
           failed.value = true
           console.error('Failed to load annual report', error)
         }
       } finally {
-        if (!stale) loading.value = false
+        if (!signal.aborted) loading.value = false
       }
     },
     { immediate: true }
   )
 
-  // Tokenization reads message bodies. Defer it until the reader approaches the topic page.
-  const showTopics = computed(() => visible.value && page.value >= 1)
-  watch([showTopics, report, locale], async ([show, annual, language], previous, onCleanup) => {
-    if (language !== previous[2]) words.value = null
-    if (!show || !annual || words.value) return
-    let stale = false
-    onCleanup(() => {
-      stale = true
-    })
-    try {
-      const result = await useDataService().getWordFrequency(sessionId, {
-        locale: language as LocaleType,
-        timeFilter: annual.timeFilter,
-        topN: 2,
-      })
-      if (!stale) words.value = result.words
-    } catch (error) {
-      if (!stale) {
-        console.warn('Annual report word frequency unavailable', error)
-        words.value = []
-      }
-    }
-  })
-  return { years, report, loading, failed, words, retry }
+  return { years, report, loading, failed, stage, retry }
 }

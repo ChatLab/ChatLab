@@ -158,6 +158,7 @@ export {
   searchMessagesLike,
   searchMessagesByKeywords,
   getRecentMessages,
+  getReportMessages,
   getMembers,
   getMembersDetailed,
   executeReadonlySql,

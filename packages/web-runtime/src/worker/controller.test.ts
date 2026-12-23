@@ -252,6 +252,10 @@ class FakeSessionRuntime implements WorkerSessionRuntime {
     return [{ year: 2024, messageCount: 2 }]
   }
 
+  async getReportMessages() {
+    return []
+  }
+
   async getMemberMonthlyTrend(_id: string, _filter?: BrowserTimeFilter) {
     return [{ month: '2024-01', memberId: 1, memberName: 'Alice', count: 2 }]
   }
@@ -814,6 +818,11 @@ describe('WebRuntimeWorkerController', () => {
     const requests = [
       { id: 'monthly', type: 'analysis.monthly', payload: { sessionId: 'session-one' } },
       { id: 'yearly', type: 'analysis.yearly', payload: { sessionId: 'session-one' } },
+      {
+        id: 'recap',
+        type: 'analysis.reportMessages',
+        payload: { sessionId: 'session-one', range: { startTs: 1, endTs: 2 } },
+      },
       { id: 'trend', type: 'analysis.memberMonthlyTrend', payload: { sessionId: 'session-one' } },
       { id: 'members', type: 'analysis.memberList', payload: { sessionId: 'session-one' } },
       { id: 'mentions', type: 'analysis.mentions', payload: { sessionId: 'session-one' } },
