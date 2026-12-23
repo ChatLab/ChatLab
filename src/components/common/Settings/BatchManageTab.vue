@@ -464,7 +464,7 @@ async function executeMerge() {
       sessionGapThreshold: getSessionGapThreshold(),
     })
 
-    if (!mergeResult.success) {
+    if (!mergeResult.success || !mergeResult.sessionId || selectedSessionIds.includes(mergeResult.sessionId)) {
       throw new Error(mergeResult.error || '合并失败')
     }
 

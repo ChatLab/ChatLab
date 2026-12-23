@@ -47,6 +47,7 @@ import {
   getChatLabTempScopeDir,
   AnalyticsService,
   MergeSessionCache,
+  importMergedSession,
   type SemanticIndexRuntime,
 } from '@openchatlab/node-runtime'
 import { annualSummaryNodePlugin, registerSharedRoutes, timeInvestmentNodePlugin } from '@openchatlab/http-routes'
@@ -107,18 +108,6 @@ export function registerWebRoutes(
 
   const ai = options?.aiContext
 
-  const cliStreamImport = async (dm: typeof dbManager, filePath: string) => {
-    const { streamImport } = await import('../../../import/stream-import')
-    const result = await streamImport(dm, filePath)
-    if (!result.success) {
-      const { IMPORT_IN_PROGRESS_ERROR_KEY, ImportInProgressError } = await import('@openchatlab/node-runtime')
-      if (result.error === IMPORT_IN_PROGRESS_ERROR_KEY) throw new ImportInProgressError()
-      throw new Error(result.error || 'Import failed')
-    }
-    if (!result.sessionId) throw new Error('Import succeeded but no sessionId returned')
-    return { sessionId: result.sessionId }
-  }
-
   const defaultUserDataDir = getDefaultNodeUserDataDir()
   const isCustom = path.resolve(resolvedPathProvider.getUserDataDir()) !== path.resolve(defaultUserDataDir)
 
@@ -175,7 +164,7 @@ export function registerWebRoutes(
         }),
       ...(mergeCache && {
         mergeSessionCache: mergeCache,
-        streamImport: cliStreamImport,
+        streamImport: importMergedSession,
       }),
       ...(ai && {
         aiDataDir: ai.aiDataDir,

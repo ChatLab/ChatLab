@@ -437,6 +437,7 @@ export type {
 } from './preferences'
 
 // Merger orchestration
+export { importMergedSession } from './services/import-service'
 export { checkConflictsFromSources, buildMergedOutput, serializeChatLabToJsonl } from './merger'
 export type {
   MergerDataSource,

@@ -20,9 +20,7 @@ import {
   dismissPendingDataDirCleanupNotice,
   getPendingDataDirCleanups,
   MergeSessionCache,
-  withDataDirImportLock,
-  raiseChatDbCompatibilityGate,
-  streamingImport,
+  importMergedSession,
   createSemanticIndexWorkerRuntimeClient,
   appLogger,
   createContactsService,
@@ -31,7 +29,7 @@ import {
   PreferencesManager,
   AIMemoryService,
 } from '@openchatlab/node-runtime'
-import type { StreamImportDeps, SemanticIndexRuntime } from '@openchatlab/node-runtime'
+import type { SemanticIndexRuntime } from '@openchatlab/node-runtime'
 import { getLoadablePath as getSqliteVecLoadablePath } from 'sqlite-vec'
 import multipart from '@fastify/multipart'
 import {
@@ -146,37 +144,6 @@ export async function startInternalServer(
       newSemanticIndexService = null
     }
 
-    const electronStreamImport = async (
-      dm: DatabaseManager,
-      filePath: string,
-      options?: { sessionGapThreshold?: number }
-    ) => {
-      return withDataDirImportLock(dm.getUserDataDir(), async () => {
-        const deps: StreamImportDeps = {
-          openDatabase(sessionId: string) {
-            return dm.openRawSessionDatabase(sessionId, { create: true, initializeChatTables: true })
-          },
-          deleteDatabase(sessionId: string) {
-            dm.deleteSessionDatabaseFiles(sessionId)
-          },
-          onProgress() {
-            /* no progress for merge-triggered import */
-          },
-          sessionGapThreshold: options?.sessionGapThreshold,
-        }
-        const result = await streamingImport(filePath, deps)
-        if (!result.success) throw new Error(result.error || 'Import failed')
-        if (!result.sessionId) throw new Error('Import succeeded but no sessionId returned')
-        try {
-          raiseChatDbCompatibilityGate(pathProvider, runtime)
-        } catch (error) {
-          dm.deleteSessionDatabaseFiles(result.sessionId)
-          throw error
-        }
-        return { sessionId: result.sessionId }
-      })
-    }
-
     const routeDbManager = newDbManager
 
     const ctx: HttpRouteContext = {
@@ -191,7 +158,7 @@ export async function startInternalServer(
       nativeBinding,
       getVersion: () => getDesktopAppVersion(app.getVersion()),
       mergeSessionCache: newMergeCache,
-      streamImport: electronStreamImport,
+      streamImport: importMergedSession,
       aiDataDir,
       aiChatManager: getAIChatManager(),
       aiMemoryService: newAIMemoryService,
