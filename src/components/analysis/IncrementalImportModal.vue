@@ -149,6 +149,7 @@ async function executeImport() {
     if (result.success) {
       importResult.value = { newMessageCount: result.newMessageCount }
       stage.value = 'done'
+      emit('imported', result.newMessageCount)
     } else {
       stage.value = 'error'
       errorMessage.value = translateError(result.error || 'error.import_failed')
@@ -157,14 +158,6 @@ async function executeImport() {
     stage.value = 'error'
     errorMessage.value = String(error)
   }
-}
-
-// 完成并关闭
-function handleDone() {
-  if (importResult.value) {
-    emit('imported', importResult.value.newMessageCount)
-  }
-  isOpen.value = false
 }
 
 // 返回选择文件
@@ -324,7 +317,7 @@ function translateError(error: string): string {
           <UButton v-if="stage === 'error'" color="neutral" variant="ghost" @click="handleBack">
             {{ t('common.retry') }}
           </UButton>
-          <UButton color="primary" @click="handleDone">
+          <UButton color="primary" @click="isOpen = false">
             {{ t('common.done') }}
           </UButton>
         </template>
