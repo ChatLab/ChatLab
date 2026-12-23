@@ -31,6 +31,7 @@ import {
 } from '@openchatlab/parser'
 import * as fs from 'fs'
 import { performance } from 'node:perf_hooks'
+import { TempDbWriter } from '../merger/temp-db'
 import { MessageBatchInserter, type MessageInsertRow } from './message-batch-inserter'
 import { createMessageDedupState, registerMessageAndCheckDuplicate, type DedupMessage } from './message-deduplicator'
 
@@ -1032,110 +1033,27 @@ export async function streamParseFileInfo(
     message: '',
   })
 
-  const { db, tempDbPath } = deps.createTempDatabase(filePath)
-
-  const insertMeta = db.prepare(
-    'INSERT INTO meta (name, platform, type, group_id, group_avatar, owner_id) VALUES (?, ?, ?, ?, ?, ?)'
-  )
-  const insertMember = db.prepare(
-    'INSERT OR IGNORE INTO member (platform_id, account_name, group_nickname, avatar) VALUES (?, ?, ?, ?)'
-  )
-  const insertMessage = db.prepare(
-    `INSERT INTO message (
-       platform_message_id, sender_platform_id, sender_account_name, sender_group_nickname,
-       timestamp, type, content, reply_to_message_id
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-  )
-
-  let meta: ParsedMeta = { name: 'Unknown', platform: formatFeature.platform, type: 0 as any }
-  const memberSet = new Set<string>()
-  let messageCount = 0
+  const temp = deps.createTempDatabase(filePath)
+  let name = 'Unknown'
+  let platform = formatFeature.platform
   let metaInserted = false
-
-  db.exec('BEGIN TRANSACTION')
-
-  try {
+  const counts = await TempDbWriter.write(temp, async (writer) => {
     await streamParseFile(filePath, {
       batchSize: fileSize > 100 * 1024 * 1024 ? 2000 : 5000,
-
-      onProgress: (progress: ParseProgress) => {
-        deps.onProgress(progress)
-      },
-
-      onMeta: (parsedMeta: ParsedMeta) => {
-        meta = parsedMeta
+      onProgress: (progress) => deps.onProgress(progress),
+      onMeta(meta) {
+        name = meta.name
+        platform = meta.platform
         if (!metaInserted) {
-          insertMeta.run(
-            parsedMeta.name,
-            parsedMeta.platform,
-            parsedMeta.type,
-            parsedMeta.groupId || null,
-            parsedMeta.groupAvatar || null,
-            parsedMeta.ownerId || null
-          )
+          writer.writeMeta(meta)
           metaInserted = true
         }
       },
-
-      onMembers: (parsedMembers: ParsedMember[]) => {
-        for (const m of parsedMembers) {
-          if (!memberSet.has(m.platformId)) {
-            memberSet.add(m.platformId)
-            insertMember.run(m.platformId, m.accountName || null, m.groupNickname || null, m.avatar || null)
-          }
-        }
-      },
-
-      onMessageBatch: (batch: ParsedMessage[]) => {
-        for (const msg of batch) {
-          if (!memberSet.has(msg.senderPlatformId)) {
-            memberSet.add(msg.senderPlatformId)
-            insertMember.run(msg.senderPlatformId, msg.senderAccountName || null, msg.senderGroupNickname || null, null)
-          }
-
-          insertMessage.run(
-            msg.platformMessageId || null,
-            msg.senderPlatformId,
-            msg.senderAccountName || null,
-            msg.senderGroupNickname || null,
-            msg.timestamp,
-            msg.type,
-            msg.content || null,
-            msg.replyToMessageId || null
-          )
-          messageCount++
-        }
-      },
+      onMembers: (members) => writer.writeMembers(members),
+      onMessageBatch: (batch) => writer.writeMessages(batch),
     })
-
-    db.exec('COMMIT')
-    db.close()
-
-    return {
-      name: meta.name,
-      format: formatFeature.name,
-      platform: meta.platform,
-      messageCount,
-      memberCount: memberSet.size,
-      fileSize,
-      tempDbPath,
-    }
-  } catch (error) {
-    try {
-      db.exec('ROLLBACK')
-    } catch {
-      /* ignore */
-    }
-    db.close()
-
-    try {
-      if (fs.existsSync(tempDbPath)) fs.unlinkSync(tempDbPath)
-    } catch {
-      /* ignore */
-    }
-
-    throw error
-  }
+  })
+  return { name, format: formatFeature.name, platform, ...counts, fileSize, tempDbPath: temp.tempDbPath }
 }
 
 // ==================== Internal helpers ====================

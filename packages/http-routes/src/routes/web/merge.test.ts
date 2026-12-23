@@ -82,6 +82,142 @@ test('forwards the session gap threshold when importing merged output', async (t
   assert.deepEqual(receivedOptions, { sessionGapThreshold: 7200 })
 })
 
+test('parses raw exports for merge and releases their previews after execution', async (t) => {
+  const root = makeTempDir()
+  const paths = createPathProvider(root)
+  const dbManager = new DatabaseManager(paths, { nativeBinding, allowMissingRuntimeForTests: true })
+  const mergeSessionCache = new MergeSessionCache(paths, { nativeBinding })
+  const app = Fastify()
+  t.after(async () => {
+    await app.close()
+    dbManager.closeAll()
+    mergeSessionCache.clear()
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+  registerMergeRoutes(app, { dbManager, mergeSessionCache })
+  const header = {
+    chatlab: { version: '0.0.2', exportedAt: 1700000000 },
+    meta: { name: 'Chat', platform: 'wechat', type: 'group' },
+  }
+  const message = { sender: 'u1', timestamp: 1700000000, type: 0, content: 'hello' }
+  const files = {
+    'chat.json': JSON.stringify({ ...header, members: [], messages: [{ ...message, accountName: 'Alice' }] }),
+    'chat.jsonl':
+      [JSON.stringify({ _type: 'header', ...header }), JSON.stringify({ _type: 'message', ...message })].join('\n') +
+      '\n',
+    'weflow.json': JSON.stringify({
+      weflow: { version: '1.0.0' },
+      session: { wxid: 'u1', displayName: 'Alice', type: '私聊' },
+      messages: [
+        {
+          localId: 1,
+          createTime: message.timestamp,
+          type: '文本消息',
+          content: message.content,
+          isSend: 0,
+          senderUsername: 'u1',
+          senderDisplayName: 'Alice',
+        },
+      ],
+    }),
+  }
+  for (const [name, content] of Object.entries(files)) {
+    const filePath = path.join(root, name)
+    fs.writeFileSync(filePath, content)
+    const parsed = await app.inject({ method: 'POST', url: '/_web/merge/parse', payload: { filePath } })
+    assert.equal(parsed.statusCode, 200, name + ' ' + parsed.body)
+    const { handle, messageCount, memberCount } = parsed.json()
+    assert.equal(messageCount, 1)
+    assert.equal(memberCount, 1)
+    const handles = [handle]
+    const conflicts = await app.inject({ method: 'POST', url: '/_web/merge/conflicts', payload: { handles } })
+    assert.equal(conflicts.statusCode, 200, conflicts.body)
+    assert.equal(conflicts.json().totalMessages, 1)
+    if (name === 'chat.json') {
+      // If importing is unavailable, the same preview must still be usable for export.
+      const unavailable = await app.inject({
+        method: 'POST',
+        url: '/_web/merge/execute',
+        payload: { handles, outputName: 'Merged', andImport: true },
+      })
+      assert.equal(unavailable.statusCode, 501)
+    }
+    const result = await app.inject({
+      method: 'POST',
+      url: '/_web/merge/execute',
+      payload: { handles, outputName: 'Merged' },
+    })
+    assert.equal(result.statusCode, 200, result.body)
+    const messages = result.json().data.messages
+    assert.equal(messages.length, 1)
+    assert.equal(messages[0].content, 'hello')
+    if (name === 'chat.jsonl') assert.equal(messages[0].accountName, 'u1')
+    assert.equal(mergeSessionCache.openReader(handle), null)
+    assert.deepEqual(fs.readdirSync(paths.getTempDir()), [])
+    assert.equal(fs.readFileSync(filePath, 'utf8'), content)
+  }
+})
+
+for (const failure of ['missing', 'write', 'store'] as const) {
+  test(`cleans up just the current batch on a second-session failure (${failure})`, async (t) => {
+    const root = makeTempDir()
+    const paths = createPathProvider(root)
+    const dbManager = new DatabaseManager(paths, { nativeBinding, allowMissingRuntimeForTests: true })
+    const mergeSessionCache = new MergeSessionCache(paths, { nativeBinding })
+    const app = Fastify()
+    t.after(async () => {
+      await app.close()
+      dbManager.closeAll()
+      mergeSessionCache.clear()
+      fs.rmSync(root, { recursive: true, force: true })
+    })
+    registerMergeRoutes(app, { dbManager, mergeSessionCache })
+    for (const id of ['first', 'second']) {
+      const db = dbManager.openRawSessionDatabase(id, { create: true, initializeChatTables: true })
+      db.prepare("INSERT INTO meta (name, platform, type, imported_at) VALUES (?, 'wechat', 'group', 1)").run(id)
+      db.close()
+    }
+    const exportSessions = (sessionIds: string[]) =>
+      app.inject({ method: 'POST', url: '/_web/sessions/export-for-merge', payload: { sessionIds } })
+    const other = await exportSessions(['first'])
+    assert.equal(other.statusCode, 200)
+    const kept = other.json().handles[0].handle
+    const before = fs.readdirSync(paths.getTempDir()).sort()
+    const ownHandles: string[] = []
+    const store = mergeSessionCache.store.bind(mergeSessionCache)
+    mergeSessionCache.store = (name, file) => {
+      if (name === 'second' && failure === 'store') throw new Error('cannot register preview')
+      const handle = store(name, file)
+      ownHandles.push(handle)
+      return handle
+    }
+    if (failure === 'write') {
+      const create = mergeSessionCache.createTempDatabase.bind(mergeSessionCache)
+      mergeSessionCache.createTempDatabase = (name) => {
+        const temp = create(name)
+        if (name === 'second')
+          temp.db.prepare = () => {
+            throw new Error('cannot write preview')
+          }
+        return temp
+      }
+    }
+    const response = await exportSessions(['first', failure === 'missing' ? 'unknown' : 'second'])
+    assert.equal(response.statusCode, failure === 'missing' ? 404 : 500, response.body)
+    if (failure !== 'missing') assert.match(response.json().message, /cannot (register|write) preview/)
+    assert.deepEqual(fs.readdirSync(paths.getTempDir()).sort(), before)
+    for (const handle of ownHandles) assert.equal(mergeSessionCache.openReader(handle), null)
+    const existing = mergeSessionCache.openReader(kept)
+    assert.ok(existing)
+    try {
+      assert.equal(existing.reader.getMeta()?.name, 'first')
+    } finally {
+      existing.reader.close()
+    }
+    assert.deepEqual(dbManager.listSessionIds().sort(), ['first', 'second'])
+  })
+}
+
 test('preserves the owner id when exporting existing private sessions for merge', async (t) => {
   const rootDir = makeTempDir()
   t.after(() => fs.rmSync(rootDir, { recursive: true, force: true }))

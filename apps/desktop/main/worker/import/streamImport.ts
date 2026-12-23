@@ -16,7 +16,7 @@ import {
   streamingImport,
   analyzeNewImport as sharedAnalyzeNewImport,
   streamParseFileInfo as sharedStreamParseFileInfo,
-  TEMP_DB_SCHEMA,
+  deleteTempDatabase,
   computeAndSetOverviewCache,
   createImportPerfLogger,
   deleteSessionCache,
@@ -49,13 +49,6 @@ function generateTempDbPath(sourceFilePath: string): string {
   const tempDir = getTempDir()
   if (!fs.existsSync(tempDir)) fs.mkdirSync(tempDir, { recursive: true })
   return path.join(tempDir, `merge_${safeName}_${timestamp}_${random}.db`)
-}
-
-function createTempDatabase(dbPath: string): Database.Database {
-  const db = openRawDatabase(dbPath)
-  db.pragma('synchronous = NORMAL')
-  db.exec(TEMP_DB_SCHEMA)
-  return db
 }
 
 function buildElectronLogger(): ImportLogger {
@@ -273,8 +266,16 @@ export async function streamParseFileInfo(
   return sharedStreamParseFileInfo(filePath, {
     createTempDatabase(sourceFilePath: string) {
       const tempDbPath = generateTempDbPath(sourceFilePath)
-      const rawDb = createTempDatabase(tempDbPath)
-      return { db: new BetterSqliteAdapter(rawDb), tempDbPath }
+      let rawDb: Database.Database | undefined
+      try {
+        rawDb = openRawDatabase(tempDbPath)
+        rawDb.pragma('synchronous = NORMAL')
+        return { db: new BetterSqliteAdapter(rawDb), tempDbPath }
+      } catch (error) {
+        rawDb?.close()
+        deleteTempDatabase(tempDbPath)
+        throw error
+      }
     },
     onProgress(progress) {
       sendProgress(requestId, progress)
