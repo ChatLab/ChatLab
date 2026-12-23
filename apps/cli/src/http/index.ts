@@ -172,7 +172,7 @@ export async function startHttpServer(options?: HttpServerOptions): Promise<{
   })
 
   const aiDataDir = pathProvider.getAiDataDir()
-  aiChatManager = new AIChatManager(aiDataDir, { nativeBinding })
+  aiChatManager = new AIChatManager(aiDataDir, { nativeBinding, logger: initServerAiLogger(pathProvider.getLogsDir()) })
   aiMemoryService = new AIMemoryService(aiDataDir, { nativeBinding })
 
   const assistantManager = getAssistantManager(aiDataDir)
@@ -181,7 +181,6 @@ export async function startHttpServer(options?: HttpServerOptions): Promise<{
   const { llmConfigStore, customProviderStore, customModelStore } = llmRuntimeStores
 
   initAppLogger(pathProvider.getLogsDir())
-  initServerAiLogger(pathProvider.getLogsDir())
   appLogger.info('ai-config', 'Shared LLM configuration store initialized', { aiDataDir })
   appLogger.info('temp-workspace', 'Temporary workspace initialized', { root: pathProvider.getTempDir() })
   appLogger.info(

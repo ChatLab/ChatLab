@@ -30,6 +30,46 @@ function cleanup(dir: string): void {
   }
 }
 
+it('only stores a debug snapshot while opted in and drops pending snapshots on disable or clear', () => {
+  const dir = createTempDir()
+  let enabled = false
+  const manager = new AIChatManager(dir, {
+    nativeBinding: sqliteNativeBinding,
+    logger: { warn: () => undefined, isDebugMode: () => enabled },
+  })
+  try {
+    const { id } = manager.createGlobalAIChat('Debug opt-in', 'general_en')
+    const prompt = [
+      { role: 'system', content: 'Injected memory' },
+      { role: 'user', content: 'Question' },
+    ]
+    const read = (messageId: string) =>
+      manager.executeAiSQL(`SELECT debug_context FROM ai_message WHERE id = '${messageId}'`).rows[0][0]
+    assert.equal(manager.getDebugContextHandler(id), undefined)
+    enabled = true
+    manager.getDebugContextHandler(id)?.(prompt)
+    const first = manager.addMessage(id, 'assistant', 'First')
+    assert.deepEqual(JSON.parse(read(first.id) as string), prompt)
+
+    manager.getDebugContextHandler(id)?.(prompt)
+    enabled = false
+    const next = manager.insertMessageAfter(id, first.id, 'assistant', 'Second')
+    assert.equal(read(next.id), null)
+    assert.deepEqual(JSON.parse(read(first.id) as string), prompt)
+    enabled = true
+    manager.getDebugContextHandler(id)?.(prompt)
+    assert.equal(manager.clearAllDebugContext(), 1)
+    assert.equal(read(manager.addMessage(id, 'assistant', 'Third').id), null)
+    assert.deepEqual(
+      manager.getHistoryForAgent(id).map((message) => message.content),
+      ['First', 'Second', 'Third']
+    )
+  } finally {
+    manager.close()
+    cleanup(dir)
+  }
+})
+
 describe('AIChatManager legacy migration', () => {
   it('creates ai_chat schema for fresh databases', () => {
     const dir = createTempDir()

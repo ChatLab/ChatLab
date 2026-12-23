@@ -31,7 +31,6 @@ test('session and global agents surface truncated output instead of reporting su
       namedExports: {
         getManager: () => manager,
         getHistoryForAgent: manager.getHistoryForAgent.bind(manager),
-        setPendingDebugContext: manager.setPendingDebugContext.bind(manager),
       },
     })
     await t.mock.module('../apps/desktop/main/ai/llm', {
@@ -188,6 +187,12 @@ test('session and global agents surface truncated output instead of reporting su
             cacheWriteTokens: 0,
           }
           assert.deepEqual(doneUsage, expectedUsage)
+          const reply =
+            kind === 'CLI command'
+              ? manager.getMessages(chat.id).at(-1)!
+              : manager.addMessage(chat.id, 'assistant', scenario.text)
+          const snapshot = manager.executeAiSQL(`SELECT debug_context FROM ai_message WHERE id = '${reply.id}'`)
+          assert.deepEqual(snapshot.rows, [[null]], 'normal agent replies must not persist a second copy of the prompt')
           if (kind === 'CLI command') {
             const messages = manager.getMessages(chat.id)
             assert.deepEqual(
