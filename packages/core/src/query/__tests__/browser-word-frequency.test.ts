@@ -85,6 +85,47 @@ describe('getBrowserWordFrequency', () => {
 
   afterEach(() => raw.close())
 
+  it('keeps the word cloud available without presenting untagged Chinese tokens as monthly topics', () => {
+    raw.exec("INSERT INTO message (sender_id, ts, type, content) VALUES (1, 600, 0, '好啊 好啊 胶卷 胶卷')")
+    const result = getBrowserWordFrequency(
+      database,
+      { sessionId: 's', locale: 'zh-CN', timeFilter: { startTs: 600 } },
+      { includeMonthlyTopics: true }
+    )
+    assert.ok(result.words.some(({ word }) => word === '胶卷'))
+    assert.equal(result.monthlyTopics, undefined)
+  })
+
+  it('uses the topic POS filter and ranks local months independently of the annual totals', () => {
+    const startTs = new Date(2026, 0, 1).getTime() / 1000
+    const february = new Date(2026, 1, 1).getTime() / 1000
+    const insert = raw.prepare('INSERT INTO message (sender_id, ts, type, content) VALUES (1, ?, 0, ?)')
+    insert.run(startTs - 1, '跨年 跨年')
+    insert.run(startTs, '起来 胶卷 天气')
+    insert.run(february - 1, '起来 胶卷')
+    insert.run(february, '起来 花市 天气')
+    insert.run(february + 1, '起来 花市')
+    const jieba = {
+      tag: (text: string) => text.split(' ').map((word) => ({ word, tag: word === '起来' ? 'v' : 'n' })),
+      cut: (text: string) => text.split(' '),
+    }
+    const result = getBrowserWordFrequency(
+      database,
+      { sessionId: 's', locale: 'zh-CN', timeFilter: { startTs }, posFilterMode: 'custom', customPosTags: ['n'] },
+      { jieba, includeMonthlyTopics: true }
+    )
+    assert.deepEqual(result.monthlyTopics?.slice(0, 3), [['胶卷'], ['花市'], []])
+    assert.deepEqual(
+      new Map(result.words.map(({ word, count }) => [word, count])),
+      new Map([
+        ['胶卷', 2],
+        ['天气', 2],
+        ['花市', 2],
+      ])
+    )
+    assert.equal(result.posTagStats?.find((item) => item.tag === 'v')?.count, 4)
+  })
+
   it('segments browser-safe text and preserves filters without Node NLP dependencies', () => {
     const result = getBrowserWordFrequency(database, {
       sessionId: 'session-one',

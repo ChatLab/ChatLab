@@ -86,6 +86,7 @@ export {
   searchMessagesLike,
   searchMessagesByKeywords,
   getRecentMessages,
+  getReportMessages,
   getMembers,
   getMembersDetailed,
   executeReadonlySql,
@@ -296,6 +297,10 @@ export type {
 export {
   POS_TAG_DEFINITIONS,
   MEANINGFUL_POS_TAGS,
+  TOPIC_POS_TAGS,
+  createChineseSegmenter,
+  rankWordCounts,
+  type JiebaInstance,
   CHINESE_STOPWORDS,
   ENGLISH_STOPWORDS,
   JAPANESE_STOPWORDS,

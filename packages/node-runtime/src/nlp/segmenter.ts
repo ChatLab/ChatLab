@@ -15,13 +15,16 @@ import type {
   SegmentOptions,
   BatchSegmentOptions,
   BatchSegmentResult,
+  JiebaInstance,
 } from '@openchatlab/core'
-import { MEANINGFUL_POS_TAGS, isStopword, cleanText, isValidWord } from '@openchatlab/core'
-
-interface JiebaInstance {
-  cut: (text: string, hmm?: boolean) => string[]
-  tag: (text: string) => Array<{ tag: string; word: string }>
-}
+import {
+  MEANINGFUL_POS_TAGS,
+  isStopword,
+  cleanText,
+  isValidWord,
+  createChineseSegmenter,
+  rankWordCounts,
+} from '@openchatlab/core'
 
 interface JiebaCacheEntry {
   instance: JiebaInstance
@@ -209,17 +212,7 @@ export function batchSegmentWithFrequency(
     }
   }
 
-  const filtered = new Map<string, number>()
-  let totalWords = 0
-  for (const [word, count] of wordFrequency) {
-    if (count >= minCount) {
-      filtered.set(word, count)
-      totalWords += count
-    }
-  }
-
-  const sorted = [...filtered.entries()].sort((a, b) => b[1] - a[1]).slice(0, topN)
-  return { words: new Map(sorted), uniqueWords: filtered.size, totalWords }
+  return rankWordCounts(wordFrequency, minCount, topN)
 }
 
 /**
@@ -234,54 +227,24 @@ export function batchSegmentChineseWithStats(
   locale: SupportedLocale,
   options: BatchSegmentOptions = {}
 ): BatchSegmentResult & { posTagStats: Map<string, number> } {
-  const {
-    minLength,
-    minCount = 2,
-    topN = 100,
-    posFilterMode = 'meaningful',
-    customPosTags,
-    enableStopwords = true,
-    dictType = 'default',
-    excludeWords,
-  } = options
-
-  const effectiveMinLength = minLength ?? 2
-  const allowedTags = posFilterMode === 'custom' && customPosTags ? new Set(customPosTags) : MEANINGFUL_POS_TAGS
+  const { minCount = 2, topN = 100, excludeWords } = options
   const excludeSet = excludeWords?.length ? new Set(excludeWords.map((w) => w.toLowerCase())) : null
-
   const wordFrequency = new Map<string, number>()
-  const posTagStats = new Map<string, number>()
-
+  let posTagStats = new Map<string, number>()
   try {
-    const jieba = getJieba(dictType)
+    const tokenizer = createChineseSegmenter(getJieba(options.dictType), locale, options)
+    posTagStats = tokenizer.posTagStats
     for (const text of texts) {
-      const cleaned = cleanText(text)
-      if (!cleaned) continue
-      for (const { tag, word } of jieba.tag(cleaned)) {
-        if (!isValidWord(word, locale, effectiveMinLength, enableStopwords, isStopword)) continue
-        // 词性统计覆盖全部有效词（与 collectPosTagStats 一致）
-        posTagStats.set(tag, (posTagStats.get(tag) || 0) + 1)
-        // 词频仅统计命中允许词性的词（与 batchSegmentWithFrequency 一致）
-        if (!allowedTags.has(tag)) continue
-        if (excludeSet && excludeSet.has(word.toLowerCase())) continue
-        wordFrequency.set(word, (wordFrequency.get(word) || 0) + 1)
+      for (const word of tokenizer.segment(text)) {
+        if (excludeSet?.has(word.toLowerCase())) continue
+        wordFrequency.set(word, (wordFrequency.get(word) ?? 0) + 1)
       }
     }
   } catch (error) {
     console.error('[NLP] Chinese single-pass segmentation failed:', error)
   }
 
-  const filtered = new Map<string, number>()
-  let totalWords = 0
-  for (const [word, count] of wordFrequency) {
-    if (count >= minCount) {
-      filtered.set(word, count)
-      totalWords += count
-    }
-  }
-
-  const sorted = [...filtered.entries()].sort((a, b) => b[1] - a[1]).slice(0, topN)
-  return { words: new Map(sorted), uniqueWords: filtered.size, totalWords, posTagStats }
+  return { ...rankWordCounts(wordFrequency, minCount, topN), posTagStats }
 }
 
 /**

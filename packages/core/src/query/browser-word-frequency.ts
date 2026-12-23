@@ -2,6 +2,9 @@ import type { DatabaseAdapter } from '../interfaces'
 import { MessageType } from '@openchatlab/shared-types'
 import {
   cleanText,
+  createChineseSegmenter,
+  rankWordCounts,
+  type JiebaInstance,
   isStopword,
   isSystemMessageContent,
   isValidWord,
@@ -10,25 +13,16 @@ import {
 } from '../nlp'
 import { buildExcludeKeywordsConditions } from './message-sql'
 
-function tokenize(text: string, locale: string): string[] {
-  const cleaned = cleanText(text)
-  if (!cleaned) return []
-
-  try {
-    const segmenter = new Intl.Segmenter(locale, { granularity: 'word' })
-    return [...segmenter.segment(cleaned)].filter((item) => item.isWordLike).map((item) => item.segment)
-  } catch {
-    return cleaned.match(/[\p{Letter}\p{Number}]+/gu) ?? []
-  }
+interface BrowserWordFrequencyOptions {
+  jieba?: JiebaInstance
+  includeMonthlyTopics?: boolean
 }
 
-/**
- * Browser-safe word-frequency fallback based on Intl.Segmenter.
- *
- * It deliberately supports only token filtering. POS filtering and downloadable
- * dictionaries remain Node-runtime capabilities and are hidden by the Web WASM UI.
- */
-export function getBrowserWordFrequency(db: DatabaseAdapter, params: WordFrequencyParams): WordFrequencyResult {
+export function getBrowserWordFrequency(
+  db: DatabaseAdapter,
+  params: WordFrequencyParams,
+  { jieba, includeMonthlyTopics }: BrowserWordFrequencyOptions = {}
+): WordFrequencyResult & { monthlyTopics?: string[][] } {
   const {
     locale,
     timeFilter,
@@ -66,42 +60,63 @@ export function getBrowserWordFrequency(db: DatabaseAdapter, params: WordFrequen
     queryParams.push(...excluded.params)
   }
 
+  // Without Chinese POS tags, frequent replies can crowd out the actual topics.
+  const months =
+    includeMonthlyTopics && (!locale.startsWith('zh') || jieba)
+      ? Array.from({ length: 12 }, () => new Map<string, number>())
+      : undefined
   const messages = db
     .prepare(
-      `SELECT msg.content
+      `SELECT msg.content${months ? ', msg.ts' : ''}
        FROM message msg
        JOIN member m ON msg.sender_id = m.id
        WHERE ${conditions.join(' AND ')}`
     )
-    .all(...queryParams) as Array<{ content: string }>
-  const analyzableMessages = messages.filter((message) => !isSystemMessageContent(message.content))
+    .all(...queryParams) as Array<{ content: string; ts: number }>
+  const chinese = jieba && createChineseSegmenter(jieba, locale, { ...params, minLength: minWordLength })
+  const segmenter =
+    !chinese && typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(locale, { granularity: 'word' }) : null
   const excludedWords = new Set(excludeWords.map((word) => word.trim().toLocaleLowerCase(locale)).filter(Boolean))
   const frequencies = new Map<string, number>()
+  let totalMessages = 0
 
-  for (const message of analyzableMessages) {
-    for (const rawWord of tokenize(message.content, locale)) {
-      const word = rawWord.toLocaleLowerCase(locale)
-      if (excludedWords.has(word)) continue
-      if (!isValidWord(word, locale, minWordLength, enableStopwords, isStopword)) continue
+  function tokenize(text: string) {
+    if (chinese) return chinese.segment(text)
+    const cleaned = cleanText(text)
+    const words = segmenter
+      ? [...segmenter.segment(cleaned)].filter((item) => item.isWordLike).map((item) => item.segment)
+      : (cleaned.match(/[\p{Letter}\p{Number}]+/gu) ?? [])
+    return words
+      .map((word) => word.toLocaleLowerCase(locale))
+      .filter((word) => isValidWord(word, locale, minWordLength, enableStopwords, isStopword))
+  }
+
+  for (const message of messages) {
+    if (isSystemMessageContent(message.content)) continue
+    totalMessages++
+    const month = months?.[new Date(message.ts * 1000).getMonth()]
+    for (const word of tokenize(message.content)) {
+      if (excludedWords.size && excludedWords.has(word.toLocaleLowerCase(locale))) continue
       frequencies.set(word, (frequencies.get(word) ?? 0) + 1)
+      if (month) month.set(word, (month.get(word) ?? 0) + 1)
     }
   }
 
-  const filteredFrequencies = [...frequencies.entries()].filter(([, count]) => count >= minCount)
-  const totalWords = filteredFrequencies.reduce((sum, [, count]) => sum + count, 0)
-  const ranked = filteredFrequencies
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], locale))
-    .slice(0, Math.max(0, topN))
-  const rankedTotal = ranked.reduce((sum, [, count]) => sum + count, 0)
-
+  const tieLocale = chinese ? undefined : locale
+  const { words, totalWords, uniqueWords } = rankWordCounts(frequencies, minCount, topN, tieLocale)
+  const rankedTotal = [...words.values()].reduce((sum, count) => sum + count, 0)
   return {
-    words: ranked.map(([word, count]) => ({
+    words: [...words].map(([word, count]) => ({
       word,
       count,
       percentage: rankedTotal > 0 ? Math.round((count / rankedTotal) * 10_000) / 100 : 0,
     })),
     totalWords,
-    totalMessages: analyzableMessages.length,
-    uniqueWords: filteredFrequencies.length,
+    totalMessages,
+    uniqueWords,
+    ...(chinese && { posTagStats: [...chinese.posTagStats].map(([tag, count]) => ({ tag, count })) }),
+    ...(months && {
+      monthlyTopics: months.map((counts) => [...rankWordCounts(counts, minCount, 3, tieLocale).words.keys()]),
+    }),
   }
 }

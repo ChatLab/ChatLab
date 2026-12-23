@@ -16,6 +16,7 @@ import { useWordFilterStore } from '@/stores/wordFilter'
 import { useToast } from '@/composables/useToast'
 import { useDataService } from '@/services'
 import { get, post } from '@/services/utils/http'
+import { TOPIC_POS_TAGS } from '@openchatlab/core'
 import type { TimeFilter } from '@openchatlab/shared-types'
 
 const { t } = useI18n()
@@ -82,7 +83,7 @@ const wordcloudData = computed<EChartWordcloudData>(() => {
 })
 
 // 词性过滤模式
-const posFilterMode = ref<PosFilterMode>(props.enableNodeNlpFeatures ? 'meaningful' : 'all')
+const posFilterMode = ref<PosFilterMode>('meaningful')
 
 // 停用词过滤开关
 const enableStopwords = ref(true)
@@ -97,7 +98,6 @@ const posTagDefinitions = ref<PosTagInfo[]>([])
 const posTagStats = ref<Map<string, number>>(new Map())
 
 // 话题迷你词云专用数据（独立调用，仅含话题相关词性）
-const TOPIC_POS_TAGS = ['n', 'nr', 'ns', 'nt', 'nz', 'nw', 'vn', 'a', 'an']
 const topicMiniWords = ref<WordFrequencyItem[]>([])
 
 // 传给 TopicProfileCard 的主数据
@@ -292,8 +292,8 @@ async function loadTopicMiniWords() {
       memberId: selectedMemberId.value ?? undefined,
       topN: 50,
       minCount: 2,
-      posFilterMode: props.enableNodeNlpFeatures ? 'custom' : 'all',
-      customPosTags: props.enableNodeNlpFeatures ? [...TOPIC_POS_TAGS] : undefined,
+      posFilterMode: 'custom',
+      customPosTags: [...TOPIC_POS_TAGS],
       enableStopwords: true,
       dictType: selectedDictType.value,
       excludeWords: currentExcludeWords.value.length > 0 ? [...currentExcludeWords.value] : undefined,
@@ -325,9 +325,8 @@ async function loadWordFrequency() {
       memberId: selectedMemberId.value ?? undefined,
       topN: MAX_WORDS,
       minCount: 2,
-      posFilterMode: props.enableNodeNlpFeatures ? posFilterMode.value : 'all',
-      customPosTags:
-        props.enableNodeNlpFeatures && posFilterMode.value === 'custom' ? [...customPosTags.value] : undefined,
+      posFilterMode: posFilterMode.value,
+      customPosTags: posFilterMode.value === 'custom' ? [...customPosTags.value] : undefined,
       enableStopwords: enableStopwords.value,
       dictType: selectedDictType.value,
       excludeWords: currentExcludeWords.value.length > 0 ? [...currentExcludeWords.value] : undefined,

@@ -38,7 +38,7 @@ export default defineConfig({
     __APP_VERSION__: JSON.stringify(JSON.parse(readFileSync(resolve(rootDir, 'package.json'), 'utf8')).version),
   },
   optimizeDeps: {
-    exclude: ['@sqlite.org/sqlite-wasm'],
+    exclude: ['@sqlite.org/sqlite-wasm', '@node-rs/jieba', '@node-rs/jieba-wasm32-wasi'],
   },
   worker: {
     format: 'es',

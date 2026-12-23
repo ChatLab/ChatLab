@@ -7,9 +7,13 @@
 
 import type { TimeFilter } from '@openchatlab/shared-types'
 import type { DatabaseAdapter } from '../interfaces'
+import { isMediaPlaceholderContent, isSystemMessageContent } from '../nlp/text-utils'
 import { buildTimeFilter, hasTable, hasColumn } from './filters'
 import {
   FULL_MSG_SELECT,
+  MSG_COUNT_FROM,
+  SYSTEM_MSG_FILTER,
+  TEXT_ONLY_FILTER,
   mapMessageRow,
   buildMsgConditions,
   buildExcludeKeywordsConditions,
@@ -25,6 +29,39 @@ export interface MessageResult {
   content: string
   timestamp: number
   type: number
+}
+
+/** Bounded, chronological samples for the year-in-review scroll. Counts come from the full daily aggregates. */
+export function getReportMessages(db: DatabaseAdapter, { startTs, endTs }: { startTs: number; endTs: number }) {
+  type Excerpt = Pick<MessageResult, 'id' | 'timestamp' | 'senderPlatformId' | 'senderName' | 'content'>
+  const samples = new Map<number, Excerpt>()
+  function collect(from: number, to: number, limit: number, order: 'ASC' | 'DESC') {
+    const rows = db
+      .prepare(
+        `SELECT msg.id, msg.ts AS timestamp, m.platform_id AS senderPlatformId,
+              COALESCE(m.group_nickname, m.account_name, m.platform_id) AS senderName,
+              substr(trim(msg.content), 1, 80) AS content
+       ${MSG_COUNT_FROM}
+       WHERE msg.ts BETWEEN ? AND ? AND ${SYSTEM_MSG_FILTER} AND ${TEXT_ONLY_FILTER}
+       ORDER BY msg.ts ${order}, msg.id ${order} LIMIT ?`
+      )
+      .all(from, to, limit) as Excerpt[]
+    for (const row of rows) {
+      const text = row.content.trim()
+      if (text && !isMediaPlaceholderContent(text) && !isSystemMessageContent(text)) samples.set(row.id, row)
+    }
+  }
+
+  // Use indexed time ranges, with extra room for the acceleration and deceleration at the ends.
+  const date = new Date(startTs * 1000)
+  let from = startTs
+  for (let i = 1; i <= 12 && from <= endTs; i++) {
+    const next = new Date(date.getFullYear(), date.getMonth() + i, 1).getTime() / 1000
+    collect(from, Math.min(next - 1, endTs), samples.size ? 21 : 36, 'ASC')
+    from = next
+  }
+  collect(startTs, endTs, 36, 'DESC')
+  return [...samples.values()].sort((a, b) => a.timestamp - b.timestamp || a.id - b.id)
 }
 
 export interface PaginatedMessages {
