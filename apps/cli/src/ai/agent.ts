@@ -9,11 +9,7 @@ import {
   DEFAULT_MAX_TOOL_ROUNDS,
   DEFAULT_CONTEXT_COMPRESSION_CONFIG,
   buildPiModel,
-  buildPlanGuidance,
-  createAnalysisPlanner,
-  createLlmRouteDecider,
-  createPlanContentBlock,
-  decideRequestRoute,
+  resolveTurnPlan,
   runAgentCore,
   checkAndCompress,
   buildSystemPrompt,
@@ -193,55 +189,14 @@ export async function runServerAgent(options: RunAgentOptions): Promise<void> {
       ].filter((capability) => capability !== null),
       skillSummary: skillDef?.name ?? (skillMenu ? 'auto_skill_menu' : undefined),
     }
-    const routeStartedAt = Date.now()
-    const routeDecision = await decideRequestRoute(routeInput, {
-      llmRouter: createLlmRouteDecider({
-        piModel,
-        apiKey: llmConfig.apiKey,
-        abortSignal,
-      }),
+    const effectiveSystemPrompt = await resolveTurnPlan(routeInput, {
+      piModel,
+      apiKey: llmConfig.apiKey,
+      systemPrompt,
+      abortSignal,
+      onEvent,
+      logger: aiLogger ?? undefined,
     })
-    aiLogger?.info('Router', 'Shadow route decision', {
-      ...routeDecision,
-      elapsedMs: Date.now() - routeStartedAt,
-      availableToolCount: tools.length,
-      shadowOnly: true,
-    })
-    onEvent({ type: 'route', routeDecision })
-
-    let effectiveSystemPrompt = systemPrompt
-    if (routeDecision.route === 'planned_execution') {
-      const planStartedAt = Date.now()
-      const planner = createAnalysisPlanner({
-        piModel,
-        apiKey: llmConfig.apiKey,
-        onPlanDelta: (delta) => onEvent({ type: 'plan_delta', planDelta: delta }),
-        onThinkingDelta: (delta) => onEvent({ type: 'think', content: delta, thinkTag: 'thinking' }),
-        onThinkingEnd: (durationMs) =>
-          onEvent({ type: 'think', content: '', thinkTag: 'thinking', thinkDurationMs: durationMs }),
-        onValidationDelta: (delta) => onEvent({ type: 'think', content: delta, thinkTag: 'plan_validation' }),
-        onValidationEnd: (durationMs) =>
-          onEvent({ type: 'think', content: '', thinkTag: 'plan_validation', thinkDurationMs: durationMs }),
-      })
-      const plan = await planner(routeInput, abortSignal)
-      if (plan) {
-        const planBlock = createPlanContentBlock(plan)
-        onEvent({ type: 'plan', plan: planBlock })
-        effectiveSystemPrompt = `${systemPrompt}\n\n${buildPlanGuidance(plan)}`
-        aiLogger?.info('Planner', 'Plan generated', {
-          title: plan.title,
-          steps: plan.steps.length,
-          successCriteria: plan.successCriteria.length,
-          elapsedMs: Date.now() - planStartedAt,
-        })
-      } else {
-        aiLogger?.warn('Planner', 'Plan generation skipped or failed', {
-          elapsedMs: Date.now() - planStartedAt,
-          route: routeDecision.route,
-        })
-        onEvent({ type: 'plan_skipped' })
-      }
-    }
 
     const result = await runAgentCore({
       piModel,

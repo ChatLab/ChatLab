@@ -15,7 +15,7 @@ import { createAiTranslate } from '../packages/node-runtime/src/ai/i18n'
 import type { LLMConfigStore } from '../packages/node-runtime/src/ai/llm-config-store'
 
 // Exercise the real Pi SSE parser and all Node entry points, without a real provider or user data.
-test('agent request history and output limits', async (t) => {
+test('agent planning, request history and output limits', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'chatlab-agent-output-limit-'))
   const manager = new AIChatManager(dir, { nativeBinding: process.env.CHATLAB_TEST_SQLITE_NATIVE_BINDING })
   const config = {
@@ -49,9 +49,6 @@ test('agent request history and output limits', async (t) => {
       },
     })
     await t.mock.module('../apps/desktop/main/i18n', { namedExports: { t: createAiTranslate('en-US') } })
-    await t.mock.module('../apps/desktop/main/ai/tools', {
-      namedExports: { getAllTools: async () => [], createActivateSkillTool: () => undefined },
-    })
     await t.mock.module('../apps/desktop/main/ai/assistant/manager', {
       namedExports: { getAssistantConfig: () => null },
     })
@@ -61,19 +58,97 @@ test('agent request history and output limits', async (t) => {
     await t.mock.module('../apps/desktop/main/worker/workerManager', {
       namedExports: { getChatOverview: async () => null },
     })
-    await t.mock.module('../apps/desktop/main/ai/cross-chat-tool-adapter', {
-      namedExports: { createElectronCrossChatTools: () => [] },
-    })
     const { createElectronRunAgentStream } = await import('../apps/desktop/main/ai/agent-stream-runner')
     const llmConfigStore = { getDefaultAssistantConfig: () => config } as LLMConfigStore
-    const runDesktopAgent = createElectronRunAgentStream(llmConfigStore)
+    const crossChat = {
+      analysisService: {} as nodeRuntime.CrossChatAnalysisService,
+      memoryService: { list: () => [] } as unknown as nodeRuntime.AIMemoryService,
+      sessionAdapter: {} as nodeRuntime.SessionRuntimeAdapter,
+    }
+    const runDesktopAgent = createElectronRunAgentStream(llmConfigStore, undefined, crossChat)
     const runCliAgent = createCliRunAgentStream(
-      { pathProvider: { getAiDataDir: () => dir } } as unknown as nodeRuntime.DatabaseManager,
+      { pathProvider: { getAiDataDir: () => dir }, open: () => ({}) } as unknown as nodeRuntime.DatabaseManager,
       manager,
-      { llmConfigStore }
+      {
+        llmConfigStore,
+        memoryService: crossChat.memoryService,
+        sessionAdapter: crossChat.sessionAdapter,
+        crossChatAnalysisService: crossChat.analysisService,
+      }
     )
 
     for (const [platform, run] of Object.entries({ Desktop: runDesktopAgent, 'CLI Web': runCliAgent })) {
+      for (const chatKind of ['session', 'global'] as const) {
+        const global = chatKind === 'global'
+        const chat = global
+          ? manager.createGlobalAIChat('Plan', 'general_cn')
+          : manager.createAIChat('session-1', 'Plan', 'general_cn')
+        const params = {
+          aiChatId: chat.id,
+          chatKind,
+          sessionId: global ? undefined : 'session-1',
+          entityRefs: global
+            ? [{ type: 'contact' as const, contactKey: 'planning-contact', displayName: 'A' }]
+            : undefined,
+          userMessage: '分析过去一年群里话题的变化趋势，按季度总结主要变化，并举出证据。',
+          historyLeafMessageId: null,
+        }
+        const plan = {
+          title: 'Quarterly evidence',
+          intent: 'trend',
+          steps: [
+            {
+              goal: 'Compare quarters',
+              suggestedTools: ['search_messages', 'get_cross_chat_overview'],
+              evidenceNeeded: 'Quotes',
+            },
+          ],
+          successCriteria: ['Cover the year'],
+        }
+        for (const valid of [true, false]) {
+          await t.test(
+            `${platform} ${chatKind} ${valid ? 'uses the visible plan for the answer' : 'answers without invalid guidance'}`,
+            async (t) => {
+              const requests: string[] = []
+              const events: AgentStreamChunk[] = []
+              t.mock.method(globalThis, 'fetch', async (input: RequestInfo, init?: RequestInit) => {
+                const { messages } = await new Request(input, init).json()
+                requests.push(JSON.stringify(messages))
+                const content =
+                  requests.length === 1
+                    ? `<draft>Check dates</draft><plan>Compare quarters</plan><json>${JSON.stringify(valid ? plan : { title: plan.title })}</json>`
+                    : 'Done'
+                const chunk = { choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }] }
+                return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
+                  headers: { 'Content-Type': 'text/event-stream' },
+                })
+              })
+              await run(params, (event) => events.push(event), new AbortController().signal)
+              assert.equal(requests.length, 2)
+              for (const request of requests) assert.equal(request.includes('planning-contact'), global)
+              assert.deepEqual(
+                events
+                  .filter((e) => ['route', 'plan', 'plan_skipped', 'content', 'done'].includes(e.type))
+                  .map((e) => e.type),
+                ['route', valid ? 'plan' : 'plan_skipped', 'content', 'done']
+              )
+              assert.equal(
+                events
+                  .filter((e) => e.type === 'plan_delta')
+                  .map((e) => e.planDelta)
+                  .join(''),
+                'Compare quarters'
+              )
+              assert.equal(requests[1].split(plan.title).length - 1, valid ? 1 : 0)
+              if (valid) {
+                const suggested = events.find((e) => e.type === 'plan')?.plan?.plan.steps[0].suggestedTools
+                assert.deepEqual(suggested, [global ? 'get_cross_chat_overview' : 'search_messages'])
+              }
+            }
+          )
+        }
+      }
+
       await t.test(`${platform} distinguishes an edited first question from a continuation or a branch`, async (t) => {
         const chat = manager.createAIChat('session-1', 'Edit', 'general_en')
         manager.addMessage(chat.id, 'user', 'Original question')

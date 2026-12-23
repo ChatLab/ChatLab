@@ -11,8 +11,7 @@ import { AgentEventHandler, type AgentStreamChunk } from './agent/event-handler'
 import { appendEntityRefsForModel } from './agent/history'
 import { DEFAULT_MAX_TOOL_ROUNDS } from './agent/constants'
 import { runAgentCore } from './agent/core'
-import { buildPlanGuidance, createAnalysisPlanner, createPlanContentBlock } from './agent/planner'
-import { createLlmRouteDecider, decideRequestRoute } from './agent/router'
+import { resolveTurnPlan } from './agent/turn'
 import { formatAIError } from './error-formatter'
 
 export interface CrossChatAgentLogger {
@@ -138,32 +137,13 @@ export async function runCrossChatAgent(options: RunCrossChatAgentOptions): Prom
       availableTools: tools.map((tool) => tool.name),
       availableCapabilities: [],
     }
-    const routeDecision = await decideRequestRoute(routeInput, {
-      llmRouter: createLlmRouteDecider({ piModel, apiKey, abortSignal }),
+    const effectiveSystemPrompt = await resolveTurnPlan(routeInput, {
+      piModel,
+      apiKey,
+      systemPrompt,
+      abortSignal,
+      onEvent,
     })
-    onEvent({ type: 'route', routeDecision })
-
-    let effectiveSystemPrompt = systemPrompt
-    if (routeDecision.route === 'planned_execution') {
-      const planner = createAnalysisPlanner({
-        piModel,
-        apiKey,
-        onPlanDelta: (delta) => onEvent({ type: 'plan_delta', planDelta: delta }),
-        onThinkingDelta: (delta) => onEvent({ type: 'think', content: delta, thinkTag: 'thinking' }),
-        onThinkingEnd: (durationMs) =>
-          onEvent({ type: 'think', content: '', thinkTag: 'thinking', thinkDurationMs: durationMs }),
-        onValidationDelta: (delta) => onEvent({ type: 'think', content: delta, thinkTag: 'plan_validation' }),
-        onValidationEnd: (durationMs) =>
-          onEvent({ type: 'think', content: '', thinkTag: 'plan_validation', thinkDurationMs: durationMs }),
-      })
-      const plan = await planner(routeInput, abortSignal)
-      if (plan) {
-        onEvent({ type: 'plan', plan: createPlanContentBlock(plan) })
-        effectiveSystemPrompt = `${systemPrompt}\n\n${buildPlanGuidance(plan)}`
-      } else {
-        onEvent({ type: 'plan_skipped' })
-      }
-    }
 
     const result = await runAgentCore({
       piModel,
