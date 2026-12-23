@@ -29,6 +29,7 @@ import {
   resolveCrossChatToolResultTokenBudget,
   runCrossChatAgent,
   runSessionAgent,
+  validateAgentTarget,
   createAiTranslate,
 } from '@openchatlab/node-runtime'
 import { getChatOverview, normalizeBuiltinToolNames } from '@openchatlab/core'
@@ -112,12 +113,7 @@ export function createCliRunAgentStream(
       thinkingLevel,
     } = params
 
-    const conversation = aiChatManager.getAIChat(aiChatId)
-    if (
-      !conversation ||
-      conversation.kind !== chatKind ||
-      (chatKind === 'session' && conversation.sessionId !== sessionId)
-    ) {
+    if (!validateAgentTarget(aiChatManager, params)) {
       onEvent({
         type: 'error',
         error: { name: 'ValidationError', message: 'AI conversation does not match the requested target' },

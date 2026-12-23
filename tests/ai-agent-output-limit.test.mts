@@ -30,18 +30,14 @@ test('agent planning, request history and output limits', async (t) => {
     await t.mock.module('../apps/desktop/main/ai/chats', {
       namedExports: {
         getManager: () => manager,
-        getHistoryForAgent: manager.getHistoryForAgent.bind(manager),
       },
     })
-    const findModelDefinition = (_provider: string, model: string) =>
-      model === 'small-window' ? { contextWindow: 1000 } : null
     await t.mock.module('../apps/desktop/main/ai/llm', {
       namedExports: {
-        buildPiModel: (input: typeof config) => ({
-          ...buildPiModel(input),
-          ...findModelDefinition(input.provider, input.model),
-        }),
-        findModelDefinition,
+        buildPiModel: (input: typeof config) => {
+          const model = buildPiModel(input)
+          return input.model === 'small-window' ? { ...model, contextWindow: 1000 } : model
+        },
         getProviderInfo: () => null,
       },
     })
@@ -170,6 +166,24 @@ test('agent planning, request history and output limits', async (t) => {
             headers: { 'Content-Type': 'text/event-stream' },
           })
         }
+        if (!global) {
+          await t.test(`${platform} continues the active branch at the original history read point`, async (t) => {
+            manager.addMessagePair(chat.id, { content: 'Original question' }, { content: 'Original reply' })
+            const requests: string[] = []
+            t.mock.method(globalThis, 'fetch', async (input: RequestInfo, init?: RequestInit) => {
+              const { messages } = await new Request(input, init).json()
+              requests.push(JSON.stringify(messages))
+              if (requests.length === 1) {
+                manager.addMessagePair(chat.id, { content: 'Concurrent question' }, { content: 'Concurrent reply' })
+                return response(planningReply(true))
+              }
+              return response('Done')
+            })
+            await run({ ...params, historyLeafMessageId: undefined }, () => undefined, new AbortController().signal)
+            assert.match(requests[1], /Original reply/)
+            assert.equal(requests[1].includes('Concurrent reply'), platform === 'Desktop')
+          })
+        }
         for (const stopAt of ['route', 'plan_delta'] as const) {
           await t.test(`${platform} ${chatKind} stops planning on ${stopAt}`, async (t) => {
             const controller = new AbortController()
@@ -269,6 +283,32 @@ test('agent planning, request history and output limits', async (t) => {
         ])
       })
     }
+
+    await t.test('Desktop exposes provider diagnostics once for failed requests', async (t) => {
+      const chat = manager.createAIChat('session-1', 'Diagnostic', 'general_en')
+      const userMessage = 'Explain what a chat assistant is. Do not query any data.'
+      t.mock.method(globalThis, 'fetch', async () =>
+        Response.json({ error: { message: 'Provider rejected input' } }, { status: 400 })
+      )
+      const events: AgentStreamChunk[] = []
+      await runDesktopAgent(
+        { sessionId: 'session-1', aiChatId: chat.id, userMessage, locale: 'en-US' },
+        (event) => events.push(event),
+        new AbortController().signal
+      )
+      const errors = events.filter((e) => e.type === 'error')
+      assert.equal(errors.length, 1)
+      assert.equal(errors[0].isFinished, true)
+      const details = errors[0].error as { url: string; requestBody: string; friendlyMessage: string }
+      assert.match(details.url, /\/chat\/completions$/)
+      assert.ok(details.requestBody.includes(userMessage))
+      assert.ok(details.friendlyMessage)
+      assert.deepEqual(
+        events.slice(-3).map((e) => e.type),
+        ['status', 'error', 'done']
+      )
+      assert.equal(events.filter((e) => e.type === 'done').length, 1)
+    })
 
     for (const kind of ['session', 'global', 'desktop session', 'CLI command'] as const) {
       for (const scenario of [
@@ -374,6 +414,11 @@ test('agent planning, request history and output limits', async (t) => {
           if (truncated) {
             assert.match((errors[0].error as { message: string }).message, /output limit/i)
             assert.equal((errors[0].error as { name: string }).name, 'OutputLimitError')
+            assert.equal((errors[0].error as { requestBody?: string }).requestBody, undefined)
+            assert.deepEqual(
+              events.slice(-3).map((e) => e.type),
+              kind === 'desktop session' ? ['status', 'error', 'done'] : ['error', 'status', 'done']
+            )
           }
           assert.deepEqual(
             events

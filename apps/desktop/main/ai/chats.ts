@@ -158,10 +158,6 @@ export function getAIChatTokenUsage(aiChatId: string) {
   return getManager().getAIChatTokenUsage(aiChatId)
 }
 
-export function getHistoryForAgent(aiChatId: string, maxMessages?: number, leafMessageId?: string | null) {
-  return getManager().getHistoryForAgent(aiChatId, maxMessages, leafMessageId)
-}
-
 export function addSummaryMessage(
   aiChatId: string,
   content: string,

@@ -1,14 +1,12 @@
 /**
  * Electron Agent stream runner — provides runAgentStream implementation
  * for the shared HTTP route context.
- *
- * Mirrors the logic from ipc/ai.ts `agent:runStream` handler,
- * but outputs events via callback instead of IPC.
  */
 
 import type {
-  AgentStreamChunk as SharedAgentStreamChunk,
-  AIServiceConfig,
+  AgentStreamChunk,
+  SkillContext,
+  AgentCompletionInfo,
   LLMConfigStore,
   SemanticIndexRuntime,
   CrossChatAnalysisService,
@@ -20,9 +18,12 @@ import { getDefaultGeneralAssistantId, type ChartAutoMode } from '@openchatlab/s
 import {
   buildSkillMenuWithBuiltinChart,
   CHART_CAPABILITY_ANALYSIS_TOOLS,
-  checkAndCompress,
+  compressTurnHistory,
+  validateAgentTarget,
+  runSessionAgent,
+  streamSimple,
+  AgentEventHandler,
   DEFAULT_CONTEXT_COMPRESSION_CONFIG,
-  createCompressionLlmAdapter,
   createDataSnapshotFromOverview,
   formatAIError,
   getAllowedBuiltinToolsForChartAutoSkill,
@@ -33,19 +34,17 @@ import {
   buildSemanticSearchGuidance,
   runCrossChatAgent,
 } from '@openchatlab/node-runtime'
-import type { CompressionLlmAdapter, AgentRuntimeStatus } from '@openchatlab/node-runtime'
-import { Agent, type AgentStreamChunk, type SkillContext } from './agent'
+import { getAllTools, createActivateSkillTool } from './tools'
 import type { ToolContext } from './tools/types'
-import { buildPiModel, findModelDefinition } from './llm'
 import * as assistantManager from './assistant/manager'
 import type { AssistantConfig } from '@openchatlab/node-runtime'
 import * as skillManager from './skills/manager'
-import { aiLogger } from './logger'
-import { serializeError } from './serialize-error'
+import { aiLogger, isDebugMode } from './logger'
+import { createAgentError, serializeError } from './serialize-error'
 import { getManager as getAIChatManager } from './chats'
 import { t } from '../i18n'
 import * as workerManager from '../worker/workerManager'
-import { getProviderInfo, type LLMProvider } from './llm'
+import { buildPiModel, getProviderInfo, type LLMProvider } from './llm'
 import { createElectronCrossChatTools } from './cross-chat-tool-adapter'
 
 const DEFAULT_CONTEXT_WINDOW = 128000
@@ -53,23 +52,6 @@ const DEFAULT_CONTEXT_WINDOW = 128000
 function resolveProviderName(provider?: LLMProvider): string {
   if (provider === 'openai-compatible') return t('llm.genericProviderName')
   return provider ? getProviderInfo(provider)?.name || provider : t('llm.genericProviderName')
-}
-
-function buildCompressionAdapter(activeAIConfig: AIServiceConfig, onCompressing?: () => void): CompressionLlmAdapter {
-  const modelDef = findModelDefinition(activeAIConfig.provider, activeAIConfig.model || '')
-  return createCompressionLlmAdapter({
-    piModel: buildPiModel(activeAIConfig),
-    apiKey: activeAIConfig.apiKey,
-    contextWindow: modelDef?.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
-    onCompressing,
-    onError: (error) => aiLogger.warn('Compression', 'LLM compression attempt failed', { error: String(error) }),
-  })
-}
-
-const compressionLogger = {
-  info: (cat: string, msg: string, extra?: Record<string, unknown>) => aiLogger.info(cat, msg, extra),
-  warn: (cat: string, msg: string, extra?: Record<string, unknown>) => aiLogger.warn(cat, msg, extra),
-  error: (cat: string, msg: string, extra?: Record<string, unknown>) => aiLogger.error(cat, msg, extra),
 }
 
 export function createElectronRunAgentStream(
@@ -80,11 +62,7 @@ export function createElectronRunAgentStream(
     sessionAdapter: SessionRuntimeAdapter
     memoryService: AIMemoryService
   }
-): (
-  params: AgentStreamRequest,
-  onEvent: (chunk: SharedAgentStreamChunk) => void,
-  abortSignal: AbortSignal
-) => Promise<void> {
+): (params: AgentStreamRequest, onEvent: (chunk: AgentStreamChunk) => void, abortSignal: AbortSignal) => Promise<void> {
   return async (params, onEvent, abortSignal) => {
     const {
       userMessage,
@@ -107,12 +85,8 @@ export function createElectronRunAgentStream(
     // 确保 tokenizer rank 表已加载（compression + agent 路径均依赖）
     await initTokenizer()
 
-    const conversation = getAIChatManager().getAIChat(aiChatId)
-    if (
-      !conversation ||
-      conversation.kind !== chatKind ||
-      (chatKind === 'session' && conversation.sessionId !== sessionId)
-    ) {
+    const aiChatManager = getAIChatManager()
+    if (!validateAgentTarget(aiChatManager, params)) {
       onEvent({
         type: 'error',
         error: { name: 'ValidationError', message: 'AI conversation does not match the requested target' },
@@ -138,14 +112,13 @@ export function createElectronRunAgentStream(
       return
     }
     const piModel = buildPiModel(activeAIConfig)
+    const resolvedContextWindow = piModel.contextWindow || DEFAULT_CONTEXT_WINDOW
 
     if (chatKind === 'global') {
       if (!crossChatOptions) {
         onEvent({ type: 'error', error: { name: 'RuntimeError', message: 'Cross-chat analysis is unavailable' } })
         return
       }
-      const modelDef = findModelDefinition(activeAIConfig.provider, activeAIConfig.model || '')
-      const resolvedContextWindow = modelDef?.contextWindow || DEFAULT_CONTEXT_WINDOW
       const tools = createElectronCrossChatTools({
         analysisService: crossChatOptions.analysisService,
         sessionAdapter: crossChatOptions.sessionAdapter,
@@ -166,7 +139,7 @@ export function createElectronRunAgentStream(
         piModel,
         apiKey: activeAIConfig.apiKey,
         tools,
-        aiChatManager: getAIChatManager(),
+        aiChatManager,
         memoryService: crossChatOptions.memoryService,
         onEvent,
         abortSignal,
@@ -181,54 +154,25 @@ export function createElectronRunAgentStream(
       return
     }
 
-    if (aiChatId && historyLeafMessageId === undefined) {
+    if (historyLeafMessageId === undefined) {
       try {
-        const tempAssistantConfig = assistantId
-          ? (assistantManager.getAssistantConfig(assistantId) ?? undefined)
-          : undefined
-        const systemPromptForCompression = tempAssistantConfig?.systemPrompt || ''
-
-        const compressionResult = await checkAndCompress(
-          aiChatId,
-          DEFAULT_CONTEXT_COMPRESSION_CONFIG,
-          systemPromptForCompression,
-          buildCompressionAdapter(activeAIConfig, () => {
-            onEvent({
-              type: 'status',
-              status: {
-                phase: 'compressing',
-                round: 0,
-                toolsUsed: 0,
-                contextTokens: 0,
-                totalUsage: {
-                  promptTokens: 0,
-                  completionTokens: 0,
-                  totalTokens: 0,
-                  cacheReadTokens: 0,
-                  cacheWriteTokens: 0,
-                },
-                updatedAt: Date.now(),
-              } satisfies AgentRuntimeStatus,
-            })
-          }),
-          getAIChatManager(),
-          compressionLogger,
-          { signal: abortSignal }
+        const prompt = assistantId ? assistantManager.getAssistantConfig(assistantId)?.systemPrompt : undefined
+        await compressTurnHistory(
+          {
+            aiChatId,
+            aiChatManager,
+            historyLeafMessageId,
+            piModel,
+            apiKey: activeAIConfig.apiKey,
+            abortSignal,
+            onEvent,
+            logger: aiLogger,
+          },
+          prompt ?? '',
+          () => new AgentEventHandler({ onChunk: onEvent, context: {}, systemPrompt: '' }).emitStatus('compressing', [])
         )
-
-        if (compressionResult.compressed && compressionResult.summaryContent) {
-          onEvent({
-            type: 'compression_done',
-            compressionResult: {
-              summaryContent: compressionResult.summaryContent,
-              tokensBefore: compressionResult.tokensBefore ?? 0,
-              tokensAfter: compressionResult.tokensAfter ?? 0,
-              timestamp: Date.now(),
-            },
-          })
-        }
       } catch (error) {
-        aiLogger.error('AgentStream', `Compression failed: ${requestId}`, { error: String(error) })
+        aiLogger.warn('AgentStream', `Compression failed: ${requestId}`, error)
       }
     }
 
@@ -254,7 +198,7 @@ export function createElectronRunAgentStream(
     })
     if (chartRuntime.isChartCapability) {
       const chartSkill = chartRuntime.skillDef ?? getChartCapabilitySkill(locale ?? 'zh-CN')
-      skillCtx = { skillDef: { ...chartSkill, chatScope: 'all' } as SkillContext['skillDef'] }
+      skillCtx = { skillDef: chartSkill }
       assistantConfig = {
         ...(assistantConfig ?? {
           id: resolvedAssistantId,
@@ -314,8 +258,6 @@ export function createElectronRunAgentStream(
     }
 
     const maxToolResultPercent = DEFAULT_CONTEXT_COMPRESSION_CONFIG.maxToolResultPercent ?? 50
-    const modelDef = findModelDefinition(activeAIConfig.provider, activeAIConfig.model || '')
-    const resolvedContextWindow = modelDef?.contextWindow || DEFAULT_CONTEXT_WINDOW
     const maxToolResultTokens = Math.floor(resolvedContextWindow * (maxToolResultPercent / 100))
 
     let dataSnapshot: ToolContext['dataSnapshot'] | undefined
@@ -333,7 +275,8 @@ export function createElectronRunAgentStream(
       timeFilter: params.timeFilter,
       maxMessagesLimit: params.maxMessagesLimit,
       ownerInfo,
-      mentionedMembers: mentionedMembers as ToolContext['mentionedMembers'],
+      mentionedMembers,
+      locale: locale ?? 'zh-CN',
       preprocessConfig: params.preprocessConfig as ToolContext['preprocessConfig'],
       semanticIndexService,
       maxToolResultTokens,
@@ -341,41 +284,77 @@ export function createElectronRunAgentStream(
       abortSignal,
     }
 
-    const agent = new Agent(
-      context,
-      piModel,
-      activeAIConfig.apiKey,
-      {
-        abortSignal,
-        thinkingLevel: thinkingLevel as import('@openchatlab/core').ThinkingLevel | undefined,
-        chartAutoMode: resolvedChartAutoMode,
-      },
-      chatType ?? 'group',
-      locale ?? 'zh-CN',
-      assistantConfig,
-      skillCtx
-    )
-
-    let lastUsage: AgentStreamChunk['usage']
-    try {
-      await agent.executeStream(userMessage, (chunk: AgentStreamChunk) => {
-        if (abortSignal.aborted) return
-        if (chunk.type === 'status' && chunk.status) {
-          lastUsage = chunk.status.totalUsage
-        }
-        onEvent(chunk as SharedAgentStreamChunk)
+    let lastRequestPayload: unknown
+    const streamFn: typeof streamSimple = (model, input, options) =>
+      streamSimple(model, input, {
+        ...options,
+        onPayload: (payload, requestModel) => {
+          lastRequestPayload = payload
+          return options?.onPayload?.(payload, requestModel)
+        },
       })
-    } catch (error) {
-      if (error instanceof Error && error.name === 'AbortError') return
-      const serializedError = serializeError(error, activeAIConfig.provider)
-      serializedError.friendlyMessage = formatAIError(error, {
+    const formatError = (cause: unknown, completion?: AgentCompletionInfo) => {
+      const error = createAgentError(cause, completion, piModel, lastRequestPayload)
+      const details = serializeError(error, activeAIConfig.provider)
+      details.friendlyMessage = formatAIError(error, {
         providerName: resolveProviderName(activeAIConfig.provider),
         rawErrorLabel: t('llm.rawErrorLabel'),
       })
-      if (!serializedError.url && activeAIConfig.baseUrl) serializedError.url = activeAIConfig.baseUrl
-      aiLogger.error('AgentStream', `Agent execution error: ${requestId}`, serializedError)
-      onEvent({ type: 'error', error: serializedError, isFinished: true })
-      onEvent({ type: 'done', isFinished: true, usage: lastUsage })
+      if (!details.url && activeAIConfig.baseUrl) details.url = activeAIConfig.baseUrl
+      return { error: details, isFinished: true }
     }
+
+    const allowedTools = assistantConfig?.allowedBuiltinTools
+    let tools
+    try {
+      tools = await getAllTools(context, allowedTools)
+      if (skillCtx?.skillMenu && !skillCtx.skillDef) {
+        tools.push(createActivateSkillTool(chatType ?? 'group', allowedTools, locale))
+      }
+    } catch (error) {
+      if (abortSignal.aborted || (error instanceof Error && error.name === 'AbortError')) return
+      aiLogger.error('AgentStream', `Tool preparation failed: ${requestId}`, error)
+      onEvent({ type: 'error', ...formatError(error) })
+      onEvent({ type: 'done', isFinished: true })
+      return
+    }
+    if (abortSignal.aborted) return
+    await runSessionAgent({
+      userMessage,
+      aiChatId,
+      historyLeafMessageId,
+      aiChatManager,
+      chatType,
+      locale,
+      t,
+      piModel,
+      apiKey: activeAIConfig.apiKey,
+      abortSignal,
+      logger: aiLogger,
+      historyMode: 'read-after-planning',
+      thinkingLevel: thinkingLevel as import('@openchatlab/core').ThinkingLevel | undefined,
+      assistantSummary: assistantConfig?.name,
+      assistantSystemPrompt: assistantConfig?.systemPrompt,
+      ownerInfo,
+      mentionedMembers,
+      dataSnapshot,
+      skillCtx,
+      tools,
+      isExplicitChartSkill: chartRuntime.isChartCapability,
+      chartAutoMode: resolvedChartAutoMode,
+      eventHandlerContext: { timeFilter: params.timeFilter, maxMessagesLimit: params.maxMessagesLimit },
+      diagnostics: {
+        streamFn,
+        statusBeforeError: true,
+        formatError,
+        onConvertToLlm: isDebugMode()
+          ? (messages) =>
+              aiLogger.debug('Agent', 'Prepared model request', { requestId, messageCount: messages.length })
+          : undefined,
+      },
+      onEvent: (chunk) => {
+        if (!abortSignal.aborted) onEvent(chunk)
+      },
+    })
   }
 }

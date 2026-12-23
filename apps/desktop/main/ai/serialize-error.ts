@@ -3,6 +3,7 @@
  * 保留尽可能多的 HTTP / provider 上下文，用于前端详情展示和日志记录。
  */
 
+import type { AgentCompletionInfo, PiApi, PiModel } from '@openchatlab/node-runtime'
 import type { SerializedErrorInfo } from '../../shared/types'
 
 function safeString(val: unknown): string | null {
@@ -165,4 +166,28 @@ export function serializeError(error: unknown, provider?: string): SerializedErr
   }
 
   return info
+}
+
+export function createAgentError(
+  error: unknown,
+  completion: AgentCompletionInfo | undefined,
+  model: PiModel<PiApi>,
+  payload: unknown
+): unknown {
+  if (!completion) return error
+  const agentError = new Error(String(error))
+  if (completion.stopReason === 'length') agentError.name = 'OutputLimitError'
+  const api = completion.api ?? model.api
+  const paths: Record<string, string> = {
+    'openai-completions': '/chat/completions',
+    'openai-responses': '/responses',
+    'anthropic-messages': '/messages',
+  }
+  const path = paths[api]
+  const url = model.baseUrl && path ? model.baseUrl.replace(/\/+$/, '') + path : model.baseUrl
+  // Output limits are explained by the completion, without the private request body.
+  const requestBody = payload && completion.stopReason !== 'length' ? safeString(payload) : undefined
+  return Object.assign(agentError, {
+    agentContext: { provider: completion.provider, model: completion.model, api: completion.api, url, requestBody },
+  })
 }
