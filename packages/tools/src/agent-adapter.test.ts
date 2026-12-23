@@ -8,7 +8,7 @@ import type {
   CrossChatGlobalActivitySummaryRequest,
   CrossChatGlobalActivitySummaryResult,
 } from '@openchatlab/shared-types'
-import { createCrossChatAgentToolAdapters } from './agent-adapter'
+import { createCrossChatAgentToolAdapters, selectSessionToolDefs } from './agent-adapter'
 import type { AIMemoryToolService, CrossChatAnalysisToolService } from './types'
 
 function globalActivitySummary(): CrossChatGlobalActivitySummaryResult {
@@ -185,4 +185,30 @@ test('cross-chat tool adapters follow the locale for parameter descriptions', ()
 
   assert.equal(startTimeOf('zh-CN'), '起始时间, 格式: YYYY-MM-DD HH:mm')
   assert.equal(startTimeOf('en-US'), 'Start time in YYYY-MM-DD HH:mm format.')
+})
+
+test('session tool access distinguishes unrestricted, opt-in, legacy aliases and index availability', () => {
+  for (const [allowedAnalysisTools, canSemanticSearch] of [
+    [null, true],
+    [[], false],
+    [['keyword_frequency', 'get_session_summaries'], true],
+  ] as const) {
+    const names = selectSessionToolDefs({ allowedAnalysisTools, canSemanticSearch }).map((tool) => tool.name)
+    assert.ok(names.includes('get_schema'))
+    assert.ok(names.includes('retrieve_chat_evidence'))
+    assert.equal(names.includes('semantic_search_current_chat'), canSemanticSearch)
+    assert.equal(names.includes('keyword_frequency'), allowedAnalysisTools?.length !== 0)
+    assert.equal(names.includes('get_segment_summaries'), allowedAnalysisTools?.length !== 0)
+    assert.equal(names.includes('execute_sql'), allowedAnalysisTools === null)
+    assert.ok(!names.includes('get_cross_chat_overview'))
+  }
+})
+
+test('chart-only requests limit core tools and never expose raw SQL', () => {
+  const names = selectSessionToolDefs({
+    allowedAnalysisTools: ['render_chart', 'execute_sql', 'keyword_frequency'],
+    chartCoreTools: ['get_schema'],
+    canSemanticSearch: true,
+  }).map((tool) => tool.name)
+  assert.deepEqual(names.sort(), ['get_schema', 'keyword_frequency', 'render_chart'])
 })

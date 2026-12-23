@@ -1,17 +1,9 @@
-/**
- * AI Tools 模块入口
- * 工具创建、预处理管道与管理
- *
- * 架构：工具返回结构化数据（rawMessages） → 处理层执行预处理 + 格式化 → 生成 LLM 内容
- */
-
-import type { AgentTool } from '@openchatlab/node-runtime'
-import type { ToolContext, TruncationStrategy } from './types'
-import { isAnalysisToolAllowed } from './tool-filter'
-import { applyPreprocessingPipeline, type PreprocessableMessage } from '@openchatlab/node-runtime'
-import { aiLogger } from '../logger'
-import { getSkillConfig } from '../skills/manager'
+import type { BatchSegmentOptions, SupportedLocale } from '@openchatlab/core'
+import type { AgentTool, PreprocessableMessage, PreprocessConfig } from '@openchatlab/node-runtime'
 import {
+  applyPreprocessingPipeline,
+  batchSegmentWithFrequency,
+  preprocessMessages,
   createActivateSkillTool as sharedCreateActivateSkillTool,
   createChartSchemaGateState,
   getSkillConfigWithBuiltinChart,
@@ -21,103 +13,83 @@ import {
   AGENT_TOOL_REGISTRY,
   RETRIEVE_CHAT_EVIDENCE_TOOL_NAME,
   SEMANTIC_SEARCH_TOOL_NAME,
-  semanticSearchCurrentChatTool,
+  createSessionAgentToolAdapters,
+  selectSessionToolDefs,
   retrieveChatEvidenceTool,
+  semanticSearchCurrentChatTool,
+  type RawMessage,
+  type ToolExecutionContext,
 } from '@openchatlab/tools'
-import { adaptSharedTool } from './shared-tool-adapter'
+import { t as i18nT } from '../../i18n'
+import { aiLogger } from '../logger'
+import { getSkillConfig } from '../skills/manager'
+import type { ToolContext } from './types'
+import { WorkerDataProvider } from './worker-data-provider'
 
 const runtimeManagedTools = new Set([SEMANTIC_SEARCH_TOOL_NAME, RETRIEVE_CHAT_EVIDENCE_TOOL_NAME])
-const TOOL_REGISTRY = AGENT_TOOL_REGISTRY.filter((tool) => !runtimeManagedTools.has(tool.name)).map(adaptSharedTool)
+const regularTools = AGENT_TOOL_REGISTRY.filter((tool) => !runtimeManagedTools.has(tool.name))
+const coreTools = regularTools.filter((tool) => tool.category !== 'analysis')
+const CORE_TOOL_NAMES = new Set(coreTools.map((tool) => tool.name))
+const sessionTools = [
+  ...coreTools,
+  ...regularTools.filter((tool) => tool.category === 'analysis'),
+  retrieveChatEvidenceTool,
+  semanticSearchCurrentChatTool,
+]
 
-// 语义检索工具按需暴露：仅当前会话可检索时追加，不进 TOOL_REGISTRY（避免被当作始终加载的 core 工具）
-const semanticSearchEntry = adaptSharedTool(semanticSearchCurrentChatTool)
-
-// 证据检索工具始终暴露（语义不可用时可降级到关键词路径）。
-// 不进 TOOL_REGISTRY / 工具目录：它是始终加载、用户不可切换的特殊 core 工具，行为同语义工具一样特殊处理。
-const retrieveChatEvidenceEntry = adaptSharedTool(retrieveChatEvidenceTool)
-
-const CORE_TOOL_NAMES = new Set(TOOL_REGISTRY.filter((e) => e.category === 'core').map((e) => e.name))
-
-const preprocessLogger = {
-  info: (category: string, message: string, extra?: Record<string, unknown>) => aiLogger.info(category, message, extra),
-  warn: (category: string, message: string, extra?: Record<string, unknown>) => aiLogger.warn(category, message, extra),
+function buildExecutionContext(ctx: ToolContext, signal?: AbortSignal): ToolExecutionContext {
+  const abortSignal = signal ?? ctx.abortSignal
+  return {
+    dataProvider: new WorkerDataProvider(ctx.sessionId, abortSignal),
+    sessionId: ctx.sessionId,
+    locale: ctx.locale,
+    timeFilter: ctx.timeFilter,
+    abortSignal,
+    searchContextBefore: ctx.searchContextBefore,
+    searchContextAfter: ctx.searchContextAfter,
+    maxMessagesLimit: ctx.maxMessagesLimit,
+    maxToolResultTokens: ctx.maxToolResultTokens,
+    semanticIndexService: ctx.semanticIndexService,
+    preprocessConfig: ctx.preprocessConfig as Record<string, unknown> | undefined,
+    ownerPlatformId: ctx.ownerInfo?.platformId,
+    segmentText: (texts, locale, options) =>
+      batchSegmentWithFrequency(texts, locale as SupportedLocale, options as BatchSegmentOptions),
+    translateTemplate: (key: string) => {
+      const translated = i18nT(key)
+      return translated !== key ? translated : undefined
+    },
+    desensitizeMessages: (messages: RawMessage[]): RawMessage[] =>
+      preprocessMessages(
+        messages as PreprocessableMessage[],
+        ctx.preprocessConfig as PreprocessConfig | undefined
+      ) as RawMessage[],
+  }
 }
 
-const TRUNCATION_STRATEGY_MAP = new Map<string, TruncationStrategy>(
-  TOOL_REGISTRY.filter((e) => e.truncationStrategy).map((e) => [e.name, e.truncationStrategy!])
-)
-
-// 导出类型
-export * from './types'
-
-/**
- * 预处理包装层
- * 拦截工具的 execute 结果：如果 details 中包含 rawMessages，
- * 则委托共享管道 applyPreprocessingPipeline 执行预处理 + 格式化 + 截断。
- */
-function wrapWithPreprocessing(tool: AgentTool<any>, context: ToolContext): AgentTool<any> {
-  const originalExecute = tool.execute
-  return {
-    ...tool,
-    execute: async (toolCallId: string, params: any, signal, onUpdate) => {
-      const result = await originalExecute(toolCallId, params, signal, onUpdate)
-
-      const details = result.details as Record<string, unknown> | undefined
-      if (!details?.rawMessages || !Array.isArray(details.rawMessages)) {
-        return result
-      }
-
-      const { rawMessages, ...restDetails } = details
-
-      const pipelineResult = applyPreprocessingPipeline({
+export function getAllTools(
+  context: ToolContext,
+  allowedTools: string[] | undefined,
+  canSemanticSearch: boolean
+): AgentTool<any>[] {
+  const tools = selectSessionToolDefs({ allowedAnalysisTools: allowedTools ?? [], canSemanticSearch }, sessionTools)
+  const state = createChartSchemaGateState()
+  const adapters = createSessionAgentToolAdapters(tools, {
+    locale: context.locale,
+    createContext: (signal) => buildExecutionContext(context, signal),
+    preprocess: ({ rawMessages, extraDetails, truncationStrategy }) =>
+      applyPreprocessingPipeline({
         rawMessages: rawMessages as PreprocessableMessage[],
         preprocessConfig: context.preprocessConfig,
         locale: context.locale,
         anonymizeNames: context.preprocessConfig?.anonymizeNames ?? false,
         ownerPlatformId: context.ownerInfo?.platformId,
         maxToolResultTokens: context.maxToolResultTokens,
-        truncationStrategy: TRUNCATION_STRATEGY_MAP.get(tool.name) ?? 'keep_last',
-        extraDetails: restDetails as Record<string, unknown>,
-        logger: preprocessLogger,
-      })
-
-      return {
-        content: [{ type: 'text' as const, text: pipelineResult.text }],
-        details: pipelineResult.details,
-      }
-    },
-  }
-}
-
-/**
- * 获取所有可用的 AgentTool
- *
- * - Core 工具始终加载，不受 allowedTools 白名单影响
- * - Analysis 工具仅在 allowedTools 中显式列出时加载
- *
- * @param context 工具上下文
- * @param allowedTools analysis 工具白名单；undefined/[] 表示不加载 analysis 工具
- */
-export async function getAllTools(context: ToolContext, allowedTools?: string[]): Promise<AgentTool<any>[]> {
-  const coreTools = TOOL_REGISTRY.filter((e) => e.category === 'core').map((e) => e.factory(context))
-
-  const analysisTools = TOOL_REGISTRY.filter(
-    (e) => e.category === 'analysis' && isAnalysisToolAllowed(e.name, allowedTools)
-  ).map((e) => e.factory(context))
-
-  const semanticTools =
-    context.semanticIndexService && (await context.semanticIndexService.canSearch(context.sessionId))
-      ? [semanticSearchEntry.factory(context)]
-      : []
-
-  // 证据检索工具始终加载，不受语义索引可用性影响（无索引时走关键词降级）
-  const evidenceTools = [retrieveChatEvidenceEntry.factory(context)]
-
-  const chartSchemaGateState = createChartSchemaGateState()
-
-  return [...coreTools, ...analysisTools, ...evidenceTools, ...semanticTools]
-    .map((t) => wrapWithChartSchemaGate(t, chartSchemaGateState))
-    .map((t) => wrapWithPreprocessing(t, context))
+        truncationStrategy,
+        extraDetails,
+        logger: aiLogger,
+      }),
+  })
+  return adapters.map((tool) => wrapWithChartSchemaGate(tool, state))
 }
 
 /**

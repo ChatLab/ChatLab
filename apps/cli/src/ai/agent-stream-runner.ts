@@ -32,11 +32,11 @@ import {
   validateAgentTarget,
   createAiTranslate,
 } from '@openchatlab/node-runtime'
-import { getChatOverview, normalizeBuiltinToolNames } from '@openchatlab/core'
+import { getChatOverview } from '@openchatlab/core'
 import type { ChartAutoMode } from '@openchatlab/shared-types'
 import type { DataSnapshot } from '@openchatlab/node-runtime'
 import type { AgentStreamRequest } from '@openchatlab/http-routes'
-import { AGENT_TOOL_REGISTRY, SEMANTIC_SEARCH_TOOL_NAME } from '@openchatlab/tools'
+import { selectSessionToolDefs } from '@openchatlab/tools'
 import { buildSemanticSearchGuidance } from '@openchatlab/node-runtime'
 import { adaptToolsForAgent } from './tool-adapter'
 import { loadAssistantConfig } from './assistant-loader'
@@ -49,34 +49,6 @@ function getAiDir(dbManager: DatabaseManager): string {
     throw Object.assign(new Error('PathProvider not available'), { statusCode: 500 })
   }
   return pathProvider.getAiDataDir()
-}
-
-const RAW_SQL_TOOL_NAMES = new Set(['execute_sql'])
-
-export function getAvailableToolDefs(isChartCapability: boolean, allowedToolSet: Set<string> | null) {
-  if (isChartCapability) {
-    const chartCoreTools = new Set<string>(CHART_CAPABILITY_CORE_TOOLS)
-    return AGENT_TOOL_REGISTRY.filter(
-      (tool) =>
-        chartCoreTools.has(tool.name) ||
-        (tool.category === 'analysis' && allowedToolSet?.has(tool.name) && !RAW_SQL_TOOL_NAMES.has(tool.name))
-    )
-  }
-
-  return allowedToolSet
-    ? AGENT_TOOL_REGISTRY.filter((tool) => tool.category !== 'analysis' || allowedToolSet.has(tool.name))
-    : AGENT_TOOL_REGISTRY
-}
-
-// 区分“未配置白名单”和“配置为空白名单”：前者无限制，后者禁用 analysis 工具。
-export function getAllowedToolSet(
-  isChartCapability: boolean,
-  allowedBuiltinTools?: readonly string[]
-): Set<string> | null {
-  if (isChartCapability) {
-    return new Set(normalizeBuiltinToolNames(allowedBuiltinTools ?? []))
-  }
-  return allowedBuiltinTools === undefined ? null : new Set(normalizeBuiltinToolNames(allowedBuiltinTools))
 }
 
 export function createCliRunAgentStream(
@@ -199,17 +171,14 @@ export function createCliRunAgentStream(
       !skillId && enableAutoSkill && resolvedChartAutoMode !== 'explicit'
         ? getAllowedBuiltinToolsForChartAutoSkill(assistantAllowedTools)
         : assistantAllowedTools
-    const allowedToolSet = getAllowedToolSet(
-      isChartCapability,
-      isChartCapability ? chartRuntime.allowedBuiltinTools : autoSkillAllowedTools
-    )
-    const availableToolDefs = getAvailableToolDefs(isChartCapability, allowedToolSet)
-
-    // 语义检索按需暴露：仅当前会话可检索时保留工具，否则从工具集中过滤掉以减少 schema token 与无效调用。
     const canSemanticSearch = !!db && !!semanticIndexService && (await semanticIndexService.canSearch(sessionId))
-    const filteredToolDefs = canSemanticSearch
-      ? availableToolDefs
-      : availableToolDefs.filter((tool) => tool.name !== SEMANTIC_SEARCH_TOOL_NAME)
+    const filteredToolDefs = selectSessionToolDefs({
+      allowedAnalysisTools: isChartCapability
+        ? (chartRuntime.allowedBuiltinTools ?? [])
+        : (autoSkillAllowedTools ?? null),
+      chartCoreTools: isChartCapability ? CHART_CAPABILITY_CORE_TOOLS : undefined,
+      canSemanticSearch,
+    })
 
     const agentTools = db
       ? adaptToolsForAgent(
