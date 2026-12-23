@@ -2,7 +2,7 @@ import * as fs from 'fs'
 import * as path from 'path'
 import { randomUUID } from 'node:crypto'
 import { pipeline } from 'node:stream/promises'
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import {
   ArchiveImportError,
   ArchiveImportSourceManager,
@@ -69,6 +69,34 @@ function cleanupTemp(...paths: string[]) {
     } catch {
       /* ignore */
     }
+  }
+}
+
+function rejectOversizedUpload(reply: FastifyReply) {
+  return reply.code(413).send({ success: false, error: 'error.upload_limit_exceeded' })
+}
+
+async function receiveSingleUpload(request: FastifyRequest, reply: FastifyReply, prefix: string) {
+  const data = await request.file()
+  if (!data) {
+    reply.code(400).send({ error: 'No file uploaded' })
+    return
+  }
+
+  const tmpDir = createChatLabTempDir('imports', prefix)
+  const tmpPath = path.join(tmpDir, path.basename(data.filename || 'upload'))
+  try {
+    await pipeline(data.file, fs.createWriteStream(tmpPath, { flags: 'wx' }))
+    // A truncated JSONL prefix can parse successfully. Reject it before starting SSE or writing any rows.
+    if (data.file.truncated) {
+      cleanupTemp(tmpDir)
+      rejectOversizedUpload(reply)
+      return
+    }
+    return { data, tmpDir, tmpPath }
+  } catch (error) {
+    cleanupTemp(tmpDir)
+    throw error
   }
 }
 
@@ -173,60 +201,34 @@ export function registerImportRoutes(
   })
 
   server.post('/_web/detect-format', async (request, reply) => {
-    const data = await (request as any).file()
-    if (!data) return reply.code(400).send({ error: 'No file uploaded' })
-
-    const tmpDir = createChatLabTempDir('imports', 'detect-')
-    const tmpPath = path.join(tmpDir, data.filename || 'upload')
-
+    const upload = await receiveSingleUpload(request, reply, 'detect-')
+    if (!upload) return reply
+    const { tmpDir, tmpPath } = upload
     try {
-      const chunks: Buffer[] = []
-      for await (const chunk of data.file) {
-        chunks.push(chunk)
-      }
-      fs.writeFileSync(tmpPath, Buffer.concat(chunks))
-
       const format = detectFormat(tmpPath)
       const allFormats = detectAllFormats(tmpPath)
       return { format, allFormats }
     } finally {
-      cleanupTemp(tmpPath, tmpDir)
+      cleanupTemp(tmpDir)
     }
   })
 
   server.post('/_web/scan-multi-chat', async (request, reply) => {
-    const data = await (request as any).file()
-    if (!data) return reply.code(400).send({ error: 'No file uploaded' })
-
-    const tmpDir = createChatLabTempDir('imports', 'scan-')
-    const tmpPath = path.join(tmpDir, data.filename || 'upload')
-
+    const upload = await receiveSingleUpload(request, reply, 'scan-')
+    if (!upload) return reply
+    const { tmpDir, tmpPath } = upload
     try {
-      const chunks: Buffer[] = []
-      for await (const chunk of data.file) {
-        chunks.push(chunk)
-      }
-      fs.writeFileSync(tmpPath, Buffer.concat(chunks))
-
       const chats = await scanMultiChatFile(tmpPath)
       return { chats }
     } finally {
-      cleanupTemp(tmpPath, tmpDir)
+      cleanupTemp(tmpDir)
     }
   })
 
   server.post('/_web/import', async (request, reply) => {
-    const data = await (request as any).file()
-    if (!data) return reply.code(400).send({ error: 'No file uploaded' })
-
-    const tmpDir = createChatLabTempDir('imports', 'upload-')
-    const tmpPath = path.join(tmpDir, data.filename || 'upload')
-
-    const chunks: Buffer[] = []
-    for await (const chunk of data.file) {
-      chunks.push(chunk)
-    }
-    fs.writeFileSync(tmpPath, Buffer.concat(chunks))
+    const upload = await receiveSingleUpload(request, reply, 'upload-')
+    if (!upload) return reply
+    const { data, tmpDir, tmpPath } = upload
 
     const formatId = (data.fields?.formatId as any)?.value as string | undefined
     const chatIndexStr = (data.fields?.chatIndex as any)?.value as string | undefined
@@ -262,7 +264,7 @@ export function registerImportRoutes(
       sendEvent('error', { success: false, error: err instanceof Error ? err.message : String(err) })
     } finally {
       reply.raw.end()
-      cleanupTemp(tmpPath, tmpDir)
+      cleanupTemp(tmpDir)
     }
   })
 
@@ -294,6 +296,7 @@ export function registerImportRoutes(
         const safeName = path.basename(part.filename || `upload-${index}`)
         const filePath = path.join(tmpDir, `${index}-${safeName}`)
         await pipeline(part.file, fs.createWriteStream(filePath, { flags: 'wx' }))
+        if (part.file.truncated) return rejectOversizedUpload(reply)
         items.push({ id: String(index), filePath })
       }
 
@@ -366,6 +369,7 @@ export function registerImportRoutes(
           for await (const chunk of part.file) {
             chunks.push(chunk)
           }
+          if (part.file.truncated) return rejectOversizedUpload(reply)
           fileBuffers.push({ data: Buffer.concat(chunks), filename: part.filename || '' })
         }
       }
@@ -426,17 +430,9 @@ export function registerImportRoutes(
 
   server.post<{ Params: { id: string } }>('/_web/sessions/:id/import/incremental', async (request, reply) => {
     const sessionId = request.params.id
-    const data = await (request as any).file()
-    if (!data) return reply.code(400).send({ error: 'No file uploaded' })
-
-    const tmpDir = createChatLabTempDir('imports', 'incremental-')
-    const tmpPath = path.join(tmpDir, data.filename || 'upload')
-
-    const chunks: Buffer[] = []
-    for await (const chunk of data.file) {
-      chunks.push(chunk)
-    }
-    fs.writeFileSync(tmpPath, Buffer.concat(chunks))
+    const upload = await receiveSingleUpload(request, reply, 'incremental-')
+    if (!upload) return reply
+    const { tmpDir, tmpPath } = upload
 
     reply.raw.writeHead(200, {
       'Content-Type': 'text/event-stream',
@@ -462,54 +458,38 @@ export function registerImportRoutes(
       sendEvent('error', { success: false, error: err instanceof Error ? err.message : String(err) })
     } finally {
       reply.raw.end()
-      cleanupTemp(tmpPath, tmpDir)
+      cleanupTemp(tmpDir)
     }
   })
 
   server.post<{ Params: { id: string } }>('/_web/sessions/:id/import/incremental/analyze', async (request, reply) => {
     const sessionId = request.params.id
-    const data = await (request as any).file()
-    if (!data) return reply.code(400).send({ error: 'No file uploaded' })
-
-    const tmpDir = createChatLabTempDir('imports', 'analyze-')
-    const tmpPath = path.join(tmpDir, data.filename || 'upload')
-
-    const chunks: Buffer[] = []
-    for await (const chunk of data.file) {
-      chunks.push(chunk)
-    }
-    fs.writeFileSync(tmpPath, Buffer.concat(chunks))
+    const upload = await receiveSingleUpload(request, reply, 'analyze-')
+    if (!upload) return reply
+    const { tmpDir, tmpPath } = upload
 
     try {
       return await analyzeIncrementalImport(dbManager, sessionId, tmpPath)
     } catch (err) {
       return reply.code(500).send({ error: err instanceof Error ? err.message : String(err) })
     } finally {
-      cleanupTemp(tmpPath, tmpDir)
+      cleanupTemp(tmpDir)
     }
   })
 
   // ==================== Analyze New Import (dry-run) ====================
 
   server.post('/_web/import/analyze', async (request, reply) => {
-    const data = await (request as any).file()
-    if (!data) return reply.code(400).send({ error: 'No file uploaded' })
-
-    const tmpDir = createChatLabTempDir('imports', 'analyze-')
-    const tmpPath = path.join(tmpDir, data.filename || 'upload')
-
-    const chunks: Buffer[] = []
-    for await (const chunk of data.file) {
-      chunks.push(chunk)
-    }
-    fs.writeFileSync(tmpPath, Buffer.concat(chunks))
+    const upload = await receiveSingleUpload(request, reply, 'analyze-')
+    if (!upload) return reply
+    const { tmpDir, tmpPath } = upload
 
     try {
       return await analyzeNewImport(tmpPath)
     } catch (err) {
       return reply.code(500).send({ error: err instanceof Error ? err.message : String(err) })
     } finally {
-      cleanupTemp(tmpPath, tmpDir)
+      cleanupTemp(tmpDir)
     }
   })
 
