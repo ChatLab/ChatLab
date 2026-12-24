@@ -16,6 +16,7 @@ import {
   sourcePath,
   type ConnectedSource,
 } from '@/stores/connectors'
+import { useApiServerStore } from '@/stores/apiServer'
 import { useSessionStore } from '@/stores/session'
 import { reportError } from '@/services/log-report'
 
@@ -24,6 +25,7 @@ const emit = defineEmits<{ close: [] }>()
 const { t, te, locale } = useI18n()
 const store = useConnectorStore()
 const sessionStore = useSessionStore()
+const apiServerStore = useApiServerStore()
 const api = '/connectors/' + props.plugin.id + '/'
 const view = ref<'setup' | 'select' | 'manage' | 'disconnect'>(props.initialSource ? 'manage' : 'setup')
 const step = shallowRef<ConnectorStep>()
@@ -168,8 +170,7 @@ function sync() {
     } finally {
       running.value = false
       progress.value = undefined
-      await store.loadSources()
-      await sessionStore.loadSessions()
+      await apiServerStore.checkPullResults()
     }
   })
 }
@@ -216,7 +217,8 @@ function apply() {
         if (once) {
           clearTimeout(poll)
           progress.value = undefined
-          await sessionStore.loadSessions()
+          // One-off sources are transient and have no persisted subscription result.
+          await sessionStore.refreshSessionData(null)
         }
       }
     }

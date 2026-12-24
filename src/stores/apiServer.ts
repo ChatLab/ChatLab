@@ -6,7 +6,7 @@
  * - CLI Web: HTTP fetch to /_web/automation/* endpoints
  */
 
-import { ref, computed } from 'vue'
+import { ref, computed, shallowReactive, onScopeDispose } from 'vue'
 import { defineStore } from 'pinia'
 import { IS_ELECTRON } from '@/utils/platform'
 import { useSessionStore } from './session'
@@ -14,7 +14,7 @@ import { useSessionIndexService } from '@/services/session-index/service'
 import { getSessionGapThreshold } from '@/composables/useUiConfig'
 import { fetchWithAuth } from '@/services/utils/http'
 import { reportError } from '@/services/log-report'
-import { createSyncResultPoller } from './syncResultPolling'
+import { createSyncResultPoller, getSyncWrites, type SyncResultPollerOptions } from './syncResultPolling'
 import { useConnectorStore } from './connectors'
 
 export interface ApiServerConfig {
@@ -104,7 +104,7 @@ interface ApiTransport {
   removeImportSession(sourceId: string, sessionId: string, deleteData?: boolean): Promise<boolean>
   triggerPull(sourceId: string, sessionId?: string): Promise<{ success: boolean; error?: string }>
   triggerPullAll(sourceId: string): Promise<{ success: boolean; error?: string }>
-  onPullResult(cb: () => void): () => void
+  onPullResult(cb: SyncResultPollerOptions['onResult']): ReturnType<typeof createSyncResultPoller>
   fetchRemoteSessions(
     baseUrl: string,
     token?: string,
@@ -279,7 +279,8 @@ export const useApiServerStore = defineStore('apiServer', () => {
 
   const loading = ref(false)
   const dataSources = ref<DataSource[]>([])
-  const pullingIds = ref(new Set<string>())
+  const activePulls = shallowReactive(new Set<string[]>())
+  const pullingIds = computed(() => new Set([...activePulls].flat()))
   const syncProgress = ref<Map<string, { current: number; pages: number }>>(new Map())
   const available = computed(() => true)
 
@@ -349,11 +350,16 @@ export const useApiServerStore = defineStore('apiServer', () => {
 
   // ==================== 数据源管理 ====================
 
+  let sourceRequest = 0
   async function fetchDataSources() {
+    const request = ++sourceRequest
     try {
-      dataSources.value = await transport.getDataSources()
+      const sources = await transport.getDataSources()
+      if (request === sourceRequest) dataSources.value = sources
+      return sources
     } catch (err) {
       console.error('[ApiServerStore] Failed to fetch data sources:', err)
+      return undefined
     }
   }
 
@@ -408,11 +414,10 @@ export const useApiServerStore = defineStore('apiServer', () => {
 
   async function addImportSessions(sourceId: string, sessions: Array<{ name: string; remoteSessionId: string }>) {
     try {
+      await resultPoller?.ensureBaseline()
       const added = await transport.addImportSessions(sourceId, sessions)
       await fetchDataSources()
       if (added.length > 0) {
-        for (const s of added) pullingIds.value.add(s.id)
-        pullingIds.value = new Set(pullingIds.value)
         pollDataSourceUpdates(
           sourceId,
           added.map((s) => s.id)
@@ -425,39 +430,69 @@ export const useApiServerStore = defineStore('apiServer', () => {
     }
   }
 
-  function pollDataSourceUpdates(sourceId: string, sessionIds: string[], maxAttempts = 24, intervalMs = 5000) {
-    let attempt = 0
-    const timer = setInterval(async () => {
-      attempt++
-      await Promise.all([fetchDataSources(), fetchSyncProgress()])
-      const ds = dataSources.value.find((s) => s.id === sourceId)
-      const pending = sessionIds.filter((id) => {
-        const sess = ds?.sessions.find((s) => s.id === id)
-        return sess && sess.lastStatus === 'idle'
-      })
-      if (pending.length === 0 || attempt >= maxAttempts) {
-        for (const id of sessionIds) {
-          pullingIds.value.delete(id)
-          syncProgress.value.delete(id)
-        }
-        pullingIds.value = new Set(pullingIds.value)
-        syncProgress.value = new Map(syncProgress.value)
-        clearInterval(timer)
+  let progressTimer: ReturnType<typeof setInterval> | undefined
+  let fetchingProgress = false
+  const subscriptionTimers = new Set<ReturnType<typeof setInterval>>()
+
+  function trackPull(ids: string[]) {
+    activePulls.add(ids)
+    if (isWebMode.value && !progressTimer) progressTimer = setInterval(fetchSyncProgress, 3000)
+    return () => {
+      activePulls.delete(ids)
+      for (const id of ids) {
+        if (!pullingIds.value.has(id)) syncProgress.value.delete(id)
       }
+      if (!activePulls.size && progressTimer) {
+        clearInterval(progressTimer)
+        progressTimer = undefined
+      }
+    }
+  }
+
+  // Newly added subscriptions start on the server. Keep their completion check separate
+  // from the single CLI Web progress request shared by all visible tasks.
+  function pollDataSourceUpdates(sourceId: string, sessionIds: string[], maxAttempts = 24, intervalMs = 5000) {
+    const finish = trackPull(sessionIds)
+    let attempt = 0
+    let checking = false
+    const timer = setInterval(async () => {
+      if (checking) return
+      checking = true
+      attempt++
+      const sources = await fetchDataSources()
+      checking = false
+      if (!subscriptionTimers.has(timer)) return
+      const ds = sources?.find((s) => s.id === sourceId)
+      const pending = ds?.sessions.some((s) => sessionIds.includes(s.id) && s.lastStatus === 'idle')
+      if (attempt < maxAttempts && (!sources || pending)) return
+      clearInterval(timer)
+      subscriptionTimers.delete(timer)
+      finish()
+      await checkPullResults()
     }, intervalMs)
+    subscriptionTimers.add(timer)
   }
 
   async function fetchSyncProgress() {
-    if (!isWebMode.value) return
+    if (fetchingProgress || !activePulls.size) return
+    fetchingProgress = true
+    const tasks = [...activePulls]
     try {
-      const list = await fetchWithAuth('/_web/automation/sync-progress').then((r) => r.json())
-      const map = new Map<string, { current: number; pages: number }>()
-      for (const item of list as Array<{ sessionId: string; current: number; pages: number; done: boolean }>) {
-        if (!item.done) map.set(item.sessionId, { current: item.current, pages: item.pages })
+      const response = await fetchWithAuth('/_web/automation/sync-progress')
+      if (!response.ok) return
+      const list: Array<{ sessionId: string; current: number; pages: number; done: boolean }> = await response.json()
+      // A task can finish and restart with the same subscription ID while the request is in flight.
+      const ids = new Set(tasks.filter((task) => activePulls.has(task)).flat())
+      for (const id of ids) syncProgress.value.delete(id)
+      for (const item of list) {
+        if (!item.done && ids.has(item.sessionId)) {
+          syncProgress.value.set(item.sessionId, { current: item.current, pages: item.pages })
+        }
       }
-      syncProgress.value = map
     } catch {
-      /* ignore */
+      // A transient progress failure does not end a pull.
+    } finally {
+      fetchingProgress = false
     }
   }
 
@@ -477,94 +512,91 @@ export const useApiServerStore = defineStore('apiServer', () => {
 
   // ==================== 同步 ====================
 
-  async function triggerPull(sourceId: string, sessionId?: string) {
-    const trackId = sessionId || sourceId
-    pullingIds.value.add(trackId)
-    pullingIds.value = new Set(pullingIds.value)
-    const progressTimer = startProgressPolling()
+  let resultPoller: ReturnType<typeof createSyncResultPoller> | undefined
+
+  async function checkPullResults() {
+    await resultPoller?.check()
+  }
+
+  async function runPull(
+    sourceId: string,
+    sessionId: string | undefined,
+    request: () => Promise<{ success: boolean; error?: string }>
+  ) {
+    const source = dataSources.value.find((item) => item.id === sourceId)
+    const finish = trackPull(sessionId ? [sessionId] : [sourceId, ...(source?.sessions.map((s) => s.id) ?? [])])
     try {
-      const result = await transport.triggerPull(sourceId, sessionId)
-      await fetchDataSources()
-      await useSessionStore().loadSessions()
-      generateIndexForSource(sourceId, sessionId)
-      return result
+      await resultPoller?.ensureBaseline()
+      return await request()
     } catch (err) {
       console.error('[ApiServerStore] Failed to trigger pull:', err)
       return { success: false, error: String(err) }
     } finally {
-      clearInterval(progressTimer)
-      pullingIds.value.delete(trackId)
-      pullingIds.value = new Set(pullingIds.value)
-      syncProgress.value.delete(trackId)
-      syncProgress.value = new Map(syncProgress.value)
+      finish()
+      // Even an unsuccessful batch can have committed earlier pages.
+      await checkPullResults()
     }
   }
 
-  async function triggerPullAll(sourceId: string) {
-    const ds = dataSources.value.find((s) => s.id === sourceId)
-    const ids = [sourceId, ...(ds?.sessions.map((s) => s.id) ?? [])]
-    for (const id of ids) pullingIds.value.add(id)
-    pullingIds.value = new Set(pullingIds.value)
-    const progressTimer = startProgressPolling()
-    try {
-      const result = await transport.triggerPullAll(sourceId)
-      await fetchDataSources()
-      await useSessionStore().loadSessions()
-      generateIndexForSource(sourceId)
-      return result
-    } catch (err) {
-      console.error('[ApiServerStore] Failed to trigger pull all:', err)
-      return { success: false, error: String(err) }
-    } finally {
-      clearInterval(progressTimer)
-      for (const id of ids) {
-        pullingIds.value.delete(id)
-        syncProgress.value.delete(id)
-      }
-      pullingIds.value = new Set(pullingIds.value)
-      syncProgress.value = new Map(syncProgress.value)
-    }
+  function triggerPull(sourceId: string, sessionId?: string) {
+    return runPull(sourceId, sessionId, () => transport.triggerPull(sourceId, sessionId))
   }
 
-  function startProgressPolling(): ReturnType<typeof setInterval> {
-    return setInterval(fetchSyncProgress, 3000)
+  function triggerPullAll(sourceId: string) {
+    return runPull(sourceId, undefined, () => transport.triggerPullAll(sourceId))
   }
 
   function listenPullResult() {
-    return transport.onPullResult(async () => {
-      await fetchDataSources()
+    resultPoller?.stop()
+    const listener = transport.onPullResult(async (changes) => {
       const connectors = useConnectorStore()
-      if (connectors.installed.length)
-        void connectors.loadSources().catch(() => reportError('Could not refresh connector subscriptions'))
-      await useSessionStore().loadSessions()
-      generateIndexForAllSources()
-    })
-  }
-
-  function generateIndexForSource(sourceId: string, sessionId?: string) {
-    const ds = dataSources.value.find((s) => s.id === sourceId)
-    if (!ds) return
-    const targets = sessionId
-      ? ds.sessions.filter((s) => s.id === sessionId && s.targetSessionId)
-      : ds.sessions.filter((s) => s.targetSessionId)
-    const indexService = useSessionIndexService()
-    const threshold = getSessionGapThreshold()
-    for (const sess of targets) {
-      indexService.generateIncremental(sess.targetSessionId, threshold).catch(() => {})
-    }
-  }
-
-  function generateIndexForAllSources() {
-    const indexService = useSessionIndexService()
-    const threshold = getSessionGapThreshold()
-    for (const ds of dataSources.value) {
-      for (const sess of ds.sessions) {
-        if (sess.targetSessionId) {
-          indexService.generateIncremental(sess.targetSessionId, threshold).catch(() => {})
+      const { targets, unknownTarget } = getSyncWrites(changes)
+      const refreshSources = Promise.all([
+        fetchDataSources(),
+        connectors.loadSources().catch(() => reportError('Could not refresh connector subscriptions')),
+      ])
+      const bindingChanged = changes.some(
+        ({ session, previous }) => session.targetSessionId !== (previous?.targetSessionId ?? '')
+      )
+      if (targets.length || unknownTarget || bindingChanged) {
+        const sessions = useSessionStore()
+        await sessions.loadSessions()
+        if (resultPoller !== listener) return
+        // A resync can replace a binding. Only index local targets that still exist in a fresh catalog.
+        const existing = targets.filter((id) => sessions.loadState !== 'ready' || sessions.getSessionById(id))
+        if (existing.length) {
+          const indexService = useSessionIndexService()
+          const threshold = getSessionGapThreshold()
+          await Promise.all(
+            existing.map((id) =>
+              indexService
+                .generateIncremental(id, threshold)
+                .catch(() => reportError('Could not update incremental session index'))
+            )
+          )
+        }
+        if (resultPoller === listener && (existing.length || unknownTarget)) {
+          sessions.invalidateSessionData(unknownTarget ? null : existing)
         }
       }
+      await refreshSources
+    })
+    resultPoller = listener
+    return () => {
+      listener.stop()
+      if (resultPoller === listener) resultPoller = undefined
     }
   }
+
+  onScopeDispose(() => {
+    resultPoller?.stop()
+    resultPoller = undefined
+    clearInterval(progressTimer)
+    for (const timer of subscriptionTimers) clearInterval(timer)
+    subscriptionTimers.clear()
+    activePulls.clear()
+    syncProgress.value.clear()
+  })
 
   async function fetchRemoteSessions(
     baseUrl: string,
@@ -602,6 +634,7 @@ export const useApiServerStore = defineStore('apiServer', () => {
     triggerPull,
     triggerPullAll,
     listenPullResult,
+    checkPullResults,
     fetchRemoteSessions,
   }
 })

@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { setImmediate as settle } from 'node:timers/promises'
+import { createPinia, setActivePinia } from 'pinia'
+import { registerAdapter } from '@/services/registry'
 import type { DataSource } from './apiServer'
-import { createSyncResultPoller } from './syncResultPolling'
+import { createSyncResultPoller, getSyncWrites } from './syncResultPolling'
 
 function createDataSource(overrides: Partial<DataSource['sessions'][number]> = {}): DataSource {
   return {
@@ -29,160 +32,195 @@ function createDataSource(overrides: Partial<DataSource['sessions'][number]> = {
   }
 }
 
-test('Web 自动同步状态变化后通知刷新会话列表', async () => {
-  const timer = { tick: null as (() => void) | null }
-  let sources = [createDataSource()]
-  let completedCount = 0
-
-  const stop = createSyncResultPoller({
-    loadDataSources: async () => sources,
-    onResult: () => {
-      completedCount++
+test('only new results after baseline update subscriptions, and error details alone do not imply a write', async () => {
+  const session = createDataSource({
+    targetSessionId: 'local',
+    lastPullAt: 100,
+    lastStatus: 'error',
+    lastError: 'offline',
+    lastNewMessages: 2,
+  }).sessions[0]
+  const results: Array<{ error: string; targets: string[] }> = []
+  const poller = createSyncResultPoller({
+    loadDataSources: async () => [createDataSource(session)],
+    onResult: (changes) => {
+      results.push({ error: changes[0].session.lastError, targets: getSyncWrites(changes).targets })
     },
-    schedule: (callback) => {
-      timer.tick = callback
-      return 1
-    },
+    schedule: () => 1,
     cancelSchedule: () => {},
   })
-
-  await Promise.resolve()
-  assert.equal(completedCount, 0)
-
-  sources = [
-    createDataSource({
-      targetSessionId: 'local-1',
-      lastPullAt: 100,
-      lastStatus: 'success',
-      lastNewMessages: 12,
-    }),
-  ]
-  timer.tick?.()
-  await Promise.resolve()
-  await Promise.resolve()
-
-  assert.equal(completedCount, 1)
-  stop()
+  await poller.ensureBaseline()
+  await poller.check()
+  assert.deepEqual(results, [])
+  session.lastError = 'timeout'
+  await poller.check()
+  session.lastNewMessages = 3
+  await poller.check()
+  assert.deepEqual(results, [
+    { error: 'timeout', targets: [] },
+    { error: 'timeout', targets: ['local'] },
+  ])
+  poller.stop()
 })
 
-test('轮询只把首次读取作为基线，不将已有同步结果重复通知', async () => {
-  const timer = { tick: null as (() => void) | null }
-  const sources = [
-    createDataSource({
-      targetSessionId: 'local-1',
-      lastPullAt: 100,
-      lastStatus: 'success',
-      lastNewMessages: 12,
-    }),
-  ]
-  let completedCount = 0
-
-  const stop = createSyncResultPoller({
-    loadDataSources: async () => sources,
-    onResult: () => {
-      completedCount++
+test('failed reads keep the last baseline and stopping ignores a pending response', async () => {
+  const late = Promise.withResolvers<DataSource[]>()
+  const writes: string[][] = []
+  let load = async () => [createDataSource()]
+  const poller = createSyncResultPoller({
+    loadDataSources: () => load(),
+    onResult: (changes) => {
+      writes.push(getSyncWrites(changes).targets)
     },
-    schedule: (callback) => {
-      timer.tick = callback
-      return 1
-    },
+    schedule: () => 1,
     cancelSchedule: () => {},
   })
-
-  await Promise.resolve()
-  timer.tick?.()
-  await Promise.resolve()
-  await Promise.resolve()
-
-  assert.equal(completedCount, 0)
-  stop()
+  await settle()
+  load = async () => {
+    throw Error('offline')
+  }
+  await poller.check()
+  load = async () => [createDataSource({ lastStatus: 'success', targetSessionId: 'local', lastNewMessages: 4 })]
+  await poller.check()
+  load = () => late.promise
+  const pending = poller.check()
+  poller.stop()
+  late.resolve([createDataSource({ lastStatus: 'success', targetSessionId: 'other', lastNewMessages: 8 })])
+  await pending
+  assert.deepEqual(writes, [['local']])
 })
 
-test('错误详情变化时也通知刷新（游标与计数不变的连续失败）', async () => {
-  const timer = { tick: null as (() => void) | null }
-  let sources = [
-    createDataSource({
-      targetSessionId: 'local-1',
-      lastPullAt: 100,
-      lastStatus: 'error',
-      lastError: 'net::ERR_CONNECTION_REFUSED',
-    }),
-  ]
-  let completedCount = 0
+async function setupSync(t: test.TestContext, handle: (path: string) => Promise<Response>) {
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => null } })
+  setActivePinia(createPinia())
+  const { useApiServerStore } = await import('./apiServer')
+  const { useSessionStore } = await import('./session')
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  t.mock.method(globalThis, 'fetch', async (url: string) =>
+    handle(new URL(url, 'http://localhost').href.split('/automation/')[1])
+  )
+  const store = useApiServerStore()
+  const sessions = useSessionStore()
+  t.after(() => store.$dispose())
+  store.listenPullResult()
+  await settle()
+  return { store, sessions }
+}
 
-  const stop = createSyncResultPoller({
-    loadDataSources: async () => sources,
-    onResult: () => {
-      completedCount++
+test('manual and background checks apply all local targets once, including partial and connector writes', async (t) => {
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const http = createDataSource()
+  const connector = { ...createDataSource(), id: 'connector' }
+  const source = http.sessions[0]
+  const other = connector.sessions[0]
+  http.sessions.push(
+    { ...source, id: 'duplicate' },
+    { ...source, id: 'stable', targetSessionId: 'c', lastStatus: 'success', lastNewMessages: 7 }
+  )
+  const indexes: string[] = []
+  let count = 1
+  registerAdapter('data', { getSessions: async () => ['a', 'b', 'c', 'd'].map((id) => ({ id, messageCount: count })) })
+  registerAdapter('session-index', {
+    generateIncremental: async (id: string) => {
+      indexes.push(id)
+      if (id === 'a') {
+        started.resolve()
+        await release.promise
+      }
     },
-    schedule: (callback) => {
-      timer.tick = callback
-      return 1
-    },
-    cancelSchedule: () => {},
   })
-
-  await Promise.resolve()
-  assert.equal(completedCount, 0)
-
-  sources = [
-    createDataSource({
-      targetSessionId: 'local-1',
-      lastPullAt: 100,
-      lastStatus: 'error',
-      lastError: 'Request timeout',
-    }),
-  ]
-  timer.tick?.()
-  await Promise.resolve()
-  await Promise.resolve()
-
-  assert.equal(completedCount, 1)
-  stop()
+  const { store, sessions } = await setupSync(t, async (path) => {
+    if (path === 'data-sources?kind=all') return Response.json([http, connector])
+    if (path === 'data-sources') return Response.json([http])
+    if (path.endsWith('/pull-all')) return Response.json({ success: false })
+    throw Error(path)
+  })
+  count = 3
+  Object.assign(source, { lastPullAt: 1, lastStatus: 'error', lastNewMessages: 2, targetSessionId: 'a' })
+  Object.assign(http.sessions[1], source, { id: 'duplicate' })
+  Object.assign(other, { lastStatus: 'success', lastNewMessages: 1, targetSessionId: 'b' })
+  Object.assign(http.sessions[2], { lastStatus: 'error', lastError: 'offline' })
+  t.mock.timers.tick(5000)
+  await started.promise
+  const manual = store.triggerPullAll(http.id)
+  await settle()
+  count = 4
+  Object.assign(other, { lastPullAt: 2, targetSessionId: 'd' })
+  release.resolve()
+  assert.equal((await manual).success, false)
+  await store.checkPullResults()
+  assert.deepEqual(indexes, ['a', 'b', 'd'])
+  assert.equal(sessions.getSessionById('d')?.messageCount, 4)
+  assert.ok(sessions.getSessionDataVersion('a') > 0)
+  assert.equal(sessions.getSessionDataVersion('a'), sessions.getSessionDataVersion('b'))
+  assert.equal(sessions.getSessionDataVersion('c'), 0)
+  assert.ok(sessions.getSessionDataVersion('d') > sessions.getSessionDataVersion('b'))
+  source.lastError = 'timeout'
+  await store.checkPullResults()
+  assert.equal(store.dataSources[0].sessions[0].lastError, 'timeout')
+  assert.equal(sessions.getSessionDataVersion('c'), 0)
+  Object.assign(source, { targetSessionId: '', lastNewMessages: 3 })
+  await store.checkPullResults()
+  assert.ok(sessions.getSessionDataVersion('c') > 0)
+  assert.deepEqual(indexes, ['a', 'b', 'd'])
 })
 
-test('失败尝试中部分导入的计数变化时也通知刷新', async () => {
-  const timer = { tick: null as (() => void) | null }
-  let sources = [
-    createDataSource({
-      targetSessionId: 'local-1',
-      lastPullAt: 100,
-      lastStatus: 'error',
-      lastError: 'net::ERR_CONNECTION_RESET',
-      lastNewMessages: 0,
-    }),
-  ]
-  let completedCount = 0
-
-  const stop = createSyncResultPoller({
-    loadDataSources: async () => sources,
-    onResult: () => {
-      completedCount++
-    },
-    schedule: (callback) => {
-      timer.tick = callback
-      return 1
-    },
-    cancelSchedule: () => {},
+test('concurrent pulls and new subscriptions share progress and discard late updates after completion', async (t) => {
+  const single = Promise.withResolvers<Response>()
+  const batch = Promise.withResolvers<Response>()
+  const late = Promise.withResolvers<Response>()
+  const a = createDataSource({ id: 'a' })
+  const b = { ...createDataSource({ id: 'b' }), id: 'source-2' }
+  const added = { ...a.sessions[0], id: 'added' }
+  let requests = 0
+  const progress = () =>
+    Response.json(['a', 'b', 'added'].map((sessionId) => ({ sessionId, current: requests, pages: 1, done: false })))
+  const { store } = await setupSync(t, async (path) => {
+    if (path.startsWith('data-sources?') || path === 'data-sources') return Response.json([a, b])
+    if (path.endsWith('/sessions')) {
+      a.sessions.push(added)
+      return Response.json([added])
+    }
+    if (path.endsWith('/pull')) return single.promise
+    if (path.endsWith('/pull-all')) return batch.promise
+    if (path === 'sync-progress') return ++requests === 2 ? late.promise : progress()
+    throw Error(path)
   })
-
-  await Promise.resolve()
-  assert.equal(completedCount, 0)
-
-  // Same status, same error, same cursor — only the partial import count changed.
-  sources = [
-    createDataSource({
-      targetSessionId: 'local-1',
-      lastPullAt: 100,
-      lastStatus: 'error',
-      lastError: 'net::ERR_CONNECTION_RESET',
-      lastNewMessages: 5,
-    }),
-  ]
-  timer.tick?.()
-  await Promise.resolve()
-  await Promise.resolve()
-
-  assert.equal(completedCount, 1)
-  stop()
+  await store.fetchDataSources()
+  const one = store.triggerPull(a.id, 'a')
+  const all = store.triggerPullAll(b.id)
+  await store.addImportSessions(a.id, [{ remoteSessionId: 'remote', name: 'Added' }])
+  t.mock.timers.tick(3000)
+  await settle()
+  assert.deepEqual([...store.syncProgress.keys()].sort(), ['a', 'added', 'b'])
+  assert.equal(requests, 1)
+  t.mock.timers.tick(3000)
+  await settle()
+  single.resolve(Response.json({ success: true }))
+  await one
+  assert.equal(store.pullingIds.has('a'), false)
+  assert.equal(store.syncProgress.has('a'), false)
+  assert.ok(store.pullingIds.has('b') && store.pullingIds.has('added'))
+  added.lastStatus = 'success'
+  t.mock.timers.tick(4000)
+  await settle()
+  assert.equal(requests, 2)
+  late.resolve(progress())
+  await settle()
+  assert.deepEqual([...store.syncProgress.keys()], ['b'])
+  assert.equal(store.syncProgress.get('b')?.current, 2)
+  batch.resolve(Response.json({ success: true }))
+  await all
+  t.mock.timers.tick(6000)
+  await settle()
+  assert.equal(store.pullingIds.size, 0)
+  assert.equal(store.syncProgress.size, 0)
+  assert.equal(requests, 2)
+  added.lastStatus = 'error'
+  added.lastError = 'background failure'
+  t.mock.timers.tick(5000)
+  await settle()
+  assert.equal(store.dataSources[0].sessions[1].lastError, 'background failure')
+  assert.equal(requests, 2)
 })

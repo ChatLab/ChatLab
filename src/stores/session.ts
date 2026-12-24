@@ -1021,6 +1021,7 @@ export const useSessionStore = defineStore(
       sortedSessions,
       getSessionById,
       getSessionDataVersion,
+      invalidateSessionData,
       refreshSessionData,
       loadSession,
       pinnedSessionIds,
