@@ -55,7 +55,7 @@ test('corrupt or incompatible config is reported and cannot be replaced by CRUD 
       () => manager.update('source', { name: 'Changed' }),
       () => manager.delete('source'),
       () => manager.addSessions('source', []),
-      () => manager.removeSession('source', 'session'),
+      () => manager.prepareSessionRemoval('source', 'session'),
       () => manager.updateSession('source', 'session', { lastPullAt: 456 }),
     ]
     for (const operation of operations) {

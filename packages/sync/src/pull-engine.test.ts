@@ -194,7 +194,9 @@ describe('PullEngine', () => {
       await withImmediateTimers(async () => {
         const task = engine.triggerPull(ds.id, sub.id)
         await waiting.promise
-        const removing = engine.withPullsStopped(ds.id, sub.id, () => dsManager.removeSession(ds.id, sub.id))
+        const removing = engine.withPullsStopped(ds.id, sub.id, () =>
+          dsManager.prepareSessionRemoval(ds.id, sub.id)?.commit()
+        )
         release.resolve()
         await removing
         assert.equal((await task).success, false)
@@ -232,7 +234,11 @@ describe('PullEngine', () => {
     })
     const pulling = engine.triggerPull(ds.id, sub.id)
     await writing.promise
-    const remove = () => dsManager.removeSession(ds.id, sub.id)
+    const remove = () => {
+      const removal = dsManager.prepareSessionRemoval(ds.id, sub.id)
+      removal?.commit()
+      return removal
+    }
     await assert.rejects(engine.withPullsStopped(ds.id, sub.id, remove), { statusCode: 409 })
     finish.resolve()
     await pulling

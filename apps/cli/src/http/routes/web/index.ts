@@ -74,6 +74,7 @@ export function registerWebRoutes(
   server: FastifyInstance,
   dbManager: DatabaseManager,
   options?: {
+    isSessionBusy?: (sessionId: string) => boolean
     pathProvider?: PathProvider
     nativeBinding?: string
     runtimeIdentity?: RuntimeIdentity
@@ -124,6 +125,7 @@ export function registerWebRoutes(
     {
       dbManager,
       sessionAdapter: adapter,
+      isSessionBusy: options?.isSessionBusy,
       pathProvider: resolvedPathProvider,
       runtimeIdentity: options?.runtimeIdentity,
       getVersion,

@@ -1,3 +1,5 @@
+import { statSync } from 'node:fs'
+import { appLogger, PreferencesManager, sessionService } from '@openchatlab/node-runtime'
 import type { FastifyInstance } from 'fastify'
 import type { AutomationRouteHostContext } from '../../context/automation'
 import { registerConnectorRoutes } from './connectors'
@@ -172,14 +174,46 @@ export function registerAutomationRoutes(server: FastifyInstance, ctx: Automatio
     const automation = requireAutomation(ctx)
     if (!automation) return reply.code(404).send({ error: 'Automation is not enabled' })
     const { id, sessId } = request.params
-    return automation.pullEngine.withPullsStopped(id, sessId, () => {
-      const removed = automation.dsManager.removeSession(id, sessId)
-      if (!removed) return reply.code(404).send({ error: 'Session not found' })
-      automation.reloadTimer?.(id, true)
-      if (request.query.deleteData === 'true' && removed.targetSessionId) {
-        automation.deleteSessionData?.(removed.targetSessionId)
+    const removal = automation.dsManager.prepareSessionRemoval(id, sessId)
+    if (!removal) return reply.code(404).send({ error: 'Session not found' })
+    const target = request.query.deleteData === 'true' && removal.targetSessionId
+    return automation.pullEngine.withPullsStopped(id, sessId, async () => {
+      if (!target) {
+        removal.commit()
+        automation.reloadTimer?.(id, true)
+        return { success: true }
       }
-      return { success: true }
+      if (!ctx.sessionAdapter?.deleteSessionFile) throw new Error('Session deletion is unavailable')
+      let restore: (() => boolean) | undefined
+      try {
+        await sessionService.deleteSessionWithCleanup(ctx.sessionAdapter, target, {
+          preferences: () => ctx.preferencesManager ?? new PreferencesManager(ctx.pathProvider.getSystemDir()),
+          beforeDeleteSession: ctx.beforeDeleteSession,
+          semanticIndexService: ctx.semanticIndexService,
+          isSessionBusy: ctx.isSessionBusy,
+          beforeRemove: () => {
+            restore = removal.commit()
+          },
+        })
+        return { success: true }
+      } catch (error) {
+        if (!restore) throw error
+        let restored = false
+        try {
+          // Never restart synchronization when the primary file has gone or its state is unknown.
+          const primary = statSync(ctx.sessionAdapter.getDbPath(target), { throwIfNoEntry: false })
+          if (primary?.isFile()) restored = restore()
+        } catch (restoreError) {
+          appLogger.error('sync', 'Could not restore subscription after deletion failed', restoreError)
+        }
+        if (restored) throw error
+        appLogger.error('sync', 'Subscription removed but session cleanup was incomplete', error)
+        return reply
+          .code(500)
+          .send({ success: false, partial: true, error: 'Subscription removed but session cleanup was incomplete' })
+      } finally {
+        if (restore) automation.reloadTimer?.(id, true)
+      }
     })
   })
 

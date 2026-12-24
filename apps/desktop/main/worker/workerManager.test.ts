@@ -101,6 +101,19 @@ test('desktop worker keeps the import lock and source until the actual write set
     await withDataDirImportLock(dir, async () => {})
   }
 
+  const closing = worker.prepareWorkerSessionDelete('session')
+  await assert.rejects(worker.getSession('session'), { statusCode: 409 })
+  const unrelated = worker.getSession('other')
+  TestWorker.current.reply('getSession', { id: 'other' })
+  assert.equal((await unrelated).id, 'other')
+  TestWorker.current.reply('closeDatabase', undefined)
+  const release = await closing
+  await assert.rejects(worker.getSession('session'), { statusCode: 409 })
+  release()
+  const reopened = worker.getSession('session')
+  TestWorker.current.reply('getSession', null)
+  assert.equal(await reopened, null)
+
   const existing = join(dir, 'session.db')
   writeFileSync(existing, 'previous')
   const late = worker.streamImport(file, () => {

@@ -53,7 +53,7 @@ function ensureInstances(): void {
     notifier: new BrowserWindowNotifier(),
     dsManager,
     logger: syncLogger,
-    isImporting: getImportingStatus,
+    isImporting: (id) => getImportingStatus(id) || (!!id && !!getInternalDbManager()?.isSessionDeleting(id)),
     onSessionImported: (localSessionId) => {
       // Resolve lazily: the internal server (and its DatabaseManager) starts after IPC registration
       const dbManager = getInternalDbManager()

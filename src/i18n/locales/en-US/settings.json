@@ -657,6 +657,11 @@
         "title": "Delete Data Source",
         "message": "Are you sure you want to delete \"{name}\"? All import configurations under this data source will be removed. Already imported local conversations will not be deleted."
       },
+      "removalError": {
+        "busy": "The chat is in use or the subscription has changed. Try again later.",
+        "failed": "Could not delete. Please try again.",
+        "partial": "Subscription removed. Some local data may remain. Check the chat list and retry deletion if needed."
+      },
       "deleteSessionConfirm": {
         "title": "Delete Subscription",
         "message": "Are you sure you want to delete \"{name}\"?",

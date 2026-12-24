@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { useApiServerStore, type DataSource, type ImportSession } from '@/stores/apiServer'
 import { storeToRefs } from 'pinia'
 import { SectionTabs } from '@/components/navigation'
+import { useToast } from '@/composables/useToast'
 import { useLayoutStore } from '@/stores/layout'
 import DataSourceAddModal from './API/DataSourceAddModal.vue'
 import DataSourceEditModal from './API/DataSourceEditModal.vue'
@@ -60,6 +61,8 @@ const showManageModal = ref(false)
 const managingDataSource = ref<DataSource | null>(null)
 const showDeleteModal = ref(false)
 const deletingDataSource = ref<DataSource | null>(null)
+const toast = useToast()
+const removing = ref(false)
 const showDeleteSessionModal = ref(false)
 const deletingSession = ref<{ ds: DataSource; sess: ImportSession } | null>(null)
 
@@ -180,36 +183,32 @@ function confirmDeleteSource(ds: DataSource) {
   showDeleteModal.value = true
 }
 
-async function removeSource() {
-  if (!deletingDataSource.value) return
-  const ds = deletingDataSource.value
-  if (ds.enabled) {
-    await store.updateDataSource(ds.id, { enabled: false })
-  }
-  await store.deleteDataSource(ds.id)
-  showDeleteModal.value = false
-  deletingDataSource.value = null
-}
-
 function confirmRemoveSession(ds: DataSource, sess: ImportSession) {
   deletingSession.value = { ds, sess }
   showDeleteSessionModal.value = true
 }
 
-async function removeSessionKeepData() {
-  if (!deletingSession.value) return
-  const { ds, sess } = deletingSession.value
-  await store.removeImportSession(ds.id, sess.id, false)
-  showDeleteSessionModal.value = false
-  deletingSession.value = null
-}
-
-async function removeSessionDeleteData() {
-  if (!deletingSession.value) return
-  const { ds, sess } = deletingSession.value
-  await store.removeImportSession(ds.id, sess.id, true)
-  showDeleteSessionModal.value = false
-  deletingSession.value = null
+async function removeSourceOrSubscription(deleteData?: boolean) {
+  if (removing.value) return
+  const subscription = deleteData !== undefined ? deletingSession.value : null
+  const ds = subscription?.ds ?? deletingDataSource.value
+  if (!ds || (deleteData !== undefined && !subscription)) return
+  removing.value = true
+  try {
+    const result = subscription
+      ? await store.removeImportSession(ds.id, subscription.sess.id, deleteData)
+      : await store.deleteDataSource(ds.id)
+    if (result !== 'success') {
+      toast.fail(t(`settings.api.dataSources.removalError.${result}`))
+      if (result !== 'partial') return
+    }
+    showDeleteModal.value = false
+    showDeleteSessionModal.value = false
+    deletingDataSource.value = null
+    deletingSession.value = null
+  } finally {
+    removing.value = false
+  }
 }
 
 async function syncAllInSource(ds: DataSource) {
@@ -616,7 +615,7 @@ function subscribedRemoteIds(ds: DataSource): Set<string> {
     />
 
     <!-- Delete data source confirmation modal -->
-    <UModal v-model:open="showDeleteModal" :ui="{ content: 'z-[101]', overlay: 'z-[100]' }">
+    <UModal v-model:open="showDeleteModal" :dismissible="!removing" :ui="{ content: 'z-[101]', overlay: 'z-[100]' }">
       <template #content>
         <div class="p-4">
           <h3 class="mb-3 font-semibold text-gray-900 dark:text-white">
@@ -626,15 +625,23 @@ function subscribedRemoteIds(ds: DataSource): Set<string> {
             {{ t('settings.api.dataSources.deleteConfirm.message', { name: deletingDataSource?.baseUrl }) }}
           </p>
           <div class="flex justify-end gap-2">
-            <UButton variant="soft" @click="showDeleteModal = false">{{ t('common.cancel') }}</UButton>
-            <UButton color="error" @click="removeSource">{{ t('common.delete') }}</UButton>
+            <UButton variant="soft" :disabled="removing" @click="showDeleteModal = false">
+              {{ t('common.cancel') }}
+            </UButton>
+            <UButton color="error" :loading="removing" @click="removeSourceOrSubscription()">
+              {{ t('common.delete') }}
+            </UButton>
           </div>
         </div>
       </template>
     </UModal>
 
     <!-- Delete session confirmation modal -->
-    <UModal v-model:open="showDeleteSessionModal" :ui="{ content: 'z-[101]', overlay: 'z-[100]' }">
+    <UModal
+      v-model:open="showDeleteSessionModal"
+      :dismissible="!removing"
+      :ui="{ content: 'z-[101]', overlay: 'z-[100]' }"
+    >
       <template #content>
         <div class="p-4">
           <h3 class="mb-3 font-semibold text-gray-900 dark:text-white">
@@ -644,11 +651,13 @@ function subscribedRemoteIds(ds: DataSource): Set<string> {
             {{ t('settings.api.dataSources.deleteSessionConfirm.message', { name: deletingSession?.sess.name }) }}
           </p>
           <div class="flex justify-end gap-2">
-            <UButton variant="soft" @click="showDeleteSessionModal = false">{{ t('common.cancel') }}</UButton>
-            <UButton variant="soft" @click="removeSessionKeepData">
+            <UButton variant="soft" :disabled="removing" @click="showDeleteSessionModal = false">
+              {{ t('common.cancel') }}
+            </UButton>
+            <UButton variant="soft" :disabled="removing" @click="removeSourceOrSubscription(false)">
               {{ t('settings.api.dataSources.deleteSessionConfirm.keepData') }}
             </UButton>
-            <UButton color="error" @click="removeSessionDeleteData">
+            <UButton color="error" :disabled="removing" @click="removeSourceOrSubscription(true)">
               {{ t('settings.api.dataSources.deleteSessionConfirm.deleteData') }}
             </UButton>
           </div>

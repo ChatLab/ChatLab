@@ -622,9 +622,15 @@ describe('registerSharedRoutes smoke tests', () => {
         update: () => null,
         delete: () => false,
         addSessions: () => [],
-        removeSession: (sourceId: string, sessionId: string) => {
+        prepareSessionRemoval: (sourceId, sessionId) => {
           if (sourceId !== ds.id || sessionId !== ds.sessions[0].id) return null
-          return ds.sessions.shift() ?? null
+          return {
+            targetSessionId: ds.sessions[0].targetSessionId,
+            commit: () => {
+              ds.sessions.shift()
+              return () => false
+            },
+          }
         },
       },
       pullEngine: {
@@ -636,9 +642,10 @@ describe('registerSharedRoutes smoke tests', () => {
         triggerPullAll: async () => ({ success: true, newMessageCount: 0 }),
         getProgress: () => [],
       },
-      deleteSessionData: (sessionId: string) => {
-        deletedSessionIds.push(sessionId)
-      },
+    }
+    ctx.sessionAdapter.deleteSessionFile = (sessionId) => {
+      deletedSessionIds.push(sessionId)
+      return true
     }
 
     const routeApp = Fastify()

@@ -5,7 +5,7 @@
  */
 
 import type { FastifyInstance } from 'fastify'
-import type { DatabaseManager } from '@openchatlab/node-runtime'
+import type { DatabaseManager, SemanticIndexRuntime } from '@openchatlab/node-runtime'
 import {
   appLogger,
   ConnectorSyncProvider,
@@ -38,8 +38,10 @@ export function initSync(
   server: FastifyInstance,
   dbManager: DatabaseManager,
   pathProvider: PathProvider,
-  serverInfo: { port: number; host: string; socket?: string; token: string }
-): void {
+  serverInfo: { port: number; host: string; socket?: string; token: string },
+  preferences = new PreferencesManager(pathProvider.getSystemDir()),
+  semanticIndexService?: SemanticIndexRuntime
+): PullEngine {
   const settingsDir = pathProvider.getSettingsDir()
 
   dsManager = new DataSourceManager(settingsDir, syncLogger)
@@ -49,14 +51,14 @@ export function initSync(
   const notifier = new NoopNotifier()
 
   const sessionAdapter = createDatabaseManagerAdapter(dbManager)
-  const preferences = new PreferencesManager(pathProvider.getSystemDir())
 
   const connectors = new ConnectorSyncProvider(pathProvider.getSystemDir(), {
     platform: 'cli-web',
     appVersion: getVersion(),
     locale: Intl.DateTimeFormat().resolvedOptions().locale,
   })
-  pullEngine = new PullEngine({
+  const engine = new PullEngine({
+    isImporting: (id) => !!id && dbManager.isSessionDeleting(id),
     fetcher,
     connector: connectors,
     importer,
@@ -72,13 +74,18 @@ export function initSync(
     },
   })
 
+  pullEngine = engine
   registerAutomationRoutes(server, {
+    sessionAdapter,
+    pathProvider,
+    preferencesManager: preferences,
+    semanticIndexService,
+    isSessionBusy: (id) => engine.isPullingSession(id),
     automation: {
       connectors,
       dsManager,
       pullEngine,
       serverInfo,
-      deleteSessionData: (sessionId) => dbManager.deleteSessionDatabaseFiles(sessionId),
       reloadTimer,
       stopTimer,
     },
@@ -89,6 +96,7 @@ export function initSync(
     pullEngine,
     logger: syncLogger,
   })
+  return engine
 }
 
 export async function cleanupSync(): Promise<void> {

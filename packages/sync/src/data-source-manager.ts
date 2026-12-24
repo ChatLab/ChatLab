@@ -244,15 +244,52 @@ export class DataSourceManager {
     return added
   }
 
-  removeSession(sourceId: string, sessionId: string): ImportSession | null {
-    const sources = this.loadAll()
-    const ds = sources.find((s) => s.id === sourceId)
-    if (!ds) return null
-    const removed = ds.sessions.find((s) => s.id === sessionId)
-    if (!removed) return null
-    ds.sessions = ds.sessions.filter((s) => s.id !== sessionId)
-    this.saveAll(sources)
-    return removed
+  // Bind removal to the subscription the user selected, even across asynchronous handle release.
+  prepareSessionRemoval(sourceId: string, sessionId: string) {
+    const source = this.get(sourceId)
+    const session = source?.sessions.find((item) => item.id === sessionId)
+    if (!source || !session) return null
+    const matches = (candidate: DataSource) =>
+      candidate.id === source.id &&
+      candidate.createdAt === source.createdAt &&
+      candidate.connectorId === source.connectorId &&
+      (isConnectorSource(source)
+        ? isConnectorSource(candidate) && candidate.accountKey === source.accountKey
+        : !isConnectorSource(candidate) && candidate.baseUrl === source.baseUrl)
+
+    return {
+      targetSessionId: session.targetSessionId,
+      commit: () => {
+        const sources = this.loadAll()
+        const current = sources.find(matches)
+        const index = current?.sessions.findIndex((item) => item.id === sessionId) ?? -1
+        const removed = current?.sessions[index]
+        if (
+          !current ||
+          !removed ||
+          removed.remoteSessionId !== session.remoteSessionId ||
+          removed.targetSessionId !== session.targetSessionId
+        ) {
+          throw Object.assign(new Error('Subscription changed during removal'), { statusCode: 409 })
+        }
+        current.sessions.splice(index, 1)
+        this.saveAll(sources)
+        return () => {
+          const latest = this.loadAll()
+          const destination = latest.find(matches)
+          if (
+            !destination ||
+            destination.sessions.some(
+              (item) => item.id === sessionId || item.remoteSessionId === removed.remoteSessionId
+            )
+          )
+            return false
+          destination.sessions.splice(index, 0, removed)
+          this.saveAll(latest)
+          return true
+        }
+      },
+    }
   }
 
   updateSession(sourceId: string, sessionId: string, updates: Partial<ImportSession>): ImportSession | null {

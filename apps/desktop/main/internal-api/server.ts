@@ -52,7 +52,8 @@ import { assertDesktopDataDirCompatible, getDesktopAppVersion } from '../runtime
 import { resolveDesktopNativeBinding } from '../runtime/native-sqlite'
 import { resolveModelDownloadProxyUrl } from '../network/proxy'
 import { getDefaultUserDataDir, getDownloadsDir, getUserDataDir } from '../paths/locations'
-import { closeDatabase as closeWorkerDatabase } from '../worker/workerManager'
+import { getImportingStatus } from '../api/routes/import'
+import { prepareWorkerSessionDelete } from '../worker/workerManager'
 import { configureInternalHttpServer } from './http'
 
 export interface InternalEndpoint {
@@ -144,16 +145,14 @@ export async function startInternalServer(
       newSemanticIndexService = null
     }
 
-    const routeDbManager = newDbManager
+    const engine = dependencies.getPullEngine()
 
     const ctx: HttpRouteContext = {
       dbManager: newDbManager,
       sessionAdapter,
       pathProvider,
-      beforeDeleteSession: async (sessionId) => {
-        // The Desktop worker caches readonly SQLite handles; Windows cannot unlink an open database file.
-        await closeWorkerDatabase(sessionId)
-      },
+      isSessionBusy: (id) => engine.isPullingSession(id) || getImportingStatus(id),
+      beforeDeleteSession: prepareWorkerSessionDelete,
       runtimeIdentity: runtime,
       nativeBinding,
       getVersion: () => getDesktopAppVersion(app.getVersion()),
@@ -171,8 +170,7 @@ export async function startInternalServer(
       automation: {
         connectors: dependencies.getConnectors(),
         dsManager: dependencies.getDataSourceManager(),
-        pullEngine: dependencies.getPullEngine(),
-        deleteSessionData: (sessionId) => routeDbManager.deleteSessionDatabaseFiles(sessionId),
+        pullEngine: engine,
         reloadTimer,
         stopTimer,
       },

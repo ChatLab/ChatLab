@@ -2,16 +2,14 @@ import type { FastifyInstance } from 'fastify'
 import type { AiRouteContext } from '../../context/ai'
 import type { RuntimeRouteContext } from '../../context/runtime'
 import type { ServiceRouteContext } from '../../context/services'
-import {
-  chatTopicWorkCoordinator,
-  sessionService,
-  ownerProfileService,
-  PreferencesManager,
-} from '@openchatlab/node-runtime'
+import { sessionService, ownerProfileService, PreferencesManager } from '@openchatlab/node-runtime'
 
-type SessionRouteContext = Pick<RuntimeRouteContext, 'sessionAdapter' | 'pathProvider' | 'beforeDeleteSession'> &
+type SessionRouteContext = Pick<
+  RuntimeRouteContext,
+  'sessionAdapter' | 'pathProvider' | 'beforeDeleteSession' | 'isSessionBusy'
+> &
   Pick<ServiceRouteContext, 'preferencesManager'> &
-  Pick<AiRouteContext, 'aiChatManager'>
+  Pick<AiRouteContext, 'aiChatManager' | 'semanticIndexService'>
 
 export function registerSessionRoutes(server: FastifyInstance, ctx: SessionRouteContext): void {
   const { sessionAdapter: adapter } = ctx
@@ -54,13 +52,15 @@ export function registerSessionRoutes(server: FastifyInstance, ctx: SessionRoute
 
   server.delete<{ Params: { id: string } }>('/_web/sessions/:id', async (request, reply) => {
     const { id } = request.params
-    await chatTopicWorkCoordinator.prepareSessionDelete(id)
-    await ctx.beforeDeleteSession?.(id)
-    const deleted = sessionService.deleteSession(adapter, id)
+    const deleted = await sessionService.deleteSessionWithCleanup(adapter, id, {
+      preferences,
+      semanticIndexService: ctx.semanticIndexService,
+      beforeDeleteSession: ctx.beforeDeleteSession,
+      isSessionBusy: ctx.isSessionBusy,
+    })
     if (!deleted) {
       return reply.code(404).send({ success: false, error: 'File not found' })
     }
-    ownerProfileService.clearOwnerExclusions(preferences(), [id])
     return { success: true }
   })
 

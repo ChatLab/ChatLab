@@ -15,11 +15,14 @@ export function createDatabaseManagerAdapter(dbManager: DatabaseManager): Sessio
     listSessionCandidateIds: () => dbManager.listSessionCandidateIds(),
     openReadonly: (sessionId) => dbManager.open(sessionId),
     openWritable: (sessionId) => dbManager.openWritable(sessionId),
+    trackAnalysis: (work, currentSession) => dbManager.trackAnalysis(work, currentSession),
+    beginSessionDeletion: (id) => dbManager.beginSessionDeletion(id),
+    assertSessionIdle: (id, checkTopics) => dbManager.assertSessionIdle(id, checkTopics),
     closeSession: (sessionId) => dbManager.close(sessionId),
     getDbPath: (sessionId) => dbManager.getDbPath(sessionId),
 
-    deleteSessionFile(sessionId: string): boolean {
-      return dbManager.deleteSessionDatabaseFiles(sessionId)
+    deleteSessionFile(sessionId: string, onCleanupError?: (error: unknown) => void): boolean {
+      return dbManager.deleteSessionDatabaseFiles(sessionId, onCleanupError)
     },
 
     ensureReadonly(sessionId: string): DatabaseAdapter {

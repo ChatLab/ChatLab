@@ -1,3 +1,7 @@
+import type { AiRouteContext } from './ai'
+import type { RuntimeRouteContext } from './runtime'
+import type { ServiceRouteContext } from './services'
+
 export interface AutomationDataSourceLike {
   id: string
   connectorId?: string
@@ -42,7 +46,10 @@ export interface AutomationRouteContext {
     ) => unknown | null
     delete: (id: string) => boolean
     addSessions: (sourceId: string, sessions: Array<{ name: string; remoteSessionId: string }>) => Array<{ id: string }>
-    removeSession: (sourceId: string, sessionId: string) => { targetSessionId?: string | null } | null | undefined
+    prepareSessionRemoval: (
+      sourceId: string,
+      sessionId: string
+    ) => { targetSessionId?: string | null; commit: () => () => boolean } | null
   }
   pullEngine: {
     isConnectorAvailable: (id: string) => boolean
@@ -54,11 +61,14 @@ export interface AutomationRouteContext {
     getProgress: () => unknown[]
   }
   serverInfo?: { port: number; host: string; socket?: string; token: string }
-  deleteSessionData?: (sessionId: string) => void
   reloadTimer?: (sourceId: string, skipInitialPull?: boolean) => void
   stopTimer?: (sourceId: string) => void
 }
 
-export interface AutomationRouteHostContext {
+export interface AutomationRouteHostContext
+  extends
+    Pick<RuntimeRouteContext, 'sessionAdapter' | 'pathProvider' | 'beforeDeleteSession' | 'isSessionBusy'>,
+    Pick<ServiceRouteContext, 'preferencesManager'>,
+    Pick<AiRouteContext, 'semanticIndexService'> {
   automation?: AutomationRouteContext
 }

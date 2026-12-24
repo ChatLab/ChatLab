@@ -18,6 +18,10 @@ import {
   updateSessionOwnerId as coreUpdateSessionOwnerId,
 } from '@openchatlab/core'
 import type { CoreSessionInfo, DatabaseAdapter, SessionOverview } from '@openchatlab/core'
+import type { SemanticIndexRuntime } from '../semantic-index/runtime'
+import type { PreferencesManager } from '../preferences'
+import { clearOwnerExclusions } from './owner-profile-service'
+import { chatTopicWorkCoordinator } from './topics/work-coordinator'
 import type { SessionRuntimeAdapter } from './adapters'
 import { getValidatedOverviewCache } from '../cache/session-cache'
 
@@ -170,6 +174,54 @@ export function updateSessionOwnerId(adapter: SessionRuntimeAdapter, sessionId: 
  * Delete a session (close DB + remove files/cache).
  * Returns true if deleted, false if file not found.
  */
-export function deleteSession(adapter: SessionRuntimeAdapter, sessionId: string): boolean {
-  return adapter.deleteSessionFile(sessionId)
+export function deleteSession(
+  adapter: SessionRuntimeAdapter,
+  sessionId: string,
+  onCleanupError?: (error: unknown) => void
+): boolean {
+  return adapter.deleteSessionFile(sessionId, onCleanupError)
+}
+
+export interface SessionDeletionOptions {
+  semanticIndexService?: SemanticIndexRuntime
+  isSessionBusy?: (id: string) => boolean
+  beforeDeleteSession?: (id: string) => void | Promise<void | (() => void)>
+  preferences: () => PreferencesManager
+  /** Persist the subscription change only once all asynchronous preparation succeeds. */
+  beforeRemove?: () => void
+}
+
+export async function deleteSessionWithCleanup(
+  adapter: SessionRuntimeAdapter,
+  id: string,
+  options: SessionDeletionOptions
+): Promise<boolean> {
+  const assertIdle = (checkTopics: boolean) => {
+    if (options.isSessionBusy?.(id) || options.semanticIndexService?.hasActiveBuild?.(id))
+      throw Object.assign(new Error('Session in use'), { statusCode: 409 })
+    adapter.assertSessionIdle?.(id, checkTopics)
+  }
+  const release = adapter.beginSessionDeletion?.(id)
+  try {
+    // Cached build flags are conservative. Refresh them only when work has been reported.
+    if (options.semanticIndexService?.hasActiveBuild?.(id)) {
+      await options.semanticIndexService.listEnabledStatuses()
+    }
+    assertIdle(false)
+    await chatTopicWorkCoordinator.prepareSessionDelete(id)
+    const releasePlatform = await options.beforeDeleteSession?.(id)
+    try {
+      assertIdle(true)
+      options.beforeRemove?.()
+      const failures: unknown[] = []
+      const deleted = deleteSession(adapter, id, (error) => failures.push(error))
+      if (deleted || options.beforeRemove) clearOwnerExclusions(options.preferences(), [id])
+      if (failures.length) throw new AggregateError(failures, 'Some session files could not be removed')
+      return deleted
+    } finally {
+      releasePlatform?.()
+    }
+  } finally {
+    release?.()
+  }
 }

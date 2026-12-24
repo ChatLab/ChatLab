@@ -260,3 +260,25 @@ test('concurrent pulls and new subscriptions share progress and discard late upd
   assert.equal(store.dataSources[0].sessions[1].lastError, 'background failure')
   assert.equal(requests, 2)
 })
+
+test('failed unsubscription stays retryable and a partial deletion refreshes both lists', async (t) => {
+  const source = createDataSource({ targetSessionId: 'local' })
+  let removed = false
+  registerAdapter('data', { getSessions: async () => (removed ? [] : [{ id: 'local', messageCount: 1 }]) })
+  const { store, sessions } = await setupSync(t, async (path) => {
+    if (path.includes('/sessions/')) {
+      if (!removed) return Response.json({ error: 'Session busy' }, { status: 409 })
+      return Response.json({ success: false, partial: true, error: 'Cleanup failed' }, { status: 500 })
+    }
+    return Response.json([removed ? { ...source, sessions: [] } : source])
+  })
+  await Promise.all([store.fetchDataSources(), sessions.loadSessions()])
+  const remove = () => store.removeImportSession(source.id, source.sessions[0].id, true)
+  assert.equal(await remove(), 'busy')
+  assert.equal(store.dataSources[0].sessions.length, 1)
+  assert.ok(sessions.getSessionById('local'))
+  removed = true
+  assert.equal(await remove(), 'partial')
+  assert.equal(store.dataSources[0].sessions.length, 0)
+  assert.ok(!sessions.getSessionById('local'))
+})
