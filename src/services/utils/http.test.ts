@@ -186,6 +186,15 @@ describe('http client', () => {
     })
   })
 
+  it('distinguishes a missing session from a temporary service error', async (t) => {
+    const adapter = new FetchDataAdapter()
+    let status = 404
+    t.mock.method(globalThis, 'fetch', async () => new Response('', { status }))
+    assert.equal(await adapter.getSession('missing'), null)
+    status = 503
+    await assert.rejects(adapter.getSession('unavailable'))
+  })
+
   describe('FetchDataAdapter keyword analysis', () => {
     it('sends time filters in the URL and keywords in the request body', async () => {
       const originalFetch = globalThis.fetch

@@ -443,7 +443,7 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
     const state = getSessionState(chatKey)
     if (!state || state.kind === 'global') return
 
-    const session = sessionStore.sessions.find((item) => item.id === state.sessionId)
+    const session = sessionStore.getSessionById(state.sessionId)
     const ownerId = session?.ownerId
 
     if (!ownerId) {

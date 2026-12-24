@@ -128,7 +128,7 @@ test('uses atomic persistence operations for new and edited turns', async (t) =>
 
   await Promise.all([
     t.mock.module('@/stores/session', {
-      namedExports: { useSessionStore: () => ({ sessions: [] }) },
+      namedExports: { useSessionStore: () => ({ getSessionById: () => null }) },
     }),
     t.mock.module('@/stores/settings', {
       namedExports: {

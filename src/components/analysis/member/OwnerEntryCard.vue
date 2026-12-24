@@ -27,7 +27,7 @@ function getDisplayName(member: MemberWithStats): string {
 }
 
 const ownerDisplayName = computed(() => {
-  const ownerId = sessionStore.sessions.find((item) => item.id === props.sessionId)?.ownerId
+  const ownerId = sessionStore.getSessionById(props.sessionId)?.ownerId
   if (!ownerId) return ''
   const owner = props.members.find((member) => member.platformId === ownerId)
   return owner ? getDisplayName(owner) : ownerId

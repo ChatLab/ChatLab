@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref, computed } from 'vue'
+import { ref, computed, reactive } from 'vue'
 import type { AnalysisSession, ImportProgress, ChatType } from '@/types/base'
 import { useDataService, useImportService, usePlatformService } from '@/services'
 import type {
@@ -102,8 +102,69 @@ import { getSessionGapThreshold } from '@/composables/useUiConfig'
 export const useSessionStore = defineStore(
   'session',
   () => {
-    // 会话列表
-    const sessions = ref<AnalysisSession[]>([])
+    // The catalog owns membership and order. A direct link can load an entity before the catalog.
+    const sessionsById = reactive(new Map<string, AnalysisSession>())
+    const catalogIds = ref<string[]>([])
+    const sessions = computed(() => catalogIds.value.map((id) => sessionsById.get(id)!))
+
+    function getSessionById(id: string | null): AnalysisSession | null {
+      return id ? (sessionsById.get(id) ?? null) : null
+    }
+
+    function mergeSession(data: AnalysisSession) {
+      const current = sessionsById.get(data.id)
+      if (current) return Object.assign(current, data)
+      sessionsById.set(data.id, data)
+      return sessionsById.get(data.id)!
+    }
+
+    // Keep overrides only for outstanding reads. A null entry marks a confirmed deletion.
+    type CatalogChanges = Map<string, Partial<AnalysisSession> | null>
+    let catalogChanges: CatalogChanges | undefined
+    const detailRequests = new Map<
+      string,
+      {
+        promise: Promise<AnalysisSession | null>
+        changes: Partial<AnalysisSession>
+        catalog: CatalogChanges | undefined
+        superseded: boolean
+      }
+    >()
+
+    function patchSession(id: string, fields: Partial<AnalysisSession>) {
+      const session = sessionsById.get(id)
+      if (session) Object.assign(session, fields)
+      const pending = detailRequests.get(id)
+      if (pending) Object.assign(pending.changes, fields)
+      if (catalogChanges && catalogChanges.get(id) !== null) {
+        catalogChanges.set(id, { ...catalogChanges.get(id), ...fields })
+      }
+    }
+
+    function loadSession(id: string): Promise<AnalysisSession | null> {
+      const pending = detailRequests.get(id)
+      if (pending) return pending.promise
+
+      const catalog = catalogChanges
+      const changes: Partial<AnalysisSession> = {}
+      const promise: Promise<AnalysisSession | null> = useDataService()
+        .getSession(id)
+        .then((data) => {
+          const request = detailRequests.get(id)
+          if (!data || request?.promise !== promise) return null
+          if (request.superseded) return getSessionById(id)
+          const session = mergeSession({ ...data, ...changes })
+          // A catalog already in progress may still contain an older snapshot.
+          if (catalog && catalog === catalogChanges) catalog.set(id, session)
+          return session
+        })
+        .finally(() => {
+          if (detailRequests.get(id)?.promise === promise) detailRequests.delete(id)
+        })
+      detailRequests.set(id, { promise, changes, catalog, superseded: false })
+      return promise
+    }
+
     // 导入状态
     const isImporting = ref(false)
     const importProgress = ref<ImportProgress | null>(null)
@@ -176,15 +237,39 @@ export const useSessionStore = defineStore(
     async function requestSessionCatalog(): Promise<void> {
       loadState.value = 'loading'
       loadError.value = null
+      const changes: CatalogChanges = new Map()
+      catalogChanges = changes
       try {
         const list = await useDataService().getSessions()
-        sessions.value = list
+        const ids = new Set<string>()
+        for (const item of list) {
+          const fields = changes.get(item.id)
+          if (fields === null) continue
+          ids.add(item.id)
+          // Keep sharing the pending request, but ignore any snapshot older than this catalog.
+          const detail = detailRequests.get(item.id)
+          if (detail && detail.catalog !== changes) detail.superseded = true
+          mergeSession(fields ? { ...item, ...fields } : item)
+        }
+        // Only a previously listed chat can disappear from the catalog. A direct link may arrive first.
+        for (const id of catalogIds.value) {
+          if (ids.has(id)) continue
+          if (changes.get(id)) {
+            ids.add(id)
+          } else {
+            detailRequests.delete(id)
+            sessionsById.delete(id)
+          }
+        }
+        catalogIds.value = [...ids]
         isInitialized.value = true
         loadState.value = 'ready'
       } catch (error) {
         loadState.value = 'error'
         loadError.value = error instanceof Error ? error.message : String(error)
         throw error
+      } finally {
+        catalogChanges = undefined
       }
     }
 
@@ -732,10 +817,10 @@ export const useSessionStore = defineStore(
       try {
         const success = await useDataService().deleteSession(id)
         if (success) {
-          const index = sessions.value.findIndex((s) => s.id === id)
-          if (index !== -1) {
-            sessions.value.splice(index, 1)
-          }
+          catalogChanges?.set(id, null)
+          detailRequests.delete(id)
+          catalogIds.value = catalogIds.value.filter((sessionId) => sessionId !== id)
+          sessionsById.delete(id)
           await loadSessions()
         }
         return success
@@ -751,12 +836,7 @@ export const useSessionStore = defineStore(
     async function renameSession(id: string, newName: string): Promise<boolean> {
       try {
         const success = await useDataService().renameSession(id, newName)
-        if (success) {
-          const session = sessions.value.find((s) => s.id === id)
-          if (session) {
-            session.name = newName
-          }
-        }
+        if (success) patchSession(id, { name: newName })
         return success
       } catch (error) {
         console.error('重命名会话失败:', error)
@@ -771,13 +851,12 @@ export const useSessionStore = defineStore(
       try {
         const success = await useDataService().updateSessionOwnerId(id, ownerId)
         if (success) {
-          const session = sessions.value.find((s) => s.id === id)
-          if (session) {
-            session.ownerId = ownerId
-            session.ownerName = null
-            session.ownerStatus = ownerId ? 'unresolved' : 'missing'
-            if (ownerId) session.ownerExcluded = false
-          }
+          patchSession(id, {
+            ownerId,
+            ownerName: null,
+            ownerStatus: ownerId ? 'unresolved' : 'missing',
+            ...(ownerId ? { ownerExcluded: false } : {}),
+          })
         }
         return success
       } catch (error) {
@@ -793,13 +872,8 @@ export const useSessionStore = defineStore(
     async function setOwnerAndApplyProfile(id: string, ownerPlatformId: string) {
       const result = await useDataService().setOwnerAndApplyProfile(id, ownerPlatformId)
       for (const sessionId of [id, ...result.updatedSessionIds]) {
-        const session = sessions.value.find((s) => s.id === sessionId)
-        if (session) {
-          session.ownerId = result.updatedSessionOwnerIds[sessionId] ?? result.ownerId
-          session.ownerName = session.ownerId
-          session.ownerStatus = 'resolved'
-          session.ownerExcluded = false
-        }
+        const ownerId = result.updatedSessionOwnerIds[sessionId] ?? result.ownerId
+        patchSession(sessionId, { ownerId, ownerName: ownerId, ownerStatus: 'resolved', ownerExcluded: false })
       }
       return result
     }
@@ -810,13 +884,12 @@ export const useSessionStore = defineStore(
     async function tryApplyOwnerProfile(id: string) {
       const result = await useDataService().tryApplyOwnerProfile(id)
       if (result.applied && result.ownerId) {
-        const session = sessions.value.find((s) => s.id === id)
-        if (session) {
-          session.ownerId = result.ownerId
-          session.ownerName = result.ownerId
-          session.ownerStatus = 'resolved'
-          session.ownerExcluded = false
-        }
+        patchSession(id, {
+          ownerId: result.ownerId,
+          ownerName: result.ownerId,
+          ownerStatus: 'resolved',
+          ownerExcluded: false,
+        })
       }
       return result
     }
@@ -826,10 +899,7 @@ export const useSessionStore = defineStore(
      */
     async function excludeOwnerSession(id: string): Promise<boolean> {
       const success = await useDataService().excludeOwnerSession(id)
-      if (success) {
-        const session = sessions.value.find((item) => item.id === id)
-        if (session) session.ownerExcluded = true
-      }
+      if (success) patchSession(id, { ownerExcluded: true })
       return success
     }
 
@@ -907,8 +977,12 @@ export const useSessionStore = defineStore(
     }
 
     return {
+      sessionsById,
+      catalogIds,
       sessions,
       sortedSessions,
+      getSessionById,
+      loadSession,
       pinnedSessionIds,
       filterType,
       sortField,

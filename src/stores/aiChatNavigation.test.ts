@@ -93,7 +93,7 @@ test('restores the latest valid AI chat without leaking stale navigation state',
 
   await Promise.all([
     t.mock.module('@/stores/session', {
-      namedExports: { useSessionStore: () => ({ sessions: [] }) },
+      namedExports: { useSessionStore: () => ({ getSessionById: () => null }) },
     }),
     t.mock.module('@/stores/settings', {
       namedExports: {

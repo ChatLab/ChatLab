@@ -54,9 +54,7 @@ const isDismissing = ref(false)
 const searchQuery = ref('')
 const selectedPlatformId = ref<string | null>(null)
 
-const currentOwnerId = computed(
-  () => sessionStore.sessions.find((session) => session.id === props.sessionId)?.ownerId ?? null
-)
+const currentOwnerId = computed(() => sessionStore.getSessionById(props.sessionId)?.ownerId ?? null)
 
 function getDisplayName(member: MemberWithStats): string {
   return member.groupNickname || member.accountName || member.platformId

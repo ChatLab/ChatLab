@@ -58,9 +58,7 @@ const emit = defineEmits<{
 
 const sessionStore = useSessionStore()
 const effectiveSessionId = computed(() => resolveChatRecordSessionId(props.query))
-const ownerId = computed(
-  () => sessionStore.sessions.find((item) => item.id === effectiveSessionId.value)?.ownerId ?? null
-)
+const ownerId = computed(() => sessionStore.getSessionById(effectiveSessionId.value)?.ownerId ?? null)
 
 // 判断是否使用外部传入的消息
 const isExternalMode = computed(() => props.externalMessages !== undefined)
