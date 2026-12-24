@@ -43,13 +43,12 @@ export type {
 } from './incremental-importer'
 
 export { isValidImportSessionId } from './session-id'
-export { resolveAutoImportTarget, resolveAutoImportTargetPlan } from './auto-import-matcher'
+export { resolveAutoImportTarget } from './auto-import-matcher'
 export type {
   AutoImportCreateReason,
   AutoImportDecision,
   AutoImportMatcherDeps,
   AutoImportMatchMethod,
-  AutoImportTargetPlan,
 } from './auto-import-matcher'
 export { analyzeAutoImportFile, autoImportFile } from './auto-importer'
 export type {

@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import {
   generateMessageKey,
   getSessionMeta,
@@ -26,13 +25,6 @@ export type AutoImportDecision =
       senderPlatformIdMappings?: SenderPlatformIdMapping[]
     }
   | { action: 'create'; reason: AutoImportCreateReason }
-
-export interface AutoImportTargetPlan {
-  decision: AutoImportDecision
-  concurrencyKey: string
-  exclusive: boolean
-  coalesceCreate: boolean
-}
 
 export interface AutoImportMatcherDeps {
   listSessionIds(): string[]
@@ -211,14 +203,6 @@ export async function resolveAutoImportTarget(
   deps: AutoImportMatcherDeps,
   formatOptions?: Record<string, unknown>
 ): Promise<AutoImportDecision> {
-  return (await resolveAutoImportTargetPlan(filePath, deps, formatOptions)).decision
-}
-
-export async function resolveAutoImportTargetPlan(
-  filePath: string,
-  deps: AutoImportMatcherDeps,
-  formatOptions?: Record<string, unknown>
-): Promise<AutoImportTargetPlan> {
   let sourceMeta: ParsedMeta | null = null
   const sourceMemberIds = new Set<string>()
   const sourceWindows = new Set<string>()
@@ -278,14 +262,6 @@ export async function resolveAutoImportTargetPlan(
   const privateIdentity =
     meta.type === 'private' ? buildPrivateIdentity(meta.platform, meta.ownerId, sourceMemberIds) : null
   const hasStableIdentity = Boolean(meta.groupId || privateIdentity)
-  const stableIdentity = meta.groupId
-    ? `group\0${meta.groupId}`
-    : privateIdentity
-      ? `private\0${privateIdentity}`
-      : null
-  const stableConcurrencyKey = stableIdentity
-    ? `source:${createHash('sha256').update(`${meta.platform}\0${meta.type}\0${stableIdentity}`).digest('hex')}`
-    : null
 
   const stableMatches: string[] = []
   const trailingMatches: Array<{
@@ -423,39 +399,29 @@ export async function resolveAutoImportTargetPlan(
     if (meta.sourceSessionId && stableMatches.includes(meta.sourceSessionId)) {
       const trailingMatch = trailingMatches.find((match) => match.sessionId === meta.sourceSessionId)
       return {
-        decision: {
-          action: 'incremental',
-          sessionId: meta.sourceSessionId,
-          matchedBy: 'source-session-id',
-          ...(trailingMatch?.platformMessageIdScope
-            ? { platformMessageIdScope: trailingMatch.platformMessageIdScope }
-            : {}),
-          ...(trailingMatch?.senderPlatformIdMappings
-            ? { senderPlatformIdMappings: trailingMatch.senderPlatformIdMappings }
-            : {}),
-        },
-        concurrencyKey: `session:${meta.sourceSessionId}`,
-        exclusive: false,
-        coalesceCreate: false,
+        action: 'incremental',
+        sessionId: meta.sourceSessionId,
+        matchedBy: 'source-session-id',
+        ...(trailingMatch?.platformMessageIdScope
+          ? { platformMessageIdScope: trailingMatch.platformMessageIdScope }
+          : {}),
+        ...(trailingMatch?.senderPlatformIdMappings
+          ? { senderPlatformIdMappings: trailingMatch.senderPlatformIdMappings }
+          : {}),
       }
     }
     if (stableMatches.length === 1) {
       const trailingMatch = trailingMatches.find((match) => match.sessionId === stableMatches[0])
       return {
-        decision: {
-          action: 'incremental',
-          sessionId: stableMatches[0],
-          matchedBy: 'stable-id',
-          ...(trailingMatch?.platformMessageIdScope
-            ? { platformMessageIdScope: trailingMatch.platformMessageIdScope }
-            : {}),
-          ...(trailingMatch?.senderPlatformIdMappings
-            ? { senderPlatformIdMappings: trailingMatch.senderPlatformIdMappings }
-            : {}),
-        },
-        concurrencyKey: `session:${stableMatches[0]}`,
-        exclusive: false,
-        coalesceCreate: false,
+        action: 'incremental',
+        sessionId: stableMatches[0],
+        matchedBy: 'stable-id',
+        ...(trailingMatch?.platformMessageIdScope
+          ? { platformMessageIdScope: trailingMatch.platformMessageIdScope }
+          : {}),
+        ...(trailingMatch?.senderPlatformIdMappings
+          ? { senderPlatformIdMappings: trailingMatch.senderPlatformIdMappings }
+          : {}),
       }
     }
   }
@@ -466,55 +432,29 @@ export async function resolveAutoImportTargetPlan(
     : undefined
   if (meta.sourceSessionId && sourceSessionTrailingMatch) {
     return {
-      decision: {
-        action: 'incremental',
-        sessionId: meta.sourceSessionId,
-        matchedBy: 'source-session-id',
-        ...(sourceSessionTrailingMatch.platformMessageIdScope
-          ? { platformMessageIdScope: sourceSessionTrailingMatch.platformMessageIdScope }
-          : {}),
-        ...(sourceSessionTrailingMatch.senderPlatformIdMappings
-          ? { senderPlatformIdMappings: sourceSessionTrailingMatch.senderPlatformIdMappings }
-          : {}),
-      },
-      concurrencyKey: `session:${meta.sourceSessionId}`,
-      exclusive: false,
-      coalesceCreate: false,
+      action: 'incremental',
+      sessionId: meta.sourceSessionId,
+      matchedBy: 'source-session-id',
+      ...(sourceSessionTrailingMatch.platformMessageIdScope
+        ? { platformMessageIdScope: sourceSessionTrailingMatch.platformMessageIdScope }
+        : {}),
+      ...(sourceSessionTrailingMatch.senderPlatformIdMappings
+        ? { senderPlatformIdMappings: sourceSessionTrailingMatch.senderPlatformIdMappings }
+        : {}),
     }
   }
   if (trailingMatches.length === 1) {
     const [trailingMatch] = trailingMatches
     return {
-      decision: {
-        action: 'incremental',
-        sessionId: trailingMatch.sessionId,
-        matchedBy: 'trailing-messages',
-        ...(trailingMatch.platformMessageIdScope
-          ? { platformMessageIdScope: trailingMatch.platformMessageIdScope }
-          : {}),
-        ...(trailingMatch.senderPlatformIdMappings
-          ? { senderPlatformIdMappings: trailingMatch.senderPlatformIdMappings }
-          : {}),
-      },
-      concurrencyKey: `session:${trailingMatch.sessionId}`,
-      exclusive: false,
-      coalesceCreate: false,
+      action: 'incremental',
+      sessionId: trailingMatch.sessionId,
+      matchedBy: 'trailing-messages',
+      ...(trailingMatch.platformMessageIdScope ? { platformMessageIdScope: trailingMatch.platformMessageIdScope } : {}),
+      ...(trailingMatch.senderPlatformIdMappings
+        ? { senderPlatformIdMappings: trailingMatch.senderPlatformIdMappings }
+        : {}),
     }
   }
   const ambiguous = stableMatches.length > 1 || trailingMatches.length > 1
-  const decision: AutoImportDecision = { action: 'create', reason: ambiguous ? 'ambiguous' : 'no-match' }
-  if (!ambiguous && stableConcurrencyKey) {
-    return {
-      decision,
-      concurrencyKey: stableConcurrencyKey,
-      exclusive: false,
-      coalesceCreate: true,
-    }
-  }
-  return {
-    decision,
-    concurrencyKey: 'unresolved',
-    exclusive: true,
-    coalesceCreate: false,
-  }
+  return { action: 'create', reason: ambiguous ? 'ambiguous' : 'no-match' }
 }

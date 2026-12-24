@@ -7,7 +7,7 @@ import { CHAT_DB_SCHEMA } from '@openchatlab/core'
 import { parseFileSync } from '@openchatlab/parser'
 import { MessageType, type ParsedMessage } from '@openchatlab/shared-types'
 import { openBetterSqliteDatabase } from '../better-sqlite3-adapter'
-import { resolveAutoImportTarget, resolveAutoImportTargetPlan, type AutoImportMatcherDeps } from './auto-import-matcher'
+import { resolveAutoImportTarget, type AutoImportMatcherDeps } from './auto-import-matcher'
 import { autoImportFile } from './auto-importer'
 import { incrementalImport } from './incremental-importer'
 
@@ -112,7 +112,7 @@ function textMessage(sender: string, timestamp: number, content: string, type = 
   }
 }
 
-test('derives a hashed parallel key only from a stable source identity', async (t) => {
+test('creates a session for a new stable group without a match', async (t) => {
   const tempDir = makeTempDir()
   t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }))
   const sourcePath = path.join(tempDir, 'source.jsonl')
@@ -123,16 +123,13 @@ test('derives a hashed parallel key only from a stable source identity', async (
     [textMessage('user-1', 1783840001, 'hello')]
   )
 
-  const plan = await resolveAutoImportTargetPlan(sourcePath, createDeps(tempDir, []))
-
-  assert.deepEqual(plan.decision, { action: 'create', reason: 'no-match' })
-  assert.match(plan.concurrencyKey, /^source:[a-f0-9]{64}$/)
-  assert.doesNotMatch(plan.concurrencyKey, /private-group-id/)
-  assert.equal(plan.exclusive, false)
-  assert.equal(plan.coalesceCreate, true)
+  assert.deepEqual(await resolveAutoImportTarget(sourcePath, createDeps(tempDir, [])), {
+    action: 'create',
+    reason: 'no-match',
+  })
 })
 
-test('makes sources without a stable identity exclusive', async (t) => {
+test('creates a session when neither stable nor trailing evidence matches', async (t) => {
   const tempDir = makeTempDir()
   t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }))
   const sourcePath = path.join(tempDir, 'source.jsonl')
@@ -143,13 +140,9 @@ test('makes sources without a stable identity exclusive', async (t) => {
     [textMessage('Alice', 1783840001, 'hello')]
   )
 
-  const plan = await resolveAutoImportTargetPlan(sourcePath, createDeps(tempDir, []))
-
-  assert.deepEqual(plan, {
-    decision: { action: 'create', reason: 'no-match' },
-    concurrencyKey: 'unresolved',
-    exclusive: true,
-    coalesceCreate: false,
+  assert.deepEqual(await resolveAutoImportTarget(sourcePath, createDeps(tempDir, [])), {
+    action: 'create',
+    reason: 'no-match',
   })
 })
 
