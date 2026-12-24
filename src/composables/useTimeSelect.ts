@@ -8,13 +8,16 @@ import { ref, computed, watch } from 'vue'
 import type { Ref } from 'vue'
 import type { RouteLocationNormalizedLoaded, Router } from 'vue-router'
 import type { TimeRangeValue, TimeSelectState, TimeSelectMode } from '@/components/common/TimeSelect.vue'
-import { abortAnalyticsRequests } from '@/services/utils/http'
 
 /**
  * 模块级缓存：按 sessionId 保存用户最后设置的时间筛选状态。
  * 解决从设置页/AI 对话等页面切回聊天分析页时时间筛选被重置的问题。
  */
 const timeStateCache = new Map<string, Partial<TimeSelectState>>()
+
+export function clearSessionTimeState(sessionId: string) {
+  timeStateCache.delete(sessionId)
+}
 
 interface UseTimeSelectOptions {
   /** 当前激活的 Tab ref（用于 URL 同步） */
@@ -124,15 +127,15 @@ export function useTimeSelect(route: RouteLocationNormalizedLoaded, router: Rout
   watch(
     timeRangeValue,
     (val) => {
-      if (!val || !currentSessionId.value) return
+      if (!val || !currentSessionId.value) {
+        lastNotifiedTimeRangeKey = null
+        return
+      }
       // 重新挂载 TimeSelect 会生成等价的新对象；仍保存 UI 状态，但不重复取消和加载同一范围。
       const timeRangeKey = `${currentSessionId.value}:${timeSelectVersion.value}:${val.startTs}:${val.endTs}`
       timeStateCache.set(currentSessionId.value, val.state)
       if (timeRangeKey === lastNotifiedTimeRangeKey) return
       lastNotifiedTimeRangeKey = timeRangeKey
-      // 新筛选生效前，作废上一批仍在途的分析请求：释放连接、避免过期结果回写。
-      // 此 watch 在父页面 setup 阶段注册，早于子分析组件，确保子组件随后发起的新请求绑定新 epoch。
-      abortAnalyticsRequests()
       onTimeRangeChange?.()
     },
     { immediate: true }

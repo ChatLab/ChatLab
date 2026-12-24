@@ -25,6 +25,7 @@ const props = withDefaults(
     iconClass: string
     tabs: SessionAnalysisTab[]
     currentSessionId: string | null
+    timeSelectVersion: number
     initialTimeState: Partial<TimeSelectState>
     showSessionActions?: boolean
   }>(),
@@ -101,6 +102,7 @@ const navigationItems = computed(() =>
       <!-- 不使用时间范围的一级 Tab 不挂载筛选器，避免发起无关查询。 -->
       <div v-if="timeSelectVisible" class="max-w-full overflow-x-auto scrollbar-hide">
         <TimeSelect
+          :key="timeSelectVersion"
           v-model="timeRangeValue"
           :session-id="currentSessionId ?? undefined"
           :initial-state="initialTimeState"

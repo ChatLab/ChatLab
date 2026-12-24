@@ -89,6 +89,22 @@ export const useLayoutStore = defineStore(
       sidePanelOpen.value = true
     }
 
+    function clearSessionRecords(id: string) {
+      if (sidePanelSessionId.value === id) {
+        sidePanelSessionId.value = null
+        sidePanelDefaultView.value = 'records'
+      }
+      if (chatRecordQuery.value?.sessionId !== id) return
+      chatRecordQuery.value = null
+      if (sidePanelView.value !== 'records') return
+      if (canReturnSidePanel.value) {
+        sidePanelView.value = sidePanelHasContact.value ? 'contact' : 'topics'
+      } else {
+        sidePanelView.value = null
+        sidePanelOpen.value = false
+      }
+    }
+
     function openContactPanel() {
       sidePanelHasContact.value = true
       sidePanelView.value = 'contact'
@@ -181,6 +197,7 @@ export const useLayoutStore = defineStore(
       closeScreenCaptureModal,
       setSidePanelContext,
       openChatRecords,
+      clearSessionRecords,
       openContactPanel,
       returnToSidePanel,
       clearContactPanel,

@@ -75,10 +75,8 @@ const {
   fullTimeRange,
   availableYears,
   timeFilter,
+  rankingFilter,
   initialTimeState,
-  loadData,
-  invalidateAnalysisData,
-  refreshAfterImport,
   timeSelectVersion,
   handleTimeRangeInitialized,
 } = useSessionAnalysisPageBase({
@@ -126,7 +124,6 @@ const filteredMemberCount = computed(() => {
     <!-- Content -->
     <template v-if="session">
       <SessionAnalysisHeader
-        :key="timeSelectVersion"
         v-model:active-tab="activeTab"
         v-model:time-range-value="timeRangeValue"
         :title="session.name"
@@ -135,6 +132,7 @@ const filteredMemberCount = computed(() => {
         icon-class="bg-primary-600 text-white dark:bg-primary-500 dark:text-white"
         :tabs="tabs"
         :current-session-id="currentSessionId"
+        :time-select-version="timeSelectVersion"
         :initial-time-state="timeRangeValue?.state ?? initialTimeState"
         @open-incremental-import="showIncrementalImportModal = true"
         @open-member-management="showMemberManagementModal = true"
@@ -170,10 +168,10 @@ const filteredMemberCount = computed(() => {
                 @select-tab="trackInsightTab"
               />
               <RankingView
-                v-else-if="activeTab === 'ranking'"
+                v-else-if="activeTab === 'ranking' && rankingFilter"
                 :key="'ranking-' + currentSessionId"
                 :session-id="currentSessionId!"
-                :time-filter="timeFilter"
+                :time-filter="rankingFilter"
               />
               <ChatExplorer
                 v-else-if="activeTab === 'ai-chat'"
@@ -237,12 +235,7 @@ const filteredMemberCount = computed(() => {
       v-model="showIncrementalImportModal"
       :session-id="currentSessionId"
       :session-name="session.name"
-      @imported="
-        () => {
-          refreshAfterImport()
-          sessionStore.loadSessions()
-        }
-      "
+      @imported="sessionStore.refreshSessionData([session.id])"
     />
 
     <!-- 导出聊天记录弹窗 -->
@@ -274,12 +267,7 @@ const filteredMemberCount = computed(() => {
               :show-header="false"
               chat-type="group"
               @view-records="showMemberManagementModal = false"
-              @data-changed="
-                () => {
-                  loadData()
-                  invalidateAnalysisData()
-                }
-              "
+              @data-changed="sessionStore.refreshSessionData([currentSessionId])"
             />
           </div>
         </div>

@@ -72,8 +72,6 @@ const {
   fullTimeRange,
   timeFilter,
   initialTimeState,
-  invalidateAnalysisData,
-  refreshAfterImport,
   timeSelectVersion,
   handleTimeRangeInitialized,
 } = useSessionAnalysisPageBase({
@@ -147,7 +145,6 @@ const otherMemberAvatar = computed(() => {
     <!-- Content -->
     <template v-if="session">
       <SessionAnalysisHeader
-        :key="timeSelectVersion"
         v-model:active-tab="activeTab"
         v-model:time-range-value="timeRangeValue"
         :title="session.name"
@@ -156,6 +153,7 @@ const otherMemberAvatar = computed(() => {
         icon-class="bg-pink-600 text-white dark:bg-pink-500 dark:text-white"
         :tabs="tabs"
         :current-session-id="currentSessionId"
+        :time-select-version="timeSelectVersion"
         :initial-time-state="timeRangeValue?.state ?? initialTimeState"
         @open-incremental-import="showIncrementalImportModal = true"
         @open-member-management="showMemberManagementModal = true"
@@ -251,12 +249,7 @@ const otherMemberAvatar = computed(() => {
       v-model="showIncrementalImportModal"
       :session-id="currentSessionId"
       :session-name="session.name"
-      @imported="
-        () => {
-          refreshAfterImport()
-          sessionStore.loadSessions()
-        }
-      "
+      @imported="sessionStore.refreshSessionData([session.id])"
     />
 
     <!-- 导出聊天记录弹窗 -->
@@ -285,7 +278,7 @@ const otherMemberAvatar = computed(() => {
               :show-header="false"
               chat-type="private"
               @view-records="showMemberManagementModal = false"
-              @data-changed="invalidateAnalysisData"
+              @data-changed="sessionStore.refreshSessionData([currentSessionId])"
             />
           </div>
         </div>

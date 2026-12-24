@@ -5,6 +5,7 @@ import { SectionTabs } from '@/components/navigation'
 import UserSelect from '@/components/common/UserSelect.vue'
 import { CatchphraseTab, HotRepeatTab } from '@/components/analysis/quotes'
 import { isFeatureSupported, type LocaleType } from '@/i18n'
+import { useSessionStore } from '@/stores/session'
 import { useDataService } from '@/services'
 import type { TimeFilter } from '@openchatlab/shared-types'
 import { RANKING_AVATAR_MAP_KEY, buildRankAvatarIndex, type RankAvatarIndex } from '@/utils/rankAvatars'
@@ -23,6 +24,7 @@ const props = defineProps<{
 }>()
 
 const { t, locale } = useI18n()
+const sessionStore = useSessionStore()
 
 const activeSubTab = ref('overall')
 const selectedMemberId = ref<number | null>(null)
@@ -36,13 +38,17 @@ const widthOptions = ['standard', 'wide', 'full'] as const
 const contentWidth = computed(() => RANKING_LAYOUTS[widthMode.value].contentClass)
 
 watch(
-  () => props.sessionId,
-  async (sessionId) => {
+  [() => props.sessionId, () => sessionStore.getSessionDataVersion(props.sessionId)],
+  async ([sessionId], _, onCleanup) => {
+    let current = true
+    onCleanup(() => {
+      current = false
+    })
     avatarIndex.value = { byId: new Map(), byName: new Map() }
     if (!sessionId) return
     try {
       const members = await useDataService().getMembers(sessionId)
-      if (props.sessionId !== sessionId) return
+      if (!current) return
       avatarIndex.value = buildRankAvatarIndex(members)
     } catch (error) {
       console.error('Failed to load ranking avatars:', error)
