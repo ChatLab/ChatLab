@@ -22,7 +22,7 @@ interface UseTimeSelectOptions {
   /** 是否处于初始加载（URL 同步 guard） */
   isInitialLoad: Ref<boolean>
   /** 当前会话 ID ref（用于 timeRangeValue watch guard） */
-  currentSessionId: Ref<string | null>
+  currentSessionId: Readonly<Ref<string | null>>
   /** timeRangeValue 变化时的回调（通常用于重新加载分析数据） */
   onTimeRangeChange?: () => void
 }
@@ -89,7 +89,11 @@ export function useTimeSelect(route: RouteLocationNormalizedLoaded, router: Rout
   // ==================== URL 同步 ====================
 
   watch([activeTab, timeRangeValue], ([newTab, newTimeRange]) => {
-    if (isInitialLoad.value || !newTimeRange) return
+    if (isInitialLoad.value || !currentSessionId.value) return
+    if (!newTimeRange) {
+      if (route.query.tab !== newTab) void router.replace({ query: { ...route.query, tab: newTab } })
+      return
+    }
 
     const state = (newTimeRange as TimeRangeValue).state
     const query: Record<string, string | number | undefined> = {

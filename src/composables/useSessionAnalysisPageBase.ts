@@ -1,10 +1,11 @@
-import { ref, watch, onMounted, computed } from 'vue'
+import { ref, watch, computed } from 'vue'
 import type { Ref } from 'vue'
 import type { RouteLocationNormalizedLoaded, Router } from 'vue-router'
 import type { AnalysisSession, MessageType } from '@/types/base'
 import type { MemberActivity, HourlyActivity, DailyActivity } from '@/types/analysis'
 import { useI18n } from 'vue-i18n'
 import { formatLocalizedDate } from '@/utils'
+import { getRouteSessionId } from '@/routes/session'
 import { useTimeSelect } from './useTimeSelect'
 import { useDataService } from '@/services'
 import { abortAnalyticsRequests } from '@/services/utils/http'
@@ -13,8 +14,6 @@ import { trackProductEvent } from '@/services/product-analytics'
 interface UseSessionAnalysisPageBaseOptions {
   route: RouteLocationNormalizedLoaded
   router: Router
-  currentSessionId: Ref<string | null>
-  selectSession: (id: string) => void
   defaultTab: string
   validTabIds: string[]
 }
@@ -27,7 +26,8 @@ interface UseSessionHeaderDescriptionOptions {
 }
 
 export function useSessionAnalysisPageBase(options: UseSessionAnalysisPageBaseOptions) {
-  const { route, router, currentSessionId, selectSession, defaultTab, validTabIds } = options
+  const { route, router, defaultTab, validTabIds } = options
+  const currentSessionId = computed(() => getRouteSessionId(route))
 
   const isLoading = ref(true)
   const isInitialLoad = ref(true)
@@ -92,16 +92,6 @@ export function useSessionAnalysisPageBase(options: UseSessionAnalysisPageBaseOp
     currentSessionId,
     onTimeRangeChange: () => loadAnalysisData(),
   })
-
-  function syncSession() {
-    const id = route.params.id as string
-    if (id) {
-      selectSession(id)
-      if (currentSessionId.value !== id) {
-        router.replace('/')
-      }
-    }
-  }
 
   async function loadAnalysisData() {
     const sessionId = currentSessionId.value
@@ -220,14 +210,6 @@ export function useSessionAnalysisPageBase(options: UseSessionAnalysisPageBaseOp
   })
 
   watch(
-    () => route.params.id,
-    () => {
-      activeTab.value = resolveActiveTabFromRoute()
-      syncSession()
-    }
-  )
-
-  watch(
     () => route.query.tab,
     () => {
       activeTab.value = resolveActiveTabFromRoute()
@@ -236,26 +218,26 @@ export function useSessionAnalysisPageBase(options: UseSessionAnalysisPageBaseOp
 
   watch(
     currentSessionId,
-    () => {
+    (sessionId) => {
+      activeTab.value = resolveActiveTabFromRoute()
+      session.value = null
       analysisLoadVersion++
       loadedAnalysisScopeKey = null
       resetTimeRange()
       baseDataReady = false
       analysisDataReady = !activeTabUsesTimeRange.value
-      isLoading.value = activeTabUsesOverviewAnalytics.value
-      isSessionSwitching.value = true
+      isLoading.value = !!sessionId && activeTabUsesOverviewAnalytics.value
+      isInitialLoad.value = !!sessionId
+      isSessionSwitching.value = !!sessionId
       // 切换会话时，上一会话的分析请求立即作废（切换后子 Tab 会按新 key 重挂并重新取数）。
       abortAnalyticsRequests()
-      void loadData()
+      if (sessionId) void loadData()
     },
     { immediate: true }
   )
 
-  onMounted(() => {
-    syncSession()
-  })
-
   return {
+    currentSessionId,
     activeTab,
     isLoading,
     isInitialLoad,
@@ -270,7 +252,6 @@ export function useSessionAnalysisPageBase(options: UseSessionAnalysisPageBaseOp
     availableYears,
     timeFilter,
     initialTimeState,
-    syncSession,
     loadData,
     loadAnalysisData,
     invalidateAnalysisData,

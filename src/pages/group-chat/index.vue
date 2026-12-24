@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, defineAsyncComponent, provide } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import MoreTab from '@/components/analysis/MoreTab.vue'
 import MemoryTab from '@/components/analysis/MemoryTab.vue'
@@ -32,7 +31,6 @@ const router = useRouter()
 const sessionStore = useSessionStore()
 const layoutStore = useLayoutStore()
 const settingsStore = useSettingsStore()
-const { currentSessionId } = storeToRefs(sessionStore)
 
 const showSemanticIndexModal = ref(false)
 
@@ -63,6 +61,7 @@ const tabs = [
 ]
 
 const {
+  currentSessionId,
   activeTab,
   isLoading,
   isInitialLoad,
@@ -85,8 +84,6 @@ const {
 } = useSessionAnalysisPageBase({
   route,
   router,
-  currentSessionId,
-  selectSession: sessionStore.selectSession,
   defaultTab:
     IS_WEB_WASM && settingsStore.defaultSessionTab === 'memory' ? 'insights' : settingsStore.defaultSessionTab,
   validTabIds: tabs.map((tab) => tab.id),
@@ -249,7 +246,7 @@ const filteredMemberCount = computed(() => {
     />
 
     <!-- 导出聊天记录弹窗 -->
-    <MessageExportModal v-if="currentSessionId" v-model="showMessageExportModal" />
+    <MessageExportModal v-if="session" v-model="showMessageExportModal" :session="session" />
 
     <!-- 成员管理弹窗 -->
     <UModal v-if="currentSessionId" v-model:open="showMemberManagementModal" :ui="{ content: 'max-w-6xl h-[85vh]' }">

@@ -20,6 +20,7 @@ import {
   type UpdateNoticeState,
 } from './sidebar/updateNotice'
 import { CompactTabs } from '@/components/navigation'
+import { deleteSessionAndLeave, getRouteSessionId, getSessionRoute } from '@/routes/session'
 import { useSessionStore } from '@/stores/session'
 import { useLayoutStore } from '@/stores/layout'
 import { usePlatformService } from '@/services'
@@ -59,6 +60,7 @@ const { isSidebarCollapsed: isCollapsed } = storeToRefs(layoutStore)
 const { toggleSidebar } = layoutStore
 const router = useRouter()
 const route = useRoute()
+const currentSessionId = computed(() => getRouteSessionId(route))
 const { controller: navigationLayoutController, snapshot: navigationLayoutSnapshot } = useNavigationLayout()
 const SESSION_ROW_SIZE = 44
 const SESSION_LIST_BOTTOM_PADDING = 32
@@ -199,8 +201,7 @@ function openGlobalAI() {
 
 function openSession(session: AnalysisSession) {
   router.push({
-    name: getSessionRouteName(session),
-    params: { id: session.id },
+    ...getSessionRoute(session),
     query: route.query,
   })
 }
@@ -359,15 +360,9 @@ function openDeleteModal(session: AnalysisSession) {
 async function confirmDelete() {
   if (!deleteTarget.value) return
 
-  const deletedId = deleteTarget.value.id
-  const isViewingDeleted = route.params.id === deletedId
-  await sessionStore.deleteSession(deletedId)
+  await deleteSessionAndLeave(router, deleteTarget.value.id, sessionStore.deleteSession)
   showDeleteModal.value = false
   deleteTarget.value = null
-
-  if (isViewingDeleted) {
-    router.push('/')
-  }
 }
 
 // 关闭删除确认弹窗
@@ -412,11 +407,6 @@ function getContextMenuItems(session: AnalysisSession) {
       },
     ],
   ]
-}
-
-// 根据会话类型获取路由名称
-function getSessionRouteName(session: AnalysisSession): string {
-  return session.type === 'private' ? 'private-chat' : 'group-chat'
 }
 
 // 判断是否是私聊
@@ -666,7 +656,7 @@ function getAvatarColorClass(session: AnalysisSession, isActive: boolean) {
                 <div
                   class="group relative flex items-center text-left transition-all duration-200 cursor-pointer"
                   :class="[
-                    route.params.id === virtualSessionAt(virtualItem.index).id
+                    currentSessionId === virtualSessionAt(virtualItem.index).id
                       ? 'text-primary-600 font-medium dark:text-primary-400'
                       : 'text-gray-600 dark:text-gray-300 hover:bg-gray-200/20 dark:hover:bg-white/[0.04]',
                     isCollapsed
@@ -679,7 +669,7 @@ function getAvatarColorClass(session: AnalysisSession, isActive: boolean) {
                   <div
                     class="absolute -left-2 top-1/2 w-[3px] -translate-y-1/2 rounded-r-full bg-primary-500 transition-all duration-200"
                     :class="[
-                      route.params.id === virtualSessionAt(virtualItem.index).id
+                      currentSessionId === virtualSessionAt(virtualItem.index).id
                         ? 'h-4.5 opacity-100'
                         : 'h-0 opacity-0 group-hover:h-2.5 group-hover:opacity-40',
                     ]"
@@ -696,7 +686,7 @@ function getAvatarColorClass(session: AnalysisSession, isActive: boolean) {
                       'flex h-7 w-7 items-center justify-center rounded-lg text-xs font-semibold select-none',
                       getAvatarColorClass(
                         virtualSessionAt(virtualItem.index),
-                        route.params.id === virtualSessionAt(virtualItem.index).id
+                        currentSessionId === virtualSessionAt(virtualItem.index).id
                       ),
                     ]"
                   />

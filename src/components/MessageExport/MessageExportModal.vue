@@ -2,7 +2,7 @@
 import { ref, computed, watch, toRaw } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useToast } from '@/composables/useToast'
-import { useSessionStore } from '@/stores/session'
+import type { AnalysisSession } from '@/types/base'
 import { usePlatformService, useAIService } from '@/services'
 import { IS_ELECTRON } from '@/utils/platform'
 import type { ExportFormat } from '@/services/ai/types'
@@ -12,6 +12,7 @@ const STORAGE_KEY = 'chatlab-export-format'
 
 const props = defineProps<{
   modelValue: boolean
+  session: AnalysisSession
 }>()
 
 const emit = defineEmits<{
@@ -20,7 +21,6 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const toast = useToast()
-const sessionStore = useSessionStore()
 
 const isOpen = computed({
   get: () => props.modelValue,
@@ -53,11 +53,7 @@ function stopExportProgressListener() {
 }
 
 async function handleExport() {
-  const sessionId = sessionStore.currentSessionId
-  if (!sessionId) return
-
-  const sessionInfo = sessionStore.currentSession
-  const sessionName = sessionInfo?.name || 'unknown'
+  const { id: sessionId, name: sessionName } = props.session
 
   let outputDir = ''
   if (IS_ELECTRON) {

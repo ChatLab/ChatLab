@@ -14,7 +14,7 @@ const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const sessionStore = useSessionStore()
-const { currentSessionId, isInitialized, sessions } = storeToRefs(sessionStore)
+const { isInitialized, sessions } = storeToRefs(sessionStore)
 
 const tabs = computed(() => [
   { id: 'insights', labelKey: 'analysis.tabs.insights', icon: 'i-heroicons-presentation-chart-bar' },
@@ -24,6 +24,7 @@ const tabs = computed(() => [
 ])
 
 const {
+  currentSessionId,
   activeTab,
   isLoading,
   isInitialLoad,
@@ -41,8 +42,6 @@ const {
 } = useSessionAnalysisPageBase({
   route,
   router,
-  currentSessionId,
-  selectSession: sessionStore.selectSession,
   defaultTab: 'insights',
   validTabIds: ['insights', 'ranking'],
 })
@@ -79,10 +78,11 @@ const loadErrorText = computed(() =>
 )
 
 watch(
-  () => sessions.value.find((item) => item.id === route.params.id),
-  (catalogSession) => {
+  () => sessions.value.find((item) => item.id === currentSessionId.value),
+  (catalogSession, previous) => {
     if (!isInitialized.value) return
     if (!catalogSession) {
+      if (!previous || previous.id !== currentSessionId.value) return
       session.value = null
       void router.replace('/')
       return

@@ -8,6 +8,7 @@ import { createImportSelection, runPreparedImportBatch } from './preparedImportF
 import { storeToRefs } from 'pinia'
 import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
+import { getSessionRoute } from '@/routes/session'
 import { useI18n } from 'vue-i18n'
 import { useSessionStore, type BatchFileInfo, type MergeFileInfo } from '@/stores/session'
 import { useDataService, useImportService, usePlatformService, type ImportOptions, type ImportResult } from '@/services'
@@ -151,11 +152,9 @@ function translateError(error: string): string {
 
 // 根据会话类型导航到对应页面
 async function navigateToSession(sessionId: string) {
-  const session = await useDataService().getSession(sessionId)
-  if (session) {
-    const routeName = session.type === 'private' ? 'private-chat' : 'group-chat'
-    router.push({ name: routeName, params: { id: sessionId } })
-  }
+  const session =
+    sessionStore.sessions.find((item) => item.id === sessionId) ?? (await useDataService().getSession(sessionId))
+  if (session) await router.push(getSessionRoute(session))
 }
 
 // 检查是否有导入日志 - Electron only
@@ -353,7 +352,6 @@ async function importSingleWebFile(file: File, options?: ImportOptions) {
 
     if (result.success && result.sessionId) {
       await sessionStore.loadSessions()
-      sessionStore.selectSession(result.sessionId)
       showImportOutcome(result)
       await navigateToSession(result.sessionId)
     } else {
@@ -427,7 +425,6 @@ async function importDirectory(source: File[] | string) {
 
     if (result.success && result.sessionId) {
       await sessionStore.loadSessions()
-      sessionStore.selectSession(result.sessionId)
       showImportOutcome(result)
       await navigateToSession(result.sessionId)
     } else {
@@ -493,9 +490,9 @@ async function processFilePaths(paths: string[]) {
         } else {
           await checkImportLog()
         }
-      } else if (result.success && sessionStore.currentSessionId) {
+      } else if (result.success && result.sessionId) {
         showImportOutcome(result)
-        await navigateToSession(sessionStore.currentSessionId)
+        await navigateToSession(result.sessionId)
       }
     } else {
       // 多文件批量导入（未启用合并）
@@ -540,7 +537,6 @@ async function handleFormatSelect(formatId: string) {
 
     if (result.success && result.sessionId) {
       await sessionStore.loadSessions()
-      sessionStore.selectSession(result.sessionId)
       showImportOutcome(result)
       await navigateToSession(result.sessionId)
     } else {
@@ -580,7 +576,6 @@ async function handleChatSelect(selectedChats: ChatInfo[]) {
         })
         if (result.success && result.sessionId) {
           await sessionStore.loadSessions()
-          sessionStore.selectSession(result.sessionId)
           showImportOutcome(result)
           await navigateToSession(result.sessionId)
         } else {
@@ -688,7 +683,6 @@ async function handleChatSelect(selectedChats: ChatInfo[]) {
 
       if (result.success && result.sessionId) {
         await sessionStore.loadSessions()
-        sessionStore.selectSession(result.sessionId)
         showImportOutcome(result)
         await navigateToSession(result.sessionId)
       } else {

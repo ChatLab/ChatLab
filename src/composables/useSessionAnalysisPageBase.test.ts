@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { effectScope, nextTick, reactive, ref, watch } from 'vue'
-import type { RouteLocationNormalizedLoaded, Router } from 'vue-router'
-import { MessageType } from '@/types/base'
+import { effectScope, nextTick, reactive, watch } from 'vue'
+import { createMemoryHistory, createRouter, type RouteLocationNormalizedLoaded, type Router } from 'vue-router'
+import { deleteSessionAndLeave, getSessionRoute } from '@/routes/session'
+import { ChatType, MessageType } from '@/types/base'
 import type { DailyActivity, HourlyActivity, MemberActivity } from '@/types/analysis'
 import { registerAdapter } from '@/services/registry'
 import type { DataAdapter } from '@/services/data/types'
@@ -38,6 +39,107 @@ async function flushPromises() {
   await new Promise<void>((resolve) => setImmediate(resolve))
 }
 
+test('direct links and browser history select only the routed chat, even before the catalog is available', async (t) => {
+  await t.mock.module('@/utils', { namedExports: { formatLocalizedDate: () => '' } })
+  const { useSessionAnalysisPageBase } = await import('./useSessionAnalysisPageBase')
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const requests: string[] = []
+  registerAdapter('data', {
+    getSession: async (id: string) => {
+      requests.push(id)
+      return { id }
+    },
+  } as unknown as DataAdapter)
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/', component: {} },
+      { path: '/group/:id', name: 'group-chat', component: {} },
+      { path: '/private/:id', name: 'private-chat', component: {} },
+      { path: '/other/:id', name: 'other', component: {} },
+    ],
+  })
+  await router.push('/private/b?tab=ai-chat&aiChatId=chat-2&timeMode=year&timeYear=2025')
+  const route = reactive({ ...router.currentRoute.value })
+  router.afterEach((to) => {
+    Object.assign(route, to)
+  })
+  const page = scope.run(() =>
+    useSessionAnalysisPageBase({
+      route,
+      router,
+      defaultTab: 'insights',
+      validTabIds: ['insights', 'ai-chat'],
+    })
+  )!
+  await flushPromises()
+  assert.deepEqual(requests, ['b'])
+  assert.equal(page.activeTab.value, 'ai-chat')
+  assert.equal(page.initialTimeState.value.year, 2025)
+  page.activeTab.value = 'insights'
+  await flushPromises()
+  assert.equal(route.query.tab, 'insights')
+  assert.equal(route.query.timeYear, '2025')
+  page.activeTab.value = 'ai-chat'
+  await flushPromises()
+  assert.equal(route.query.tab, 'ai-chat')
+  page.timeRangeValue.value = {
+    startTs: 1,
+    endTs: 2,
+    displayLabel: 'test',
+    isFullRange: false,
+    state: { mode: 'recent', recentDays: 730 },
+  }
+  await flushPromises()
+  assert.equal(route.query.aiChatId, 'chat-2')
+  assert.equal(route.query.timeDays, '730')
+  await router.push(getSessionRoute({ type: ChatType.GROUP, id: 'a' }))
+  await flushPromises()
+  assert.equal(page.session.value?.id, 'a')
+  assert.equal(page.activeTab.value, 'insights')
+  assert.equal(page.initialTimeState.value.recentDays, 365)
+  router.back()
+  await flushPromises()
+  assert.equal(page.session.value?.id, 'b')
+  assert.equal(page.activeTab.value, 'ai-chat')
+  assert.equal(page.initialTimeState.value.recentDays, 730)
+  router.forward()
+  await flushPromises()
+  assert.equal(page.session.value?.id, 'a')
+  assert.deepEqual(requests, ['b', 'a', 'b', 'a'])
+  await router.push(getSessionRoute({ type: ChatType.PRIVATE, id: 'b' }))
+  await flushPromises()
+  assert.equal(page.initialTimeState.value.recentDays, 730)
+  await router.push('/other/a')
+  await flushPromises()
+  assert.equal(page.currentSessionId.value, null)
+  assert.equal(page.session.value, null)
+  assert.deepEqual(requests, ['b', 'a', 'b', 'a', 'b'])
+})
+
+test('only a successful delete of the still visible chat leaves its page', async () => {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/', component: {} },
+      { path: '/group/:id', name: 'group-chat', component: {} },
+      { path: '/private/:id', name: 'private-chat', component: {} },
+    ],
+  })
+  await router.push('/private/b')
+  await deleteSessionAndLeave(router, 'b', async () => false)
+  assert.equal(router.currentRoute.value.path, '/private/b')
+  const result = createDeferred<boolean>()
+  const pending = deleteSessionAndLeave(router, 'b', () => result.promise)
+  await router.push('/group/a')
+  result.resolve(true)
+  await pending
+  assert.equal(router.currentRoute.value.path, '/group/a')
+  await deleteSessionAndLeave(router, 'a', async () => true)
+  assert.equal(router.currentRoute.value.path, '/')
+})
+
 test('only the latest analysis load may update results and loading state', async (t) => {
   await t.mock.module('@/utils', {
     namedExports: {
@@ -63,15 +165,16 @@ test('only the latest analysis load may update results and loading state', async
   t.mock.method(console, 'warn', () => undefined)
   const scope = effectScope()
   t.after(() => scope.stop())
-  const route = reactive({ params: { id: 'session-one' }, query: {} }) as unknown as RouteLocationNormalizedLoaded
+  const route = reactive({
+    name: 'group-chat',
+    params: { id: 'session-one' },
+    query: {},
+  }) as unknown as RouteLocationNormalizedLoaded
   const router = { replace: async () => undefined } as unknown as Router
-  const currentSessionId = ref<string | null>('session-one')
   const page = scope.run(() =>
     useSessionAnalysisPageBase({
       route,
       router,
-      currentSessionId,
-      selectSession: () => undefined,
       defaultTab: 'insights',
       validTabIds: ['insights'],
     })
@@ -135,15 +238,16 @@ test('session loading coordinates required data, missing ranges, and non-analysi
   t.mock.method(console, 'warn', () => undefined)
   const scope = effectScope()
   t.after(() => scope.stop())
-  const route = reactive({ params: { id: 'session-one' }, query: {} }) as unknown as RouteLocationNormalizedLoaded
+  const route = reactive({
+    name: 'group-chat',
+    params: { id: 'session-one' },
+    query: {},
+  }) as unknown as RouteLocationNormalizedLoaded
   const router = { replace: async () => undefined } as unknown as Router
-  const currentSessionId = ref<string | null>('session-one')
   const page = scope.run(() =>
     useSessionAnalysisPageBase({
       route,
       router,
-      currentSessionId,
-      selectSession: () => undefined,
       defaultTab: 'insights',
       validTabIds: ['insights', 'ranking', 'ai-chat'],
     })
@@ -165,7 +269,7 @@ test('session loading coordinates required data, missing ranges, and non-analysi
   assert.equal(page.session.value?.id, 'session-one')
   assert.equal(page.isSessionSwitching.value, false)
 
-  currentSessionId.value = 'session-two'
+  route.params.id = 'session-two'
   await nextTick()
   sessionLoads[1]!.resolve({ id: 'session-two' })
   await flushPromises()
@@ -183,7 +287,7 @@ test('session loading coordinates required data, missing ranges, and non-analysi
   assert.equal(page.memberActivity.value[0]?.name, 'session-two')
   assert.equal(page.isSessionSwitching.value, false)
 
-  currentSessionId.value = 'session-three'
+  route.params.id = 'session-three'
   await nextTick()
   sessionLoads[2]!.resolve({ id: 'session-three' })
   await flushPromises()
@@ -207,7 +311,8 @@ test('session loading coordinates required data, missing ranges, and non-analysi
 
   page.activeTab.value = 'ai-chat'
   await nextTick()
-  currentSessionId.value = 'session-four'
+  route.query.tab = 'ai-chat'
+  route.params.id = 'session-four'
   await nextTick()
   sessionLoads[3]!.resolve({ id: 'session-four' })
   await flushPromises()
@@ -264,10 +369,12 @@ test('an append refreshes session details and analytics with the reinitialized s
   t.after(() => scope.stop())
   const page = scope.run(() =>
     useSessionAnalysisPageBase({
-      route: reactive({ params: { id: 'append' }, query: {} }) as unknown as RouteLocationNormalizedLoaded,
+      route: reactive({
+        name: 'group-chat',
+        params: { id: 'append' },
+        query: {},
+      }) as unknown as RouteLocationNormalizedLoaded,
       router: { replace: async () => undefined } as unknown as Router,
-      currentSessionId: ref('append'),
-      selectSession: () => undefined,
       defaultTab: 'insights',
       validTabIds: ['insights'],
     })
@@ -337,15 +444,16 @@ test('returning to insights reuses unchanged analytics and reloads invalidated d
   t.mock.method(console, 'warn', () => undefined)
   const scope = effectScope()
   t.after(() => scope.stop())
-  const route = reactive({ params: { id: 'session-one' }, query: {} }) as unknown as RouteLocationNormalizedLoaded
+  const route = reactive({
+    name: 'group-chat',
+    params: { id: 'session-one' },
+    query: {},
+  }) as unknown as RouteLocationNormalizedLoaded
   const router = { replace: async () => undefined } as unknown as Router
-  const currentSessionId = ref<string | null>('session-one')
   const page = scope.run(() =>
     useSessionAnalysisPageBase({
       route,
       router,
-      currentSessionId,
-      selectSession: () => undefined,
       defaultTab: 'ai-chat',
       validTabIds: ['insights', 'ai-chat'],
     })
