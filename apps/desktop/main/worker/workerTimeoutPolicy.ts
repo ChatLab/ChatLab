@@ -2,32 +2,16 @@ const RESTARTABLE_READ_ONLY_REQUEST_TYPES = new Set([
   'pluginQuery',
   'executeRawSQL',
   'getSchema',
-  'getAvailableYears',
   'getHourlyActivity',
   'getDailyActivity',
   'getWeekdayActivity',
   'getMonthlyActivity',
-  'getYearlyActivity',
-  'getMessageLengthDistribution',
   'getMessageTypeDistribution',
   'getTimeRange',
   'getMemberNameHistory',
-  'getCatchphraseAnalysis',
-  'getLanguagePreferenceAnalysis',
-  'getMentionAnalysis',
-  'getGroupRelationshipGalaxy',
-  'getLaughAnalysis',
-  'getClusterGraph',
-  'getRelationshipStats',
   'getAllSessions',
   'getSession',
   'getChatOverview',
-  'hasSessionIndex',
-  'getSessionStats',
-  'getAllIndexStats',
-  'getSessions',
-  'getSessionsByTimeRange',
-  'getRecentChatSessions',
   'getSegmentMessages',
   'getSegmentSummaries',
   'analyzePushImport',
@@ -37,28 +21,15 @@ const RESTARTABLE_READ_ONLY_REQUEST_TYPES = new Set([
 const LEGACY_MEMBER_QUERIES = new Set([
   'getMemberActivity',
   'getMembers',
-  'getMembersPaginated',
   'searchMessages',
   'deepSearchMessages',
   'getMessageContext',
   'getSearchMessageContext',
   'getRecentMessages',
-  'getAllRecentMessages',
-  'getMessagesBefore',
-  'getMessagesAfter',
   'getConversationBetween',
 ])
 
-const WRITES = new Set([
-  'exportFilterResultToFile',
-  'updateMemberAliases',
-  'mergeMembers',
-  'deleteMember',
-  'generateSessions',
-  'generateIncrementalSessions',
-  'clearSessions',
-  'updateSessionGapThreshold',
-])
+const WRITES = new Set(['exportFilterResultToFile'])
 
 export function mayMigrateMemberColumns(type: string): boolean {
   return LEGACY_MEMBER_QUERIES.has(type)
@@ -77,6 +48,5 @@ export function isRestartableReadOnlyRequestType(type: string): boolean {
 // A caller timeout cannot stop a writer. The host releases the directory lock only on a terminal result.
 export function getWorkerRequestTimeoutMs(type: string): number | null {
   if (isImportWriteRequest(type) || WRITES.has(type)) return null
-  if (type === 'streamParseFileInfo') return 600_000
   return 60_000
 }

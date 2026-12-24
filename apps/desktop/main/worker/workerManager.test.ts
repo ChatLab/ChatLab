@@ -80,11 +80,11 @@ test('desktop worker preserves unfinished work across deadlines, deletion and sh
   })
   await t.test('stopping an unused runtime creates no thread', async () => {
     const load = createRequire(import.meta.url)
-    const moduleId = load.resolve('./workerManager.ts')
-    const cold = load(moduleId) as typeof import('./workerManager')
+    const moduleId = load.resolve('./workerClient.ts')
+    const cold = load(moduleId) as typeof import('./workerClient')
     await cold.closeWorkerAsync()
     assert.equal(TestWorker.current, undefined)
-    await assert.rejects(cold.getSession('session'), /stopping/)
+    await assert.rejects(cold.sendToWorker('getSession', { sessionId: 'session' }), /stopping/)
     delete load.cache[moduleId]
   })
 
@@ -217,7 +217,7 @@ test('desktop worker preserves unfinished work across deadlines, deletion and sh
   assert.equal(readFileSync(existing, 'utf8'), 'previous')
 
   await t.test('concurrent shutdown waits for side effects and the actual thread exit', async () => {
-    const writing = worker.updateMemberAliases('other', 1, ['name'])
+    const writing = worker.exportFilterResultToFile({ sessionId: 'other', sessionName: 'Other', outputDir: dir })
     const current = TestWorker.current
     await expireRead()
     assert.equal(current.terminating, false)
@@ -230,8 +230,8 @@ test('desktop worker preserves unfinished work across deadlines, deletion and sh
     await turn()
     await assert.rejects(worker.getSession('session'), /stopping/)
     assert.equal(current.requests.has('closeAll'), false)
-    current.reply('updateMemberAliases', true)
-    assert.ok(await writing)
+    current.reply('exportFilterResultToFile', { success: true })
+    assert.ok((await writing).success)
     await turn()
     current.reply('closeAll', true)
     await turn()
