@@ -716,6 +716,38 @@ test('rejects malformed incremental fields before applying updates', async (t) =
   }
 })
 
+test('a failed Push gate retains the committed outer transaction and never deletes an existing session', async (t) => {
+  const root = makeTempDir()
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const manager = createDatabaseManager(root, { version: '0.25.1', kind: 'cli' })
+  const payload: PushImportPayload = {
+    chatlab: { version: '1', exportedAt: 42 },
+    meta: { name: 'Test', platform: 'custom', type: 'group' },
+    messages: [{ sender: 'alice', timestamp: 1, type: 0, content: 'first' }],
+  }
+  assert.ok((await pushImport(manager, 'existing', payload)).ok)
+  manager.raiseCurrentChatDbCompatibilityGate = () => {
+    throw new Error('gate failure')
+  }
+  const outcome = await pushImport(manager, 'existing', {
+    messages: [{ sender: 'bob', timestamp: 2, type: 0, content: 'second' }],
+  })
+  assert.ok(!outcome.ok)
+  assert.equal(outcome.failure?.state, 'committed')
+  assert.equal(outcome.changes?.batch.writtenCount, 1)
+  assert.equal(outcome.changes?.updates.membersAdded, 1)
+  const fresh = await pushImport(manager, 'fresh', payload)
+  assert.ok(!fresh.ok)
+  assert.equal(fresh.failure?.state, 'removed')
+  assert.equal(fs.existsSync(manager.getDbPath('fresh')), false)
+  const db = manager.openRawSessionDatabase('existing', { readonly: true })
+  try {
+    assert.deepEqual(db.prepare('SELECT COUNT(*) AS n FROM message').get(), { n: 2 })
+  } finally {
+    db.close()
+  }
+})
+
 test('rolls back metadata and member updates when incremental message writes fail', async (t) => {
   const tempDir = makeTempDir()
   t.after(() => fs.rmSync(tempDir, { recursive: true, force: true }))

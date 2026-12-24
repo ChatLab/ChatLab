@@ -252,6 +252,35 @@ test('imports ChatLab JSONL messages with numeric string timestamps consistently
   assert.equal(ftsTable, undefined)
 })
 
+test('distinguishes a rollback from a failure updating the import timestamp after commit', async (t) => {
+  const root = makeTempDir()
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const dbPath = path.join(root, 'session.db')
+  const filePath = path.join(root, 'incoming.jsonl')
+  seedSessionDb(dbPath)
+  writeChatLabJsonl(filePath)
+  const deps = createDeps(dbPath)
+  const db = deps.openDatabase('session')
+  t.after(() => db.close())
+  db.exec(`CREATE TRIGGER abort_insert BEFORE INSERT ON message BEGIN SELECT RAISE(ABORT, 'insert failed'); END;`)
+  const rolledBack = await incrementalImport('session', filePath, deps)
+  assert.equal(rolledBack.success, false)
+  assert.equal(rolledBack.newMessageCount, 0)
+  assert.equal(rolledBack.failure, undefined)
+  assert.deepEqual(db.prepare('SELECT COUNT(*) AS n FROM member').get(), { n: 0 })
+  db.exec(
+    `DROP TRIGGER abort_insert; CREATE TRIGGER abort_timestamp BEFORE UPDATE ON meta BEGIN SELECT RAISE(ABORT, 'timestamp failed'); END;`
+  )
+  const committed = await incrementalImport('session', filePath, deps, { metaUpdateMode: 'none' })
+  assert.equal(committed.success, false)
+  assert.equal(committed.newMessageCount, 1)
+  assert.equal(committed.batch?.writtenCount, 1)
+  assert.equal(committed.updates?.membersAdded, 1)
+  assert.equal(committed.failure?.state, 'committed')
+  assert.equal(committed.failure?.stage, 'finalize')
+  assert.deepEqual(db.prepare('SELECT COUNT(*) AS n FROM message').get(), { n: 1 })
+})
+
 test('append preview excludes invalid rows without reserving their IDs or changing the session', async (t) => {
   const root = makeTempDir()
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))

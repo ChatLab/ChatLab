@@ -22,6 +22,7 @@ import type { DatabaseManager } from '../database-manager'
 import { writeParseResultToDb } from '../import'
 import { ImportInProgressError, withDataDirImportLock } from '../import/import-lock'
 import { appLogger } from '../logging/app-logger'
+import { removeFailedImport, type ImportWriteFailure } from '../import/write-failure'
 import { isValidImportSessionId } from '../import/session-id'
 import { invalidateMemberMutationCaches } from './member-service'
 
@@ -75,9 +76,16 @@ export interface PushImportResult {
   updates: { metaUpdated: boolean; membersAdded: number; membersUpdated: number }
 }
 
+type PushChanges = Pick<PushImportResult, 'batch' | 'updates'>
 export type PushImportOutcome =
   | { ok: true; result: PushImportResult }
-  | { ok: false; reason: 'import_in_progress' | 'invalid_payload' | 'import_failed'; message: string }
+  | {
+      ok: false
+      reason: 'import_in_progress' | 'invalid_payload' | 'import_failed'
+      message: string
+      failure?: ImportWriteFailure
+      changes?: PushChanges
+    }
 
 interface PushImportAnalysisResultBase {
   sessionId: string
@@ -572,6 +580,25 @@ export async function executeAnalyzePushImport(
   }
 }
 
+export async function failPushCompatibility(
+  result: PushImportResult,
+  error: unknown,
+  remove: (id: string) => void | Promise<void>
+): Promise<PushImportOutcome> {
+  const { sessionId, created, batch, updates } = result
+  const failure: ImportWriteFailure = created
+    ? await removeFailedImport(sessionId, 'compatibility', remove)
+    : { state: 'committed', stage: 'compatibility', sessionId }
+  if (error instanceof DataDirCompatibilityError) throw error
+  return {
+    ok: false,
+    reason: 'import_failed',
+    message: error instanceof Error ? error.message : String(error),
+    failure,
+    ...(!created && { changes: { batch, updates } }),
+  }
+}
+
 export async function pushImport(
   dbManager: DatabaseManager,
   sessionId: string,
@@ -601,8 +628,9 @@ export async function pushImport(
       try {
         dbManager.raiseCurrentChatDbCompatibilityGate()
       } catch (error) {
-        if (outcome.result.created) dbManager.deleteSessionDatabaseFiles(sessionId)
-        throw error
+        return failPushCompatibility(outcome.result, error, (id) => {
+          dbManager.deleteSessionDatabaseFiles(id)
+        })
       }
       return outcome
     })
@@ -639,9 +667,12 @@ export async function executePushImportUnlocked(
     return { ok: false, reason: 'invalid_payload', message: validationError }
   }
 
+  let changes: PushChanges | undefined
+  let created = false
   try {
     if (isNew) {
       const db = deps.openDatabase(sessionId, { create: true })
+      created = true
       try {
         const { writtenCount, duplicateCount } = fullImport(db, payload.meta!, payload.members ?? [], payload.messages!)
         const session = queryStats(db)
@@ -668,16 +699,15 @@ export async function executePushImportUnlocked(
     const db = deps.openDatabase(sessionId, { readonly: false })
     try {
       const { writtenCount, duplicateCount, metaUpdated, membersAdded, membersUpdated } = incrementalImport(db, payload)
+      // Only the return from the outer transaction confirms both message and roster writes.
+      changes = {
+        batch: { receivedCount: payload.messages!.length, writtenCount, duplicateCount },
+        updates: { metaUpdated, membersAdded, membersUpdated },
+      }
       const session = queryStats(db)
       const outcome: PushImportOutcome = {
         ok: true,
-        result: {
-          sessionId,
-          created: false,
-          batch: { receivedCount: payload.messages!.length, writtenCount, duplicateCount },
-          session,
-          updates: { metaUpdated, membersAdded, membersUpdated },
-        },
+        result: { sessionId, created: false, ...changes, session },
       }
       appLogger.info('push-import', 'Push import completed', outcome.result)
       return outcome
@@ -689,14 +719,16 @@ export async function executePushImportUnlocked(
     // maps it to 409 DATA_DIR_INCOMPATIBLE (consistent with other routes).
     if (err instanceof DataDirCompatibilityError) throw err
 
-    if (isNew) {
-      try {
-        deps.deleteDatabase(sessionId)
-      } catch {
-        /* cleanup best-effort */
-      }
-    }
+    const failure: ImportWriteFailure | undefined = created
+      ? await removeFailedImport(sessionId, 'write', deps.deleteDatabase)
+      : changes && { state: 'committed', stage: 'finalize', sessionId }
     appLogger.error('push-import', 'Push import failed', err)
-    return { ok: false, reason: 'import_failed', message: err instanceof Error ? err.message : String(err) }
+    return {
+      ok: false,
+      reason: 'import_failed',
+      message: err instanceof Error ? err.message : String(err),
+      ...(failure && { failure }),
+      ...(changes && { changes }),
+    }
   }
 }

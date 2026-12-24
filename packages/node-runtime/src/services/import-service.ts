@@ -13,6 +13,7 @@ export async function importMergedSession(
     const result = await streamingImport(
       filePath,
       {
+        getDbPath: (id) => manager.getDbPath(id),
         openDatabase: (id) => manager.openRawSessionDatabase(id, { create: true, initializeChatTables: true }),
         deleteDatabase: (id) => manager.deleteSessionDatabaseFiles(id),
         onProgress: () => {},

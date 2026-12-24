@@ -58,6 +58,7 @@ export interface AutoImportAnalysisDeps extends AutoImportMatcherDeps {
 }
 
 export interface AutoImportResult {
+  failure?: IncrementalImportResult['failure']
   success: boolean
   sessionId?: string
   platform?: string
@@ -146,6 +147,7 @@ function mapCreateResult(result: StreamImportResult, createReason?: AutoImportCr
   if (!result.success || !result.sessionId) {
     return {
       success: false,
+      ...(result.failure && { failure: result.failure }),
       ...(result.platform !== undefined ? { platform: result.platform } : {}),
       error: result.error,
       diagnostics: result.diagnostics,
@@ -180,9 +182,10 @@ function mapIncrementalResult(
     importMode: 'incremental' as const,
     ...(matchedBy ? { matchedBy } : {}),
   }
-  if (!result.success) return { success: false, ...incrementalResult, error: result.error }
+  if (!result.success && !result.failure) return { success: false, ...incrementalResult, error: result.error }
   return {
-    success: true,
+    success: result.success,
+    ...(!result.success && { error: result.error, failure: result.failure }),
     ...incrementalResult,
     newMessageCount: result.newMessageCount,
     duplicateCount: result.batch?.duplicateCount ?? 0,

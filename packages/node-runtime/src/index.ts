@@ -23,6 +23,8 @@ export type { ConnectorOptions, ConnectorProgress } from './connectors/stdio-cli
 
 // Import data writing + perf logging + streaming importer + incremental importer
 export {
+  removeFailedImport,
+  type ImportWriteFailure,
   writeParseResultToDb,
   streamingImport,
   analyzeNewImport,

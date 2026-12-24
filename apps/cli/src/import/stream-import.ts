@@ -12,6 +12,7 @@ import {
   IMPORT_IN_PROGRESS_ERROR_KEY,
   ImportInProgressError,
   memberService,
+  removeFailedImport,
   resolveDefaultBatchConcurrency,
   analyzeAutoImportFile as sharedAnalyzeAutoImportFile,
   autoImportBatch as sharedAutoImportBatch,
@@ -92,6 +93,7 @@ function buildStreamImportDeps(
   sessionGapThreshold?: number
 ): StreamImportDeps {
   return {
+    getDbPath: (id) => dbManager.getDbPath(id),
     openDatabase(sessionId: string) {
       return dbManager.openRawSessionDatabase(sessionId, { create: true, initializeChatTables: true })
     },
@@ -177,8 +179,11 @@ async function streamImportUnlocked(
   try {
     dbManager.raiseCurrentChatDbCompatibilityGate()
   } catch (error) {
-    deleteSessionDatabase(dbManager, result.sessionId)
+    const failure = await removeFailedImport(result.sessionId, 'compatibility', (id) =>
+      deleteSessionDatabase(dbManager, id)
+    )
     return {
+      failure,
       success: false,
       error: error instanceof Error ? error.message : String(error),
       diagnostics: result.diagnostics,
@@ -470,7 +475,7 @@ async function incrementalImportUnlocked(
     return {
       ...result,
       success: false,
-      newMessageCount: 0,
+      failure: { state: 'committed', sessionId, stage: 'compatibility' },
       error: error instanceof Error ? error.message : String(error),
     }
   }

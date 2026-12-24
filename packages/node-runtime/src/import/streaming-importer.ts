@@ -35,6 +35,7 @@ import {
 } from '@openchatlab/parser'
 import * as fs from 'fs'
 import { performance } from 'node:perf_hooks'
+import { removeFailedImport, type ImportWriteFailure } from './write-failure'
 import { TempDbWriter } from '../merger/temp-db'
 import { MessageBatchInserter, type MessageInsertRow } from './message-batch-inserter'
 import { normalizeSystemMemberName, shouldPreserveFallbackMultiplicity } from './file-import-policy'
@@ -87,6 +88,7 @@ export interface ImportPerformanceDiagnostics {
 }
 
 export interface StreamImportResult {
+  failure?: ImportWriteFailure
   success: boolean
   sessionId?: string
   platform?: string
@@ -110,6 +112,7 @@ export interface ImportLogger {
 export interface StreamImportDeps {
   /** Trusted merger output has already resolved overlapping occurrences and ID aliases. */
   expectedMergedMessageCount?: number
+  getDbPath?: (sessionId: string) => string
   /** Open a new database for writing (tables only, no indexes). */
   openDatabase(sessionId: string): DatabaseAdapter
   /** Delete a database file (and WAL/SHM) on failure. */
@@ -281,7 +284,7 @@ async function streamImportWithFallback(
       return result
     }
 
-    if (i === candidates.length - 1) return result
+    if (result.failure?.state === 'cleanup-failed' || i === candidates.length - 1) return result
 
     deps.logger?.info(`[StreamImport] Format ${candidate.name} produced 0 messages, falling back to next candidate...`)
   }
@@ -324,6 +327,9 @@ async function streamImportSingle(
 
   logger?.reset()
   const sessionId = externalSessionId || genId()
+  if (deps.getDbPath && fs.existsSync(deps.getDbPath(sessionId))) {
+    return { success: false, error: 'Session database already exists' }
+  }
   logger?.init(sessionId)
 
   logger?.info(`File path: ${filePath}`)
@@ -416,8 +422,12 @@ async function streamImportSingle(
 
   if (!databaseSetup.ok) {
     if (tempFilePath && preprocessor) preprocessor.cleanup(tempFilePath)
-    if (databaseSetup.databaseOpened) deps.deleteDatabase(sessionId)
     const error = databaseSetup.error
+    if (databaseSetup.databaseOpened) {
+      const failure = await removeFailedImport(sessionId, 'write', deps.deleteDatabase)
+      if (failure.state === 'cleanup-failed')
+        return { success: false, error: error instanceof Error ? error.message : String(error), failure }
+    }
     logger?.error('Import failed during database setup', error instanceof Error ? error : undefined)
     throw error
   }
@@ -518,7 +528,7 @@ async function streamImportSingle(
     beginTransaction()
   }
 
-  let shouldDeleteDb = false
+  let failure: ImportWriteFailure | undefined
   let importError: string | null = null
 
   const callbackStats = {
@@ -858,7 +868,6 @@ async function streamImportSingle(
       logger?.error(
         `Import failed: no messages parsed (received ${callbackStats.totalMessagesReceived} messages, all skipped or none received)`
       )
-      shouldDeleteDb = true
       importError = 'error.no_messages'
     }
   } catch (error) {
@@ -871,18 +880,18 @@ async function streamImportSingle(
         /* ignore */
       }
     }
-    shouldDeleteDb = true
     importError = error instanceof Error ? error.message : String(error)
   } finally {
-    db.close()
-
-    if (tempFilePath && preprocessor) {
-      preprocessor.cleanup(tempFilePath)
+    try {
+      db.close()
+    } catch (error) {
+      logger?.error('Failed to close the new database', error instanceof Error ? error : undefined)
+      importError ??= error instanceof Error ? error.message : String(error)
     }
-
-    if (shouldDeleteDb) {
-      deps.deleteDatabase(sessionId)
+    if (importError !== null) {
+      failure = await removeFailedImport(sessionId, 'write', deps.deleteDatabase)
     }
+    if (tempFilePath && preprocessor) preprocessor.cleanup(tempFilePath)
     sampleRss()
   }
 
@@ -916,8 +925,8 @@ async function streamImportSingle(
     },
   }
 
-  if (importError) {
-    return { success: false, platform: importedPlatform, error: importError, diagnostics }
+  if (importError !== null) {
+    return { success: false, platform: importedPlatform, error: importError, diagnostics, failure }
   }
   return { success: true, sessionId, platform: importedPlatform, diagnostics }
 }
