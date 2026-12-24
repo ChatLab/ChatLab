@@ -5,7 +5,7 @@
  * The drawer and Memory > Records reuse the continuous message stream,
  * summary timeline, and bidirectional scroll synchronization.
  */
-import { computed, nextTick, ref, toRaw, watch } from 'vue'
+import { computed, ref, shallowRef, toRaw, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { storeToRefs } from 'pinia'
 import { useToast } from '@/composables/useToast'
@@ -19,7 +19,12 @@ import type { ChatTopicHighlight } from './topic-highlight'
 import dayjs from 'dayjs'
 import type { ChatRecordQuery } from './types'
 import { preserveChatRecordSessionId, resolveChatRecordSessionId, scopeChatRecordQueryToSession } from './query-session'
-import { resolveChatRecordIndexAction, type ChatRecordIndexAction, type ChatRecordIndexState } from './workspace-state'
+import {
+  resolveChatRecordIndexAction,
+  useQueryVersion,
+  type ChatRecordIndexAction,
+  type ChatRecordIndexState,
+} from './workspace-state'
 
 const props = withDefaults(
   defineProps<{
@@ -42,51 +47,54 @@ const toast = useToast()
 const sessionStore = useSessionStore()
 const { currentSessionId } = storeToRefs(sessionStore)
 
-const messageListRef = ref<InstanceType<typeof MessageList> | null>(null)
 const localQuery = ref<ChatRecordQuery>({})
 const timelineCollapsed = ref(false)
 const activeSessionId = ref<number | undefined>()
 const sessionsCache = ref<ChatSessionItem[]>([])
-const matchedSessionIds = ref<Set<number> | undefined>()
+const messageTimestamps = shallowRef<number[]>([])
 const indexState = ref<ChatRecordIndexState>('loading')
 const isGeneratingIndex = ref(false)
 const timelineVersion = ref(0)
 const visibleDayKey = ref<string | null>(null)
 const highlightedTopic = ref<ChatTopicHighlight | null>(null)
-let initializationVersion = 0
+const initialization = useQueryVersion()
 
 const isPageMode = computed(() => props.mode === 'page')
 const indexAction = computed<ChatRecordIndexAction>(() =>
   isPageMode.value ? resolveChatRecordIndexAction(indexState.value) : null
 )
 const fallbackSessionId = computed(() => props.sessionId || currentSessionId.value)
-const effectiveSessionId = computed(() => resolveChatRecordSessionId(localQuery.value, fallbackSessionId.value))
+const initialSessionId = computed(() => resolveChatRecordSessionId(props.initialQuery ?? {}, fallbackSessionId.value))
+const effectiveSessionId = computed(() =>
+  props.active ? resolveChatRecordSessionId(localQuery.value, fallbackSessionId.value) : null
+)
 
 function resetWorkspace() {
   localQuery.value = {}
   activeSessionId.value = undefined
   sessionsCache.value = []
-  matchedSessionIds.value = undefined
-  indexState.value = 'loading'
+  messageTimestamps.value = []
+  visibleDayKey.value = null
   highlightedTopic.value = null
 }
 
-async function initializeWorkspace() {
-  const version = ++initializationVersion
-
-  if (!props.active) {
-    resetWorkspace()
-    return
+function initializeWorkspace() {
+  resetWorkspace()
+  if (props.active) {
+    const initialQuery = props.initialQuery ? { ...toRaw(props.initialQuery) } : {}
+    const sessionId = initialSessionId.value
+    localQuery.value = sessionId ? scopeChatRecordQueryToSession(initialQuery, sessionId) : initialQuery
   }
+  return loadIndex()
+}
 
-  const initialQuery = props.initialQuery ? { ...toRaw(props.initialQuery) } : {}
-  const requestedSessionId = resolveChatRecordSessionId(initialQuery, fallbackSessionId.value)
-  localQuery.value = requestedSessionId ? scopeChatRecordQueryToSession(initialQuery, requestedSessionId) : initialQuery
-  activeSessionId.value = undefined
-  sessionsCache.value = []
-  matchedSessionIds.value = undefined
+// Retrying or generating the index must preserve any filters applied in the meantime.
+async function loadIndex() {
+  const version = initialization.begin()
+  isGeneratingIndex.value = false
   indexState.value = 'loading'
-
+  if (!props.active) return
+  const requestedSessionId = effectiveSessionId.value
   if (!requestedSessionId) {
     indexState.value = 'missing'
     return
@@ -98,20 +106,15 @@ async function initializeWorkspace() {
       service.getStats(requestedSessionId),
       service.getSessions(requestedSessionId),
     ])
-    if (version !== initializationVersion) return
+    if (!initialization.isCurrent(version)) return
 
     sessionsCache.value = sessions
     indexState.value = stats.hasIndex || sessions.length > 0 ? 'ready' : 'missing'
-    activeSessionId.value = sessions[sessions.length - 1]?.id
+    activeSessionId.value ??= sessions[sessions.length - 1]?.id
   } catch (error) {
-    if (version !== initializationVersion) return
+    if (!initialization.isCurrent(version)) return
     console.error('Failed to load chat record sessions:', error)
     indexState.value = 'error'
-  }
-
-  await nextTick()
-  if (version === initializationVersion) {
-    messageListRef.value?.refresh()
   }
 }
 
@@ -121,25 +124,25 @@ function handleApplyFilter(query: ChatRecordQuery) {
 
 function handleResetFilter() {
   localQuery.value = preserveChatRecordSessionId({}, localQuery.value)
-  matchedSessionIds.value = undefined
 }
 
 function handleMessageTimestampsChange(timestamps: number[]) {
+  messageTimestamps.value = timestamps
   if (!visibleDayKey.value && timestamps.length > 0) {
     visibleDayKey.value = dayjs.unix(timestamps[timestamps.length - 1]!).format('YYYY-MM-DD')
   }
-  if (!localQuery.value.keywords?.length || !sessionsCache.value.length) {
-    matchedSessionIds.value = undefined
-    return
-  }
+}
 
+// Messages and the timeline load independently; either can arrive first.
+const matchedSessionIds = computed(() => {
+  if (!localQuery.value.keywords?.length || !sessionsCache.value.length) return undefined
   const sessionIds = new Set<number>()
-  for (const ts of timestamps) {
+  for (const ts of messageTimestamps.value) {
     const session = sessionsCache.value.find((item) => ts >= item.startTs && ts <= item.endTs)
     if (session) sessionIds.add(session.id)
   }
-  matchedSessionIds.value = sessionIds.size > 0 ? sessionIds : undefined
-}
+  return sessionIds.size > 0 ? sessionIds : undefined
+})
 
 function handleVisibleMessageChange(payload: { id: number; timestamp: number }) {
   visibleDayKey.value = dayjs.unix(payload.timestamp).format('YYYY-MM-DD')
@@ -187,27 +190,31 @@ function handleSummaryUpdated(updatedSession: ChatSessionItem) {
 
 function handleSessionsUpdated(sessions: ChatSessionItem[]) {
   sessionsCache.value = sessions
-  indexState.value = sessions.length > 0 ? 'ready' : 'missing'
+  // Only a successful index read can enable generation.
+  if (sessions.length > 0) indexState.value = 'ready'
 }
 
 async function generateIndex() {
   const sessionId = effectiveSessionId.value
   if (!sessionId || isGeneratingIndex.value || indexAction.value !== 'generate') return
 
+  const version = initialization.current
   isGeneratingIndex.value = true
   try {
     const count = await useSessionIndexService().generate(sessionId)
+    if (!initialization.isCurrent(version)) return
     toast.success(t('records.workspace.indexGenerated', { count }))
     timelineVersion.value++
-    await initializeWorkspace()
+    await loadIndex()
   } catch (error) {
+    if (!initialization.isCurrent(version)) return
     toast.fail(t('records.workspace.indexGenerationFailed'), { description: String(error) })
   } finally {
-    isGeneratingIndex.value = false
+    if (initialization.isCurrent(version)) isGeneratingIndex.value = false
   }
 }
 
-watch([() => props.active, fallbackSessionId, () => props.initialQuery], () => initializeWorkspace(), {
+watch([() => props.active, initialSessionId, () => props.initialQuery], () => initializeWorkspace(), {
   immediate: true,
 })
 </script>
@@ -274,7 +281,7 @@ watch([() => props.active, fallbackSessionId, () => props.initialQuery], () => i
           variant="soft"
           size="sm"
           icon="i-heroicons-arrow-path"
-          @click="initializeWorkspace"
+          @click="loadIndex"
         >
           {{ t('common.retry') }}
         </UButton>
@@ -297,7 +304,7 @@ watch([() => props.active, fallbackSessionId, () => props.initialQuery], () => i
 
         <div class="min-h-0 min-w-0 flex-1">
           <MessageList
-            ref="messageListRef"
+            v-if="active"
             :query="localQuery"
             :highlight-topic="highlightedTopic"
             @visible-message-change="handleVisibleMessageChange"

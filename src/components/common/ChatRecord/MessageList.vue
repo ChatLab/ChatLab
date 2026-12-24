@@ -12,6 +12,7 @@ import { chatTopicColorStyle, isMessageInChatTopicHighlight, type ChatTopicHighl
 import type { ChatRecordMessage, ChatRecordQuery } from './types'
 import { useSessionStore } from '@/stores/session'
 import { useMessageService } from '@/services'
+import { useQueryVersion } from './workspace-state'
 import { resolveChatRecordSessionId } from './query-session'
 
 // 时间分隔阈值（秒）：消息间隔超过此值则显示时间分隔线
@@ -59,7 +60,7 @@ const sessionStore = useSessionStore()
 const effectiveSessionId = computed(() => resolveChatRecordSessionId(props.query, sessionStore.currentSessionId))
 
 // 判断是否使用外部传入的消息
-const isExternalMode = computed(() => !!props.externalMessages?.length)
+const isExternalMode = computed(() => props.externalMessages !== undefined)
 
 // 判断是否处于筛选模式（有筛选条件且消息不连贯时显示上下文按钮）
 // 注意：通过消息 ID 定位时上下文是连贯的，不需要显示
@@ -86,8 +87,10 @@ const searchOffset = ref(0)
 // 滚动容器引用
 const scrollContainerRef = ref<HTMLElement | null>(null)
 
-// 待滚动到的目标消息 ID（用于初始加载后定位）
-const pendingScrollToId = ref<number | null>(null)
+const queryVersion = useQueryVersion()
+let positionTimer: ReturnType<typeof setTimeout> | undefined
+let visibleMessageTimer: ReturnType<typeof setTimeout> | undefined
+let lastEmittedMessageId = 0
 
 // 估算的消息高度（用于虚拟滚动初始化）
 const ESTIMATED_MESSAGE_HEIGHT = 80
@@ -128,132 +131,114 @@ function mapMessages(messages: any[]): ChatRecordMessage[] {
   })) as ChatRecordMessage[]
 }
 
-// 记录上一次消息数量（用于判断是扩展还是替换）
 let previousExternalMessageCount = 0
+let previousExternalSessionId: string | null = null
 
-// 初始加载消息
+function publishMessages() {
+  emit('count-change', messages.value.length)
+  emit(
+    'message-timestamps-change',
+    messages.value.map((message) => message.timestamp)
+  )
+}
+
+function clearPendingScroll() {
+  clearTimeout(positionTimer)
+  clearTimeout(visibleMessageTimer)
+  visibleMessageTimer = undefined
+}
+
 async function loadInitialMessages() {
-  // 外部模式：直接使用外部消息
-  if (isExternalMode.value) {
-    const currentCount = props.externalMessages!.length
-    const isExpanding = previousExternalMessageCount > 0 && currentCount > previousExternalMessageCount
-
-    messages.value = props.externalMessages!
-    hasMoreBefore.value = false
-    hasMoreAfter.value = false
-    isSearchMode.value = false
-    emit('count-change', messages.value.length)
-
-    previousExternalMessageCount = currentCount
-
-    await nextTick()
-
-    // 根据滚动行为 prop 和是否是扩展来决定滚动位置
-    if (props.externalScrollBehavior === 'preserve' && isExpanding) {
-      // 保持当前位置（不做任何滚动操作）
-    } else {
-      scrollToTop()
-    }
-    return
-  }
-
+  const version = queryVersion.begin()
   const sessionId = effectiveSessionId.value
-  if (!sessionId) {
-    messages.value = []
-    emit('count-change', 0)
+  clearPendingScroll()
+  lastEmittedMessageId = 0
+  isLoadingMore.value = false
+  hasMoreBefore.value = false
+  hasMoreAfter.value = false
+  isSearchMode.value = false
+  searchOffset.value = 0
+  isLoading.value = false
+
+  if (props.externalMessages !== undefined) {
+    const currentCount = props.externalMessages.length
+    const expanding =
+      previousExternalSessionId === sessionId &&
+      previousExternalMessageCount > 0 &&
+      currentCount > previousExternalMessageCount
+    messages.value = props.externalMessages
+    previousExternalMessageCount = currentCount
+    previousExternalSessionId = sessionId
+    publishMessages()
+    await nextTick()
+    if (queryVersion.isCurrent(version) && !(props.externalScrollBehavior === 'preserve' && expanding)) scrollToTop()
     return
   }
+
+  previousExternalMessageCount = 0
+  messages.value = []
+  publishMessages()
+  if (!sessionId) return
 
   isLoading.value = true
-  messages.value = []
-  pendingScrollToId.value = null
-
+  const query = toRaw(props.query)
+  const { filter, senderId, keywords } = buildFilterParams(query)
+  const targetId = query.scrollToMessageId
   try {
-    const query = toRaw(props.query)
-    const { filter, senderId, keywords } = buildFilterParams(query)
-    const targetId = query.scrollToMessageId
-
+    const service = useMessageService()
     if (targetId) {
-      // 以目标消息为中心，加载前后各 50 条
-      const messageService = useMessageService()
-      const [beforeResult, afterResult] = await Promise.all([
-        messageService.getMessagesBefore(sessionId, targetId, 50, filter, senderId, keywords),
-        messageService.getMessagesAfter(sessionId, targetId, 50, filter, senderId, keywords),
+      const [before, after, target] = await Promise.all([
+        service.getMessagesBefore(sessionId, targetId, 50, filter, senderId, keywords),
+        service.getMessagesAfter(sessionId, targetId, 50, filter, senderId, keywords),
+        service.getMessageContext(sessionId, targetId, 0),
       ])
-
-      // 获取目标消息本身
-      const targetMessages = await messageService.getMessageContext(sessionId, targetId, 0)
-
-      // 合并消息列表
-      messages.value = mapMessages([...beforeResult.messages, ...targetMessages, ...afterResult.messages])
-
-      hasMoreBefore.value = beforeResult.hasMore
-      hasMoreAfter.value = afterResult.hasMore
-
-      // 设置待滚动的目标
-      pendingScrollToId.value = targetId
-    } else if ((keywords && keywords.length > 0) || senderId != null) {
-      // 有关键词或成员筛选时，统一走搜索分页；底层支持空关键词 + senderId。
+      if (!queryVersion.isCurrent(version)) return
+      messages.value = mapMessages([...before.messages, ...target, ...after.messages])
+      hasMoreBefore.value = before.hasMore
+      hasMoreAfter.value = after.hasMore
+    } else if (keywords?.length || senderId != null) {
+      const result = await service.searchMessages(sessionId, keywords ?? [], filter, 100, 0, senderId)
+      if (!queryVersion.isCurrent(version)) return
       isSearchMode.value = true
-      searchOffset.value = 0
-      const result = await useMessageService().searchMessages(sessionId, keywords ?? [], filter, 100, 0, senderId)
       messages.value = mapMessages(result.messages)
-      hasMoreBefore.value = false // 搜索结果从最新开始，没有更早的
       searchOffset.value = result.messages.length
       hasMoreAfter.value = searchOffset.value < result.total
-
-      // 滚动到顶部
-      await nextTick()
-      scrollToTop()
     } else {
-      // 没有目标消息和关键词，加载最新的 100 条
-      isSearchMode.value = false
-      searchOffset.value = 0
-      const result = await useMessageService().getAllRecentMessages(sessionId, filter, 100)
+      const result = await service.getAllRecentMessages(sessionId, filter, 100)
+      if (!queryVersion.isCurrent(version)) return
       messages.value = mapMessages(result.messages)
       hasMoreBefore.value = result.messages.length >= 100
-      hasMoreAfter.value = false
-
-      // 滚动到底部（最新消息在下面）
-      // 需要延时确保虚拟化器完成初始化和高度计算
-      await nextTick()
-      setTimeout(() => {
-        scrollToBottom()
-      }, 50)
     }
-
-    emit('count-change', messages.value.length)
-
-    // emit 消息时间戳列表，用于联动会话时间线筛选
-    const timestamps = messages.value.map((m) => m.timestamp)
-    emit('message-timestamps-change', timestamps)
-
-    // 处理待滚动的目标
-    if (pendingScrollToId.value) {
-      await nextTick()
-      setTimeout(() => {
-        if (pendingScrollToId.value) {
-          scrollToMessage(pendingScrollToId.value)
-          pendingScrollToId.value = null
-        }
-      }, 100)
-    }
-  } catch (e) {
-    console.error('加载消息失败:', e)
-    messages.value = []
-    emit('count-change', 0)
+    publishMessages()
+  } catch (error) {
+    if (queryVersion.isCurrent(version)) console.error('Failed to load messages:', error)
+    return
   } finally {
-    isLoading.value = false
+    if (queryVersion.isCurrent(version)) isLoading.value = false
+  }
+
+  // Wait until the loading placeholder has given way to the virtual scroller.
+  await nextTick()
+  if (!queryVersion.isCurrent(version)) return
+  if (targetId) {
+    positionTimer = setTimeout(() => {
+      if (queryVersion.isCurrent(version)) scrollToMessage(targetId)
+    }, 100)
+  } else if (isSearchMode.value) {
+    scrollToTop()
+  } else {
+    positionTimer = setTimeout(() => {
+      if (queryVersion.isCurrent(version)) scrollToBottom(version)
+    }, 50)
   }
 }
 
-// 滚动到顶部
 function scrollToTop() {
   virtualizer.value.scrollToOffset(0)
 }
 
 // 滚动到底部
-function scrollToBottom() {
+function scrollToBottom(version: number) {
   if (messages.value.length === 0) return
 
   // 使用 scrollToIndex 定位到最后一条消息，对齐到底部
@@ -262,6 +247,7 @@ function scrollToBottom() {
   // 额外确保：直接设置容器滚动位置到最底部
   // 这是为了处理虚拟化器初始化时高度可能还未准确的情况
   requestAnimationFrame(() => {
+    if (!queryVersion.isCurrent(version)) return
     const container = scrollContainerRef.value
     if (container) {
       container.scrollTop = container.scrollHeight
@@ -271,7 +257,7 @@ function scrollToBottom() {
 
 // 加载更早的消息（向上滚动）
 async function loadMoreBefore() {
-  if (isLoadingMore.value || !hasMoreBefore.value || messages.value.length === 0) return
+  if (isLoading.value || isLoadingMore.value || !hasMoreBefore.value || messages.value.length === 0) return
 
   const sessionId = effectiveSessionId.value
   if (!sessionId) return
@@ -279,6 +265,7 @@ async function loadMoreBefore() {
   const firstMessage = messages.value[0]
   if (!firstMessage) return
 
+  const version = queryVersion.current
   isLoadingMore.value = true
 
   try {
@@ -292,6 +279,7 @@ async function loadMoreBefore() {
       senderId,
       keywords
     )
+    if (!queryVersion.isCurrent(version)) return
 
     if (result.messages.length > 0) {
       // 记录当前的第一个可见项索引
@@ -304,32 +292,30 @@ async function loadMoreBefore() {
       // 虚拟化器会自动处理滚动位置，但需要调整 offset
       // 新增的消息高度需要补偿
       await nextTick()
+      if (!queryVersion.isCurrent(version)) return
       const addedCount = result.messages.length
       const estimatedAddedHeight = addedCount * ESTIMATED_MESSAGE_HEIGHT
       virtualizer.value.scrollToOffset(currentOffset + estimatedAddedHeight)
 
-      emit('count-change', messages.value.length)
-      emit(
-        'message-timestamps-change',
-        messages.value.map((m) => m.timestamp)
-      )
+      publishMessages()
     }
 
     hasMoreBefore.value = result.hasMore
   } catch (e) {
-    console.error('加载更早消息失败:', e)
+    if (queryVersion.isCurrent(version)) console.error('Failed to load earlier messages:', e)
   } finally {
-    isLoadingMore.value = false
+    if (queryVersion.isCurrent(version)) isLoadingMore.value = false
   }
 }
 
 // 加载更多消息（向下滚动）
 async function loadMoreAfter() {
-  if (isLoadingMore.value || !hasMoreAfter.value || messages.value.length === 0) return
+  if (isLoading.value || isLoadingMore.value || !hasMoreAfter.value || messages.value.length === 0) return
 
   const sessionId = effectiveSessionId.value
   if (!sessionId) return
 
+  const version = queryVersion.current
   isLoadingMore.value = true
 
   try {
@@ -346,15 +332,12 @@ async function loadMoreAfter() {
         searchOffset.value,
         senderId
       )
+      if (!queryVersion.isCurrent(version)) return
 
       if (result.messages.length > 0) {
         messages.value = [...messages.value, ...mapMessages(result.messages)]
         searchOffset.value += result.messages.length
-        emit('count-change', messages.value.length)
-        emit(
-          'message-timestamps-change',
-          messages.value.map((m) => m.timestamp)
-        )
+        publishMessages()
       }
 
       hasMoreAfter.value = searchOffset.value < result.total
@@ -371,22 +354,19 @@ async function loadMoreAfter() {
         senderId,
         keywords
       )
+      if (!queryVersion.isCurrent(version)) return
 
       if (result.messages.length > 0) {
         messages.value = [...messages.value, ...mapMessages(result.messages)]
-        emit('count-change', messages.value.length)
-        emit(
-          'message-timestamps-change',
-          messages.value.map((m) => m.timestamp)
-        )
+        publishMessages()
       }
 
       hasMoreAfter.value = result.hasMore
     }
   } catch (e) {
-    console.error('加载更多消息失败:', e)
+    if (queryVersion.isCurrent(version)) console.error('Failed to load more messages:', e)
   } finally {
-    isLoadingMore.value = false
+    if (queryVersion.isCurrent(version)) isLoadingMore.value = false
   }
 }
 
@@ -432,17 +412,14 @@ function handleScroll() {
   scheduleVisibleMessageUpdate()
 }
 
-// 防抖定时器
-let visibleMessageTimer: ReturnType<typeof setTimeout> | null = null
-let lastEmittedMessageId = 0
-
 // 防抖调度可见消息更新
 function scheduleVisibleMessageUpdate() {
   if (visibleMessageTimer) return // 已有待处理的更新
 
+  const version = queryVersion.current
   visibleMessageTimer = setTimeout(() => {
-    visibleMessageTimer = null
-    updateVisibleMessage()
+    visibleMessageTimer = undefined
+    if (queryVersion.isCurrent(version)) updateVisibleMessage()
   }, 150) // 150ms 防抖
 }
 
@@ -544,35 +521,12 @@ function measureElement(el: Element | null) {
   }
 }
 
-// 监听查询变化
 watch(
-  () => props.query,
-  () => {
-    if (!isExternalMode.value) {
-      loadInitialMessages()
-    }
-  },
-  { deep: true }
-)
-
-// 监听外部消息变化
-watch(
-  () => props.externalMessages,
-  () => {
-    if (isExternalMode.value) {
-      loadInitialMessages()
-    }
-  },
+  [() => (isExternalMode.value ? null : props.query), effectiveSessionId, () => props.externalMessages],
+  loadInitialMessages,
   { deep: true, immediate: true }
 )
-
-// 清理定时器
-onUnmounted(() => {
-  if (visibleMessageTimer) {
-    clearTimeout(visibleMessageTimer)
-    visibleMessageTimer = null
-  }
-})
+onUnmounted(clearPendingScroll)
 
 // 暴露方法
 defineExpose({
