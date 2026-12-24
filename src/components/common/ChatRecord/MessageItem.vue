@@ -9,13 +9,13 @@ import { useI18n } from 'vue-i18n'
 import { analyzeMessyContent } from './messy-content'
 import type { ChatRecordMessage } from './types'
 import { chatTopicColorStyle } from './topic-highlight'
-import { useSessionStore } from '@/stores/session'
 
 const { t } = useI18n()
 
 const props = defineProps<{
   /** 消息数据 */
   message: ChatRecordMessage
+  ownerId: string | null
   /** 是否为目标消息（需要高亮） */
   isTarget?: boolean
   /** 话题高亮颜色；普通消息定位仍使用默认主色。 */
@@ -30,14 +30,7 @@ const emit = defineEmits<{
   (e: 'view-context', messageId: number): void
 }>()
 
-const sessionStore = useSessionStore()
-
-// 判断当前消息是否是 Owner 发送的
-const isOwner = computed(() => {
-  const ownerId = sessionStore.currentSession?.ownerId
-  if (!ownerId) return false
-  return props.message.senderPlatformId === ownerId
-})
+const isOwner = computed(() => !!props.ownerId && props.message.senderPlatformId === props.ownerId)
 
 // 基于发送者名称生成一致的颜色索引
 const colorIndex = computed(() => {

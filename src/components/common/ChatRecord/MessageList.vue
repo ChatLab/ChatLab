@@ -57,7 +57,10 @@ const emit = defineEmits<{
 }>()
 
 const sessionStore = useSessionStore()
-const effectiveSessionId = computed(() => resolveChatRecordSessionId(props.query, sessionStore.currentSessionId))
+const effectiveSessionId = computed(() => resolveChatRecordSessionId(props.query))
+const ownerId = computed(
+  () => sessionStore.sessions.find((item) => item.id === effectiveSessionId.value)?.ownerId ?? null
+)
 
 // 判断是否使用外部传入的消息
 const isExternalMode = computed(() => props.externalMessages !== undefined)
@@ -600,6 +603,7 @@ defineExpose({
           <MessageItem
             :data-message-id="messages[virtualItem.index]?.id"
             :message="messages[virtualItem.index]!"
+            :owner-id="ownerId"
             :is-target="isTargetMessage(messages[virtualItem.index]!)"
             :topic-color-index="isTopicMessage(messages[virtualItem.index]!) ? highlightTopic?.colorIndex : undefined"
             :highlight-keywords="query.highlightKeywords"
