@@ -107,6 +107,42 @@ async function setupSync(t: test.TestContext, handle: (path: string) => Promise<
   return { store, sessions }
 }
 
+test('a manual pull after failed startup reads recovers the target without replaying other sources', async (t) => {
+  const source = createDataSource()
+  const other = {
+    ...createDataSource({ lastStatus: 'success', targetSessionId: 'other', lastNewMessages: 10 }),
+    id: 'another-source',
+  }
+  let written = false
+  const indexes: string[] = []
+  registerAdapter('data', {
+    getSessions: async () => [
+      { id: 'new', messageCount: 9 },
+      { id: 'other', messageCount: 10 },
+    ],
+  })
+  registerAdapter('session-index', { generateIncremental: async (id: string) => indexes.push(id) })
+  const { store, sessions } = await setupSync(t, async (path) => {
+    if (path === 'data-sources') return Response.json([source, other])
+    if (path === 'data-sources?kind=all') {
+      if (!written) throw Error('temporary read failure')
+      return Response.json([source, other])
+    }
+    if (path.endsWith('/pull')) {
+      written = true
+      Object.assign(source.sessions[0], { lastStatus: 'success', targetSessionId: 'new', lastNewMessages: 9 })
+      return Response.json({ success: true })
+    }
+    throw Error(path)
+  })
+  await store.fetchDataSources()
+  assert.ok((await store.triggerPull(source.id, source.sessions[0].id)).success)
+  assert.equal(sessions.getSessionById('new')?.messageCount, 9)
+  assert.ok(sessions.getSessionDataVersion('new') > 0)
+  assert.equal(sessions.getSessionDataVersion('other'), 0)
+  assert.deepEqual(indexes, ['new'])
+})
+
 test('manual and background checks apply all local targets once, including partial and connector writes', async (t) => {
   const started = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()

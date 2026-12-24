@@ -63,7 +63,8 @@ export function getSyncWrites(changes: SyncResultChange[]) {
 export function createSyncResultPoller(options: SyncResultPollerOptions) {
   const schedule = options.schedule ?? ((callback, intervalMs) => setInterval(callback, intervalMs))
   const cancelSchedule = options.cancelSchedule ?? ((timer) => clearInterval(timer as ReturnType<typeof setInterval>))
-  let previousStates: Map<string, SyncSessionState> | undefined
+  let previousStates = new Map<string, Map<string, SyncSessionState>>()
+  let initialized = false
   let stopped = false
   let current: Promise<void> | undefined
   let queued = false
@@ -74,20 +75,23 @@ export function createSyncResultPoller(options: SyncResultPollerOptions) {
       try {
         const sources = await options.loadDataSources()
         if (stopped) break
-        const next = new Map<string, SyncSessionState>()
+        const next = new Map<string, Map<string, SyncSessionState>>()
         const changes: SyncResultChange[] = []
         for (const source of sources) {
+          const baseline = previousStates.get(source.id)
+          const snapshot = new Map<string, SyncSessionState>()
+          next.set(source.id, snapshot)
           for (const session of source.sessions) {
-            const key = JSON.stringify([source.id, session.id])
-            const previous = previousStates?.get(key)
-            next.set(key, { ...session })
-            if (previousStates && session.lastStatus !== 'idle' && changed(previous, session)) {
+            const previous = baseline?.get(session.id)
+            snapshot.set(session.id, { ...session })
+            if ((initialized || baseline) && session.lastStatus !== 'idle' && changed(previous, session)) {
               changes.push({ sourceId: source.id, session, previous })
             }
           }
         }
         if (changes.length) await options.onResult(changes)
         previousStates = next
+        initialized = true
       } catch {
         // Preserve the last successful baseline across temporary failures.
       }
@@ -108,8 +112,14 @@ export function createSyncResultPoller(options: SyncResultPollerOptions) {
   }, options.intervalMs ?? 5000)
   return {
     check,
-    async ensureBaseline() {
-      if (!previousStates) await (current ?? check())
+    async ensureBaseline(source?: SyncSourceState) {
+      if (!initialized) await (current ?? check())
+      // If the shared read failed, pin just the initiating source as it was before the pull.
+      // The first successful read remains a baseline for all other sources.
+      if (!initialized && source && !previousStates.has(source.id)) {
+        previousStates.set(source.id, new Map(source.sessions.map((session) => [session.id, { ...session }])))
+      }
+      return initialized
     },
     stop() {
       stopped = true

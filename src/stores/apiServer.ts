@@ -414,7 +414,7 @@ export const useApiServerStore = defineStore('apiServer', () => {
 
   async function addImportSessions(sourceId: string, sessions: Array<{ name: string; remoteSessionId: string }>) {
     try {
-      await resultPoller?.ensureBaseline()
+      await preparePull(sourceId)
       const added = await transport.addImportSessions(sourceId, sessions)
       await fetchDataSources()
       if (added.length > 0) {
@@ -514,6 +514,13 @@ export const useApiServerStore = defineStore('apiServer', () => {
 
   let resultPoller: ReturnType<typeof createSyncResultPoller> | undefined
 
+  async function preparePull(sourceId: string) {
+    const source =
+      dataSources.value.find((item) => item.id === sourceId) ??
+      useConnectorStore().sources.find((item) => item.id === sourceId)
+    await resultPoller?.ensureBaseline(source ?? { id: sourceId, sessions: [] })
+  }
+
   async function checkPullResults() {
     await resultPoller?.check()
   }
@@ -526,7 +533,7 @@ export const useApiServerStore = defineStore('apiServer', () => {
     const source = dataSources.value.find((item) => item.id === sourceId)
     const finish = trackPull(sessionId ? [sessionId] : [sourceId, ...(source?.sessions.map((s) => s.id) ?? [])])
     try {
-      await resultPoller?.ensureBaseline()
+      await preparePull(sourceId)
       return await request()
     } catch (err) {
       console.error('[ApiServerStore] Failed to trigger pull:', err)
@@ -634,6 +641,7 @@ export const useApiServerStore = defineStore('apiServer', () => {
     triggerPull,
     triggerPullAll,
     listenPullResult,
+    preparePull,
     checkPullResults,
     fetchRemoteSessions,
   }
