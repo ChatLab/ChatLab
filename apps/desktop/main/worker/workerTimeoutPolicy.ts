@@ -43,16 +43,19 @@ const RESTARTABLE_READ_ONLY_REQUEST_TYPES = new Set([
   'analyzePushImport',
 ])
 
-const DEFAULT_WORKER_REQUEST_TIMEOUT_MS = 60 * 1000
-const LONG_RUNNING_WORKER_REQUEST_TIMEOUT_MS = 10 * 60 * 1000
-const LONG_RUNNING_WORKER_REQUEST_TYPES = new Set(['pushImport'])
+const IMPORT_WRITES = new Set(['streamImport', 'autoImport', 'autoImportBatch', 'incrementalImport', 'pushImport'])
+
+export function isImportWriteRequest(type: string): boolean {
+  return IMPORT_WRITES.has(type)
+}
 
 export function isRestartableReadOnlyRequestType(type: string): boolean {
   return RESTARTABLE_READ_ONLY_REQUEST_TYPES.has(type)
 }
 
-export function getWorkerRequestTimeoutMs(type: string): number {
-  return LONG_RUNNING_WORKER_REQUEST_TYPES.has(type)
-    ? LONG_RUNNING_WORKER_REQUEST_TIMEOUT_MS
-    : DEFAULT_WORKER_REQUEST_TIMEOUT_MS
+// A caller timeout cannot stop a writer. The host releases the directory lock only on a terminal result.
+export function getWorkerRequestTimeoutMs(type: string): number | null {
+  if (isImportWriteRequest(type)) return null
+  if (type === 'streamParseFileInfo') return 600_000
+  return 60_000
 }

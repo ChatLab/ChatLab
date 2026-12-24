@@ -29,8 +29,8 @@ describe('worker timeout policy', () => {
     assert.equal(isRestartableReadOnlyRequestType('unknownFutureWorkerRequest'), false)
   })
 
-  it('gives push imports the long-running worker timeout', () => {
-    assert.equal(getWorkerRequestTimeoutMs('pushImport'), 10 * 60 * 1000)
+  it('keeps ordinary query deadlines independent of import writes', () => {
+    assert.equal(getWorkerRequestTimeoutMs('pushImport'), null)
     assert.equal(getWorkerRequestTimeoutMs('getSession'), 60 * 1000)
   })
 })
