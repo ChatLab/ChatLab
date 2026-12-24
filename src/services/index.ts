@@ -25,6 +25,7 @@ export type {
   ImportDiagnosticsInfo,
   FormatInfo,
   MultiChatEntry,
+  PreparedFileSource,
   PreparedImportChat,
   PreparedImportSource,
   PreparedImportSourceResult,

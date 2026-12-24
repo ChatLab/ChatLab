@@ -12,6 +12,8 @@ import type {
   FormatInfo,
   MultiChatEntry,
   PreparedImportSourceResult,
+  PreparedImportSource,
+  PreparedFileSource,
   DemoProgress,
   DemoImportResult,
   IncrementalAnalysis,
@@ -35,6 +37,7 @@ async function consumeSseStream<T>(res: Response, fallback: T, onProgress?: (p: 
   const decoder = new TextDecoder()
   let buffer = ''
   let result: T = fallback
+  let eventType = ''
 
   while (true) {
     const { done, value } = await reader.read()
@@ -44,7 +47,6 @@ async function consumeSseStream<T>(res: Response, fallback: T, onProgress?: (p: 
     const lines = buffer.split('\n')
     buffer = lines.pop() || ''
 
-    let eventType = ''
     for (const line of lines) {
       if (line.startsWith('event: ')) {
         eventType = line.slice(7).trim()
@@ -85,6 +87,7 @@ export class FetchImportAdapter implements ImportAdapter {
       return { success: false, error: 'File path import is not supported in Web mode' }
     }
 
+    if (options?.sourceId) return this.importPreparedChat(options.sourceId, undefined, onProgress, options)
     const form = new FormData()
     form.append('file', file)
     if (options?.formatId) form.append('formatId', options.formatId)
@@ -224,26 +227,44 @@ export class FetchImportAdapter implements ImportAdapter {
       return { success: false, error: 'File path import is not supported in Web mode' }
     }
 
+    return this.prepareUpload<PreparedImportSource>(file, 'archive')
+  }
+
+  async prepareFileSource(file: File): Promise<PreparedFileSource> {
+    const result = await this.prepareUpload<PreparedFileSource>(file, 'file')
+    if (!result.success || !result.source) throw new Error(result.error || 'error.import_failed')
+    return result.source
+  }
+
+  private async prepareUpload<T>(
+    file: File,
+    kind: 'file' | 'archive'
+  ): Promise<{ success: boolean; source?: T; error?: string }> {
     const form = new FormData()
     form.append('file', file)
-    const res = await fetchWithAuth(`${getBaseUrl()}/import-sources`, { method: 'POST', body: form })
-    const data = (await res.json().catch(() => null)) as PreparedImportSourceResult | null
-    if (!res.ok) {
-      return { success: false, error: data?.error || `HTTP ${res.status}` }
-    }
+    const query = kind === 'file' ? '?kind=file' : ''
+    const res = await fetchWithAuth(`${getBaseUrl()}/import-sources${query}`, { method: 'POST', body: form })
+    if (res.status === 413 && kind === 'file') return { success: false, error: 'error.upload_limit_exceeded' }
+    const data = await res.json().catch(() => null)
+    if (!res.ok) return { success: false, error: data?.error || `HTTP ${res.status}` }
     return data ?? { success: false, error: 'Invalid import source response' }
   }
 
   async importPreparedChat(
     sourceId: string,
-    chatId: string,
+    chatId: string | undefined,
     onProgress?: (p: ImportProgress) => void,
     options?: ImportOptions
   ): Promise<ImportResult> {
     const res = await fetchWithAuth(`${getBaseUrl()}/import-sources/${encodeURIComponent(sourceId)}/import`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chatId, sessionGapThreshold: options?.sessionGapThreshold }),
+      body: JSON.stringify({
+        chatId,
+        chatIndex: options?.chatIndex,
+        formatId: options?.formatId,
+        sessionGapThreshold: options?.sessionGapThreshold,
+      }),
     })
     if (!res.ok) {
       return { success: false, error: await uploadError(res) }

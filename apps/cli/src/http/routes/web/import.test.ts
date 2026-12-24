@@ -130,6 +130,7 @@ describe('CLI Web automatic import route', () => {
     await app.register(multipart, { limits: { fileSize: limit } })
     registerImportRoutes(app, manager)
     const oversized = lines.join('')
+    assert.equal((await upload('/_web/import-sources?kind=file', oversized)).statusCode, 413)
     const result = await upload('/_web/import', oversized)
     assert.equal(result.statusCode, 413)
     assert.deepEqual(manager.listSessionIds(), [])

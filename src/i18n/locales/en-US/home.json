@@ -57,8 +57,8 @@
       "archive_limit_exceeded": "The archive exceeds the safe processing limit",
       "google_chat_structure_not_found": "No Google Chat export data was found",
       "google_chat_conversation_incomplete": "A Google Chat conversation is missing required files",
-      "import_source_not_found": "The import source no longer exists. Select the archive again.",
-      "import_source_expired": "The import source expired. Select the archive again.",
+      "import_source_not_found": "The import source no longer exists. Select the file again.",
+      "import_source_expired": "The import source expired. Select the file again.",
       "actionHint": "You can try manual format matching or view the log below:"
     },
     "diagnostics": {

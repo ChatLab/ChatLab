@@ -3,20 +3,14 @@ import { FileDropZone } from '@/components/UI'
 import FileListItem from './FileListItem.vue'
 import ChatSelector, { type ChatInfo } from './ChatSelector.vue'
 import FormatSelectorModal from './FormatSelectorModal.vue'
-import { runPreparedImportBatch } from './preparedImportFlow'
+import type { ImportProgress } from '@/types/base'
+import { createImportSelection, runPreparedImportBatch } from './preparedImportFlow'
 import { storeToRefs } from 'pinia'
-import { ref, computed } from 'vue'
+import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useSessionStore, type BatchFileInfo, type MergeFileInfo } from '@/stores/session'
-import {
-  useDataService,
-  useImportService,
-  usePlatformService,
-  type PreparedImportSource,
-  type ImportOptions,
-  type ImportResult,
-} from '@/services'
+import { useDataService, useImportService, usePlatformService, type ImportOptions, type ImportResult } from '@/services'
 import { IS_ELECTRON } from '@/utils/platform'
 import { useCacheService } from '@/services/cache/service'
 import { getSessionGapThreshold } from '@/composables/useUiConfig'
@@ -57,7 +51,10 @@ const chatSelectorFilePath = ref('')
 const chatSelectorChats = ref<ChatInfo[]>([])
 const chatSelectorLoading = ref(false)
 const chatSelectorError = ref<string | null>(null)
-const preparedImportSource = ref<PreparedImportSource | null>(null)
+const selection = createImportSelection((id) => useImportService().releaseImportSource(id))
+const pendingWebFile = ref<File | null>(null)
+const pendingFormatFile = ref<File | null>(null)
+let unmounted = false
 
 // 格式选择器状态（自动检测失败时的手动兜底）
 const showFormatSelector = ref(false)
@@ -193,6 +190,7 @@ function mapLegacyChat(chat: {
 }
 
 async function prepareArchiveImport(file: File | string) {
+  const request = selection.start()
   chatSelectorChats.value = []
   chatSelectorError.value = null
   chatSelectorLoading.value = true
@@ -201,10 +199,10 @@ async function prepareArchiveImport(file: File | string) {
   try {
     const result = await useImportService().prepareImportSource(file)
     if (!result.success || !result.source) {
-      chatSelectorError.value = translateError(result.error || 'error.archive_unsupported')
+      if (request.isCurrent()) chatSelectorError.value = translateError(result.error || 'error.archive_unsupported')
       return
     }
-    preparedImportSource.value = result.source
+    if (!request.keep(result.source.sourceId)) return
     chatSelectorChats.value = result.source.chats.map((chat) => ({
       chatId: chat.chatId,
       name: chat.name,
@@ -213,25 +211,34 @@ async function prepareArchiveImport(file: File | string) {
       memberCount: chat.memberCount,
     }))
   } catch (error) {
-    chatSelectorError.value = translateError(error instanceof Error ? error.message : String(error))
+    if (request.isCurrent())
+      chatSelectorError.value = translateError(error instanceof Error ? error.message : String(error))
   } finally {
-    chatSelectorLoading.value = false
+    if (request.isCurrent()) chatSelectorLoading.value = false
   }
 }
 
-async function handleChatSelectorCancel() {
-  const source = preparedImportSource.value
-  preparedImportSource.value = null
+function clearSelection() {
+  selection.clear()
   pendingWebFile.value = null
+  pendingFormatFile.value = null
+  formatSelectorFilePath.value = ''
   chatSelectorFilePath.value = ''
   chatSelectorChats.value = []
-  if (source) {
-    await useImportService().releaseImportSource(source.sourceId)
-  }
+  chatSelectorLoading.value = false
 }
+
+watch(showFormatSelector, (open) => {
+  if (!open && pendingFormatFile.value) clearSelection()
+})
+onBeforeUnmount(() => {
+  unmounted = true
+  clearSelection()
+})
 
 // 处理文件选择（点击选择）
 async function handleClickImport() {
+  clearSelection()
   importError.value = null
   hasImportLog.value = false
   importDiagnostics.value = null
@@ -254,6 +261,7 @@ async function handleClickImport() {
 
 // 处理文件拖拽/选择 - 支持 Electron 路径和 Web File 对象
 async function handleFileDrop({ files, paths }: { files: File[]; paths: string[] }) {
+  clearSelection()
   importError.value = null
   hasImportLog.value = false
   importDiagnostics.value = null
@@ -282,24 +290,43 @@ async function processWebFiles(files: File[]) {
       return
     }
 
-    const format = await importService.detectFormat(file)
-    if (format?.multiChat) {
-      pendingWebFile.value = file
-      const chats = await importService.scanMultiChatFile(file)
-      if (chats.length > 0) {
-        chatSelectorChats.value = chats.map(mapLegacyChat)
-        chatSelectorError.value = null
-        showChatSelector.value = true
-        return
+    const request = selection.start()
+    try {
+      const source = await importService.prepareFileSource?.(file)
+      if (source && !request.keep(source.sourceId)) return
+      const format = source ? source.format : await importService.detectFormat(file)
+      if (!request.isCurrent()) return
+      if (format?.multiChat) {
+        const chats = source ? source.chats : await importService.scanMultiChatFile(file)
+        if (!request.isCurrent()) return
+        if (chats.length > 0) {
+          pendingWebFile.value = file
+          chatSelectorChats.value = chats.map(mapLegacyChat)
+          chatSelectorError.value = null
+          showChatSelector.value = true
+          return
+        }
+        if (source) {
+          clearSelection()
+          importError.value = t('home.chatSelector.scanFailed')
+          return
+        }
       }
-    }
 
-    if (!format) {
-      pendingFormatFile.value = file
-      formatSelectorFilePath.value = file.name
+      if (!format) {
+        pendingFormatFile.value = file
+        formatSelectorFilePath.value = file.name
+        if (source) {
+          importError.value = 'error.unrecognized_format'
+          return
+        }
+      }
+      await importSingleWebFile(file, { sourceId: selection.take() })
+    } catch (error) {
+      if (!request.isCurrent()) return
+      clearSelection()
+      throw error
     }
-
-    await importSingleWebFile(file)
   } else {
     if (files.some(isArchiveFile)) {
       importError.value = 'error.archive_single_file_required'
@@ -308,8 +335,6 @@ async function processWebFiles(files: File[]) {
     await sessionStore.importFiles(files)
   }
 }
-
-const pendingWebFile = ref<File | null>(null)
 
 async function importSingleWebFile(file: File, options?: ImportOptions) {
   isImporting.value = true
@@ -337,6 +362,7 @@ async function importSingleWebFile(file: File, options?: ImportOptions) {
   } catch (error) {
     importError.value = String(error)
   } finally {
+    await selection.release(options?.sourceId)
     isImporting.value = false
     setTimeout(() => {
       importProgress.value = null
@@ -348,6 +374,7 @@ async function importSingleWebFile(file: File, options?: ImportOptions) {
 const dirDropZoneRef = ref<InstanceType<typeof FileDropZone> | null>(null)
 
 async function handleClickImportDirectory() {
+  clearSelection()
   importError.value = null
   hasImportLog.value = false
   importDiagnostics.value = null
@@ -383,6 +410,7 @@ async function handleDirectoryDropEvent({ files, dirPath }: { files: File[]; dir
 }
 
 async function importDirectory(source: File[] | string) {
+  clearSelection()
   isImporting.value = true
   importProgress.value = { stage: 'detecting', progress: 0, message: '' }
 
@@ -480,14 +508,14 @@ async function processFilePaths(paths: string[]) {
   await sessionStore.mergeImportFiles(paths)
 }
 
-const pendingFormatFile = ref<File | null>(null)
-
 // 手动格式选择后的导入处理
 async function handleFormatSelect(formatId: string) {
   if (!IS_ELECTRON && pendingFormatFile.value) {
     const file = pendingFormatFile.value
     pendingFormatFile.value = null
-    await importSingleWebFile(file, { formatId })
+    formatSelectorFilePath.value = ''
+    importError.value = null
+    await importSingleWebFile(file, { formatId, sourceId: selection.take() })
     return
   }
 
@@ -532,23 +560,24 @@ async function handleFormatSelect(formatId: string) {
 async function handleChatSelect(selectedChats: ChatInfo[]) {
   if (selectedChats.length === 0) return
 
-  if (preparedImportSource.value) {
-    const source = preparedImportSource.value
-    preparedImportSource.value = null
+  const sourceId = selection.take()
+  if (sourceId) {
+    const file = pendingWebFile.value
+    pendingWebFile.value = null
     chatSelectorChats.value = []
+    const service = useImportService()
+    const importSelected = (chat: ChatInfo, onProgress: (progress: ImportProgress) => void) =>
+      file
+        ? service.importFile(file, withSessionGapThreshold({ sourceId, chatIndex: chat.index }), onProgress)
+        : service.importPreparedChat(sourceId, chat.chatId, onProgress, withSessionGapThreshold())
 
     if (selectedChats.length === 1) {
       isImporting.value = true
       importProgress.value = { stage: 'detecting', progress: 0, message: '' }
       try {
-        const result = await useImportService().importPreparedChat(
-          source.sourceId,
-          selectedChats[0].chatId,
-          (progress) => {
-            if (progress.stage !== 'done') importProgress.value = progress
-          },
-          withSessionGapThreshold()
-        )
+        const result = await importSelected(selectedChats[0], (progress) => {
+          if (progress.stage !== 'done') importProgress.value = progress
+        })
         if (result.success && result.sessionId) {
           await sessionStore.loadSessions()
           sessionStore.selectSession(result.sessionId)
@@ -560,14 +589,9 @@ async function handleChatSelect(selectedChats: ChatInfo[]) {
       } catch (error) {
         importError.value = error instanceof Error ? error.message : String(error)
       } finally {
-        try {
-          await useImportService().releaseImportSource(source.sourceId)
-        } catch (error) {
-          console.error('释放导入源失败:', error)
-        } finally {
-          isImporting.value = false
-          importProgress.value = null
-        }
+        await selection.release(sourceId)
+        isImporting.value = false
+        importProgress.value = null
       }
       return
     }
@@ -575,30 +599,24 @@ async function handleChatSelect(selectedChats: ChatInfo[]) {
     batchImportCancelled.value = false
     isBatchImporting.value = true
     batchFiles.value = selectedChats.map((chat) => ({
-      path: `archive:${source.sourceId}#${chat.chatId}`,
+      path: `source:${sourceId}#${chat.chatId}`,
       name: chat.name,
       status: 'pending' as const,
     }))
 
     const batchResult = await runPreparedImportBatch({
-      sourceId: source.sourceId,
+      sourceId,
       chats: selectedChats,
-      isCancelled: () => batchImportCancelled.value,
+      isCancelled: () => batchImportCancelled.value || unmounted,
       releaseSource: (sourceId) => useImportService().releaseImportSource(sourceId),
       onItemStart: (_chat, index) => {
         batchFiles.value[index].status = 'importing'
       },
-      importChat: async (sourceId, chatId) => {
+      importChat: (_sourceId, chatId) => {
         const index = selectedChats.findIndex((chat) => chat.chatId === chatId)
-        const result = await useImportService().importPreparedChat(
-          sourceId,
-          chatId,
-          (progress) => {
-            if (progress.stage !== 'done' && index >= 0) batchFiles.value[index].progress = progress
-          },
-          withSessionGapThreshold()
-        )
-        return result
+        return importSelected(selectedChats[index], (progress) => {
+          if (progress.stage !== 'done') batchFiles.value[index].progress = progress
+        })
       },
       onItemComplete: (_chat, index, result) => {
         const file = batchFiles.value[index]
@@ -1279,7 +1297,7 @@ const getMergeFileProgressText = (file: MergeFileInfo) =>
       :loading="chatSelectorLoading"
       :error="chatSelectorError"
       @select="handleChatSelect"
-      @cancel="handleChatSelectorCancel"
+      @cancel="clearSelection"
     />
 
     <!-- 格式选择器（自动检测失败时的手动兜底） -->

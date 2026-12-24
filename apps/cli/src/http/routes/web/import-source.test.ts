@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { describe, it } from 'node:test'
 import Fastify from 'fastify'
@@ -145,4 +145,82 @@ describe('CLI Web archive import source routes', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+})
+
+it('uses only the uploaded file and valid chat indices until the selection ends', async (t) => {
+  const app = Fastify()
+  t.after(() => app.close())
+  await app.register(multipart)
+  let now = 0
+  const manager = new ArchiveImportSourceManager({ now: () => now, ttlMs: 60000 })
+  const calls: { file: string; options: Record<string, unknown> }[] = []
+  registerImportRoutes(app, {} as any, {
+    sourceManager: manager,
+    runAutoImport: async (file, options) => {
+      calls.push({ file, options: { ...options } })
+      return { success: true, sessionId: 'chat' }
+    },
+  })
+  const prepare = async (text: string) => {
+    const { payload, contentType } = multipartPayload('result.json', Buffer.from(text))
+    const response = await app.inject({
+      method: 'POST',
+      url: '/_web/import-sources?kind=file',
+      headers: { 'content-type': contentType },
+      payload,
+    })
+    assert.equal(response.statusCode, 200, response.body)
+    return response.json().source
+  }
+  const telegram = JSON.stringify({
+    about: 'Telegram',
+    chats: { list: [1, 2].map((id) => ({ id, name: 'Chat ' + id, type: 'personal_chat', messages: [] })) },
+  })
+  const source = await prepare(telegram)
+  assert.equal(source.kind, 'file')
+  assert.equal(source.format.multiChat, true)
+  assert.deepEqual(
+    source.chats.map((chat: { index: number }) => chat.index),
+    [0, 1]
+  )
+  assert.equal('filePath' in source, false)
+  const run = async (id: string, payload: object) =>
+    (await app.inject({ method: 'POST', url: '/_web/import-sources/' + id + '/import', payload })).body
+  for (const invalid of [{}, { chatId: 'legacy:0' }, { chatIndex: 2 }, { chatIndex: '0' }]) {
+    assert.match(await run(source.sourceId, invalid), /error\.no_chat_selected/)
+  }
+  for (const chatIndex of [1, 0]) {
+    assert.match(
+      await run(source.sourceId, {
+        chatIndex,
+        sessionGapThreshold: 60,
+        filePath: '/other',
+        isMerged: true,
+        skipDedup: true,
+      }),
+      /event: done/
+    )
+  }
+  assert.deepEqual(
+    calls.map((c) => c.options.chatIndex),
+    [1, 0]
+  )
+  const file = calls[0].file
+  assert.equal(calls[1].file, file)
+  assert.equal(readFileSync(file, 'utf8'), telegram)
+  assert.equal(calls[0].options.sessionGapThreshold, 60)
+  for (const key of ['filePath', 'isMerged', 'skipDedup']) assert.equal(key in calls[0].options, false)
+  await app.inject({ method: 'DELETE', url: '/_web/import-sources/' + source.sourceId })
+  assert.equal(existsSync(dirname(file)), false)
+  assert.match(await run(source.sourceId, { chatIndex: 0 }), /error\.import_source_not_found/)
+
+  const manual = await prepare('unrecognized')
+  assert.equal(manual.format, null)
+  assert.match(await run(manual.sourceId, { formatId: 'unsupported' }), /error\.unrecognized_format/)
+  assert.match(await run(manual.sourceId, { formatId: 'chatlab' }), /event: done/)
+  assert.equal(calls[2].options.formatId, 'chatlab')
+  now += 60001
+  assert.match(await run(manual.sourceId, {}), /error\.import_source_expired/)
+  assert.equal(existsSync(dirname(calls[2].file)), false)
+  assert.equal(calls.length, 3)
 })

@@ -57,8 +57,8 @@
       "archive_limit_exceeded": "アーカイブが安全な処理上限を超えています",
       "google_chat_structure_not_found": "Google Chat のエクスポートデータが見つかりません",
       "google_chat_conversation_incomplete": "Google Chat の会話ファイルが不足しています",
-      "import_source_not_found": "インポート元が見つかりません。アーカイブを選択し直してください。",
-      "import_source_expired": "インポート元の有効期限が切れました。アーカイブを選択し直してください。",
+      "import_source_not_found": "インポート元が見つかりません。ファイルを選択し直してください。",
+      "import_source_expired": "インポート元の有効期限が切れました。ファイルを選択し直してください。",
       "actionHint": "下記の手動マッチングまたはログの確認をお試しください："
     },
     "diagnostics": {

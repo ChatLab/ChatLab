@@ -12,7 +12,7 @@ import {
   importDemoSessions,
   type DatabaseManager,
 } from '@openchatlab/node-runtime'
-import { PARSER_FORMAT_IDS } from '@openchatlab/parser'
+import { getFormatFeatureById, PARSER_FORMAT_IDS } from '@openchatlab/parser'
 import {
   autoImport,
   autoImportBatch,
@@ -125,7 +125,22 @@ export function registerImportRoutes(
     await sourceManager.close()
   })
 
-  server.post('/_web/import-sources', async (request, reply) => {
+  server.post<{ Querystring: { kind?: string } }>('/_web/import-sources', async (request, reply) => {
+    if (request.query.kind === 'file') {
+      const upload = await receiveSingleUpload(request, reply, 'source-')
+      if (!upload) return reply
+      try {
+        const source = await sourceManager.prepareOwnedFile(upload.tmpPath, upload.tmpDir)
+        return { success: true, source }
+      } catch (error) {
+        appLogger.warn('import', 'Failed to prepare uploaded file', error)
+        return reply.code(400).send({ success: false, error: 'error.import_failed' })
+      }
+    }
+    if (request.query.kind && request.query.kind !== 'archive') {
+      return reply.code(400).send({ success: false, error: 'error.unrecognized_format' })
+    }
+
     const data = await (request as any).file({
       limits: { fileSize: ARCHIVE_UPLOAD_LIMIT },
     })
@@ -153,43 +168,64 @@ export function registerImportRoutes(
     }
   })
 
-  server.post<{ Params: { sourceId: string }; Body: { chatId?: string; sessionGapThreshold?: number } }>(
-    '/_web/import-sources/:sourceId/import',
-    async (request, reply) => {
-      const chatId = request.body?.chatId
-      if (!chatId) return reply.code(400).send({ success: false, error: 'error.no_chat_selected' })
+  server.post<{
+    Params: { sourceId: string }
+    Body: { chatId?: string; chatIndex?: number; formatId?: string; sessionGapThreshold?: number }
+  }>('/_web/import-sources/:sourceId/import', async (request, reply) => {
+    const { chatId, chatIndex, formatId } = request.body ?? {}
 
-      reply.raw.writeHead(200, {
-        'Content-Type': 'text/event-stream',
-        'Cache-Control': 'no-cache',
-        Connection: 'keep-alive',
-      })
+    reply.raw.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache',
+      Connection: 'keep-alive',
+    })
 
-      function sendEvent(event: string, eventData: unknown) {
-        reply.raw.write(`event: ${event}\ndata: ${JSON.stringify(eventData)}\n\n`)
-      }
-
-      try {
-        const sessionGapThreshold = parseOptionalInteger(request.body?.sessionGapThreshold)
-        const result = await sourceManager.withMaterializedChat(request.params.sourceId, chatId, (manifestPath) =>
-          runPreparedImport(manifestPath, (progress) => sendEvent('progress', progress), sessionGapThreshold)
-        )
-        if (result.success) {
-          sendEvent('done', result)
-        } else {
-          sendEvent('error', { success: false, error: result.error || 'error.import_failed' })
-        }
-      } catch (error) {
-        sendEvent('error', {
-          success: false,
-          error:
-            error instanceof ArchiveImportError ? error.code : error instanceof Error ? error.message : String(error),
-        })
-      } finally {
-        reply.raw.end()
-      }
+    function sendEvent(event: string, eventData: unknown) {
+      reply.raw.write(`event: ${event}\ndata: ${JSON.stringify(eventData)}\n\n`)
     }
-  )
+
+    try {
+      const sessionGapThreshold = parseOptionalInteger(request.body?.sessionGapThreshold)
+      const onProgress = (progress: unknown) => sendEvent('progress', progress)
+      const result = await sourceManager.withSource(request.params.sourceId, async (source) => {
+        if (source.kind === 'archive') {
+          if (!chatId || typeof chatId !== 'string') return { success: false, error: 'error.no_chat_selected' }
+          return source.withChat(chatId, (manifestPath) =>
+            runPreparedImport(manifestPath, onProgress, sessionGapThreshold)
+          )
+        }
+        if (
+          chatId !== undefined ||
+          ((source.multiChat || chatIndex !== undefined) && !source.chats.some((chat) => chat.index === chatIndex))
+        ) {
+          return { success: false, error: 'error.no_chat_selected' }
+        }
+        if (formatId !== undefined && (typeof formatId !== 'string' || !getFormatFeatureById(formatId))) {
+          return { success: false, error: 'error.unrecognized_format' }
+        }
+        return runAutoImport(source.filePath, {
+          formatId,
+          chatIndex,
+          sessionGapThreshold,
+          nativeBinding: resolveNativeBinding(),
+          onProgress,
+        })
+      })
+      if (result.success) {
+        sendEvent('done', result)
+      } else {
+        sendEvent('error', { ...result, error: result.error || 'error.import_failed' })
+      }
+    } catch (error) {
+      sendEvent('error', {
+        success: false,
+        error:
+          error instanceof ArchiveImportError ? error.code : error instanceof Error ? error.message : String(error),
+      })
+    } finally {
+      reply.raw.end()
+    }
+  })
 
   server.delete<{ Params: { sourceId: string } }>('/_web/import-sources/:sourceId', async (request) => {
     await sourceManager.release(request.params.sourceId)

@@ -3,6 +3,7 @@ import { afterEach, describe, it } from 'node:test'
 import { configureHttpClient } from '../utils/http'
 import { ElectronImportAdapter } from './electron'
 import { FetchImportAdapter } from './fetch'
+import { TelemetryImportAdapter } from './telemetry'
 
 const originalFetch = globalThis.fetch
 const originalWindow = globalThis.window
@@ -21,6 +22,7 @@ describe('archive import source adapters', () => {
     globalThis.fetch = async () => new Response(null, { status: 413 })
     const adapter = new FetchImportAdapter()
     const file = new File(['data'], 'chat.jsonl')
+    await assert.rejects(adapter.prepareFileSource(file), /error\.upload_limit_exceeded/)
     await assert.rejects(adapter.detectFormat(file), /error\.upload_limit_exceeded/)
     assert.equal((await adapter.analyzeIncrementalImport('chat', file)).error, 'error.upload_limit_exceeded')
   })
@@ -435,4 +437,61 @@ describe('archive import source adapters', () => {
       diagnostics: undefined,
     })
   })
+})
+
+it('uploads once, sends only selected options and preserves SSE events across network chunks', async () => {
+  const events: unknown[] = []
+  const adapter = new TelemetryImportAdapter(new FetchImportAdapter(), {
+    trackAnalyticsEvent: async (name, properties) => {
+      events.push({ name, properties })
+    },
+  })
+  const requests: unknown[] = []
+  const file = new File(['private contents'], 'private.json')
+  const sourceId = 'private-id'
+  globalThis.fetch = async (url, init) => {
+    if (init?.body instanceof FormData) {
+      requests.push('upload')
+      assert.ok(String(url).endsWith('/import-sources?kind=file'))
+      assert.equal(init.body.get('file'), file)
+      return Response.json({
+        success: true,
+        source: {
+          kind: 'file',
+          sourceId,
+          format: { platform: 'telegram' },
+          chats: [{ index: 0, name: 'private chat' }, { index: 1 }],
+        },
+      })
+    }
+    if (init?.method === 'DELETE') {
+      requests.push('release')
+      return new Response()
+    }
+    assert.ok(String(url).endsWith('/import-sources/' + sourceId + '/import'))
+    requests.push(JSON.parse(String(init?.body)))
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          for (const chunk of ['event: done\n', 'data: {"success":true,"sessionId":"chat"}\n\n'])
+            controller.enqueue(new TextEncoder().encode(chunk))
+          controller.close()
+        },
+      })
+    )
+  }
+  const source = await adapter.prepareFileSource!(file)
+  for (const chatIndex of [1, 0]) {
+    const result = await adapter.importFile(file, { sourceId: source.sourceId, chatIndex, sessionGapThreshold: 90 })
+    assert.equal(result.sessionId, 'chat')
+  }
+  await adapter.releaseImportSource(source.sourceId)
+  assert.deepEqual(requests, [
+    'upload',
+    { chatIndex: 1, sessionGapThreshold: 90 },
+    { chatIndex: 0, sessionGapThreshold: 90 },
+    'release',
+  ])
+  assert.match(JSON.stringify(events), /telegram/)
+  assert.doesNotMatch(JSON.stringify(events), /private/)
 })
