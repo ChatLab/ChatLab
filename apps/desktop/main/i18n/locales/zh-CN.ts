@@ -11,6 +11,11 @@ export default {
     error: '错误',
   },
 
+  exit: {
+    waitMessage: '正在写入数据，是否等写入完成后继续？',
+    wait: '等待完成',
+    failed: '无法确认所有资源都已安全关闭，请重新打开 ChatLab 后检查数据。',
+  },
   windowsTray: {
     quitApp: '退出应用',
     showApp: '显示 ChatLab',
@@ -18,6 +23,8 @@ export default {
 
   // ===== P0: 更新弹窗 =====
   update: {
+    installFailed: '更新安装失败。你可以重新启动 ChatLab 或退出。',
+    restart: '重新启动',
     newVersionTitle: '发现新版本 v{{version}}',
     newVersionMessage: '发现新版本 v{{version}}',
     newVersionDetail: '是否立即下载并安装新版本？',

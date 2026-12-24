@@ -8,7 +8,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import type { Preferences } from '@openchatlab/shared-types'
 import { usePromptStore } from '../stores/prompt'
 import { useWordFilterStore } from '../stores/wordFilter'
-import { backendPersistPlugin, initBackendPersist } from './backendPersist'
+import { backendPersistPlugin, flushBackendPreferences, initBackendPersist } from './backendPersist'
 
 function installPinia() {
   const pinia = createPinia().use(backendPersistPlugin)
@@ -103,10 +103,16 @@ test('failed HTTP saves survive a later store edit and slow writes cannot roll b
   prompt.updateAIGlobalSettings({ maxMessagesPerRequest: 600 })
   await flush()
   mode = 'ok'
+  let exitSaved = false
+  const exit = flushBackendPreferences().then((result) => {
+    exitSaved = result
+  })
   prompt.updateAIGlobalSettings({ maxMessagesPerRequest: 700 })
-  await flush()
-  slow.resolve()
   await settle()
+  assert.equal(exitSaved, false)
+  slow.resolve()
+  await exit
+  assert.equal(exitSaved, true)
   retry()
   await settle()
   assert.deepEqual((await disk.getPreferences()).aiGlobalSettings, {

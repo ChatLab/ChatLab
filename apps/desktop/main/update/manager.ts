@@ -1,12 +1,11 @@
-import { dialog, app, shell, type BrowserWindow } from 'electron'
+import { dialog, app, shell, autoUpdater as nativeUpdater, type BrowserWindow } from 'electron'
 import { autoUpdater } from 'electron-updater'
-import { platform } from '@electron-toolkit/utils'
 import { isRuntimeVersionAtLeast } from '@openchatlab/node-runtime/data-dir-compat'
 import { logger } from '../logger'
-import { closeWorkerAsync } from '../worker/workerManager'
 import { t } from '../i18n'
 import type { DesktopUpdateRequirement } from '../runtime/compat'
 import {
+  cancelUpdateFallback,
   configureUpdateProxy,
   handleUpdateError,
   isUpdateNetworkError,
@@ -14,30 +13,52 @@ import {
   switchToGitHubUpdateSource,
 } from './source'
 
-type AppWithQuitFlag = typeof app & { isQuiting?: boolean }
-
-const appWithQuitFlag = app as AppWithQuitFlag
 const OFFICIAL_RELEASES_URL = 'https://github.com/ChatLab/ChatLab/releases'
 
 let isFirstShow = true
 let isManualCheck = false
 
-function runWhenWindowActive(win: BrowserWindow, callback: () => void): void {
-  const tryRun = (): boolean => {
-    if (win.isDestroyed()) {
-      win.removeListener('focus', tryRun)
-      return true
-    }
-    if (!win.isVisible() || !win.isFocused()) return false
-
-    win.removeListener('focus', tryRun)
-    callback()
-    return true
+// quitAndInstall returns void. Keep listening while the native updater fetches
+// the package on macOS, even after the last window has already closed.
+export function installUpdate(requiredVersion?: string) {
+  let failed = false
+  const onNativeQuit = () => logger.info('[Update] Native updater requested exit')
+  const onError = (error: unknown) => {
+    if (failed) return
+    failed = true
+    logger.error('[Update] Installation handoff failed', error)
+    void (requiredVersion ? showRequiredUpdateFailure(requiredVersion) : showInstallFailure()).catch((failure) => {
+      logger.error('[Update] Failed to show recovery dialog', failure)
+      app.quit()
+    })
   }
-
-  if (!tryRun()) {
-    win.on('focus', tryRun)
+  cancelUpdateFallback()
+  autoUpdater.off('error', handleUpdateError)
+  autoUpdater.on('error', onError)
+  nativeUpdater.once('before-quit-for-update', onNativeQuit)
+  app.once('will-quit', () => {
+    nativeUpdater.off('before-quit-for-update', onNativeQuit)
+    autoUpdater.off('error', onError)
+  })
+  try {
+    autoUpdater.quitAndInstall(true, true)
+  } catch (error) {
+    onError(error)
   }
+}
+
+async function showInstallFailure() {
+  const result = await dialog.showMessageBox({
+    type: 'error',
+    title: t('update.requiredUpdateFailedTitle'),
+    message: t('update.installFailed'),
+    buttons: [t('update.restart'), t('update.quit')],
+    defaultId: 0,
+    cancelId: 1,
+    noLink: true,
+  })
+  if (result.response === 0) app.relaunch()
+  app.quit()
 }
 
 export async function recoverRequiredDesktopUpdate(requirement: DesktopUpdateRequirement): Promise<void> {
@@ -88,8 +109,7 @@ export async function recoverRequiredDesktopUpdate(requirement: DesktopUpdateReq
     }
 
     await autoUpdater.downloadUpdate(update.cancellationToken)
-    appWithQuitFlag.isQuiting = true
-    autoUpdater.quitAndInstall(true, true)
+    installUpdate(requirement.minRuntimeVersion)
   } catch (error) {
     logger.error('[Update] Failed to recover from an incompatible data directory', error)
     await showRequiredUpdateFailure(requirement.minRuntimeVersion)
@@ -98,139 +118,145 @@ export async function recoverRequiredDesktopUpdate(requirement: DesktopUpdateReq
   }
 }
 
-export function checkUpdate(win: BrowserWindow): void {
-  configureUpdateProxy()
+export function registerUpdater(options: {
+  getWindow: () => BrowserWindow | null
+  canPrompt: () => boolean
+  install: () => Promise<boolean>
+}) {
   configureUpdater()
+  let interactive = false
+  let stopped = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let downloading = false
+  let pending: { kind: 'available' | 'install'; version: string } | undefined
+  let showing: BrowserWindow | undefined
 
-  let showUpdateMessageBox = false
-  let showInstallMessageBox = false
-  let isDownloadingUpdate = false
-
-  const startDownloadUpdate = (): void => {
-    if (isDownloadingUpdate) return
-    isDownloadingUpdate = true
-    autoUpdater
+  function download() {
+    if (stopped || downloading) return
+    downloading = true
+    void autoUpdater
       .downloadUpdate()
-      .then(() => {
-        console.log('wait for post download operation')
-      })
-      .catch((downloadError) => {
-        logger.error(`[Update] Download update failed: ${downloadError}`)
-      })
+      .catch((error) => logger.error('[Update] Download failed', error))
       .finally(() => {
-        isDownloadingUpdate = false
+        downloading = false
       })
   }
 
-  autoUpdater.on('update-available', (info) => {
-    if (showUpdateMessageBox) return
-
-    const isPreRelease = isPreReleaseVersion(info.version)
-    if (isPreRelease && !isManualCheck) {
-      console.log(`[Update] Pre-release version found: ${info.version}, skipping auto-update prompt`)
-      logger.info(
-        `[Update] Pre-release version found: ${info.version}, skipping auto-update prompt (manual check required)`
-      )
+  function showPending() {
+    const win = options.getWindow()
+    if (!pending || stopped || showing || !interactive || !options.canPrompt() || !win?.isVisible() || !win.isFocused())
       return
-    }
-
-    if (!isManualCheck) {
-      logger.info(`[Update] New version ${info.version} found, downloading silently`)
-      startDownloadUpdate()
-      return
-    }
-
-    showUpdateMessageBox = true
-    runWhenWindowActive(win, () => {
-      void dialog
-        .showMessageBox(win, {
-          title: t('update.newVersionTitle', { version: info.version }),
-          message: t('update.newVersionMessage', { version: info.version }),
-          detail: t('update.newVersionDetail'),
-          buttons: [t('update.downloadNow'), t('update.cancel')],
-          defaultId: 0,
-          cancelId: 1,
-          type: 'question',
-          noLink: true,
-        })
-        .then((result) => {
-          if (result.response === 0) {
-            startDownloadUpdate()
-          }
-        })
-        .finally(() => {
-          showUpdateMessageBox = false
-        })
-    })
-  })
-
-  autoUpdater.on('download-progress', (progress) => {
-    console.log(`Update download progress: ${progress.percent}%`)
-    win.webContents.send('update-download-progress', progress.percent)
-  })
-
-  autoUpdater.on('update-downloaded', () => {
-    if (showInstallMessageBox) return
-
-    showInstallMessageBox = true
-    runWhenWindowActive(win, () => {
-      void dialog
-        .showMessageBox(win, {
-          title: t('update.downloadComplete'),
-          message: t('update.readyToInstall'),
-          buttons: [t('update.install'), t('update.remindLater')],
-          defaultId: 1,
-          cancelId: 1,
-          type: 'question',
-        })
-        .then(async (result) => {
-          if (result.response !== 0) return
-
-          win.webContents.send('begin-install')
-          appWithQuitFlag.isQuiting = true
-
-          if (platform.isWindows) {
-            logger.info('[Update] Windows: Closing worker before installing...')
-            try {
-              await closeWorkerAsync()
-            } catch (error) {
-              logger.error(`[Update] Failed to close worker: ${error}`)
+    const prompt = pending
+    showing = win
+    const install = prompt.kind === 'install'
+    void dialog
+      .showMessageBox(
+        win,
+        install
+          ? {
+              title: t('update.downloadComplete'),
+              message: t('update.readyToInstall'),
+              buttons: [t('update.install'), t('update.remindLater')],
+              defaultId: 1,
+              cancelId: 1,
+              type: 'question',
             }
-          }
-
-          setTimeout(() => {
-            setImmediate(() => {
-              autoUpdater.quitAndInstall(true, true)
-            })
-          }, 100)
-        })
-        .finally(() => {
-          showInstallMessageBox = false
-        })
-    })
-  })
-
-  autoUpdater.on('update-not-available', () => {
-    if (isFirstShow) {
-      isFirstShow = false
-    } else {
-      win.webContents.send('show-message', {
-        type: 'success',
-        message: t('update.upToDate'),
+          : {
+              title: t('update.newVersionTitle', { version: prompt.version }),
+              message: t('update.newVersionMessage', { version: prompt.version }),
+              detail: t('update.newVersionDetail'),
+              buttons: [t('update.downloadNow'), t('update.cancel')],
+              defaultId: 0,
+              cancelId: 1,
+              type: 'question',
+              noLink: true,
+            }
+      )
+      .then(async (result) => {
+        if (
+          stopped ||
+          showing !== win ||
+          options.getWindow() !== win ||
+          pending !== prompt ||
+          !interactive ||
+          !options.canPrompt()
+        )
+          return
+        pending = undefined
+        if (result.response !== 0) return
+        if (install) await options.install()
+        else download()
       })
-    }
-  })
+      .catch((error) => {
+        if (showing === win && pending === prompt) pending = undefined
+        logger.error('[Update] Prompt failed', error)
+      })
+      .finally(() => {
+        if (showing === win) showing = undefined
+        showPending()
+      })
+  }
 
-  autoUpdater.on('error', handleUpdateError)
-
-  setTimeout(() => {
-    isManualCheck = false
-    resetToDefaultSource()
-
-    autoUpdater.checkForUpdates().catch((error) => {
-      console.log('[Update] Update check failed:', error)
+  function bind(win: BrowserWindow) {
+    interactive = false
+    win.on('focus', showPending)
+    win.on('show', showPending)
+    win.webContents.on('did-start-navigation', ({ isSameDocument, isMainFrame }) => {
+      if (isMainFrame && !isSameDocument) interactive = false
     })
-  }, 3000)
+    win.once('closed', () => {
+      win.off('focus', showPending)
+      win.off('show', showPending)
+      if (showing === win) showing = undefined
+    })
+  }
+
+  autoUpdater.on('update-available', (info) => {
+    if (stopped || pending) return
+    if (!isManualCheck) {
+      if (!isPreReleaseVersion(info.version)) download()
+      return
+    }
+    pending = { kind: 'available', version: info.version }
+    showPending()
+  })
+  autoUpdater.on('download-progress', (progress) => {
+    if (!stopped) options.getWindow()?.webContents.send('update-download-progress', progress.percent)
+  })
+  autoUpdater.on('update-downloaded', (info) => {
+    if (stopped || pending?.kind === 'install') return
+    pending = { kind: 'install', version: info.version }
+    showPending()
+  })
+  autoUpdater.on('update-not-available', () => {
+    if (stopped) return
+    if (isFirstShow) isFirstShow = false
+    else options.getWindow()?.webContents.send('show-message', { type: 'success', message: t('update.upToDate') })
+  })
+  autoUpdater.on('error', handleUpdateError)
+  return {
+    bind,
+    setInteractive(ready: boolean) {
+      interactive = ready
+      showPending()
+    },
+    start() {
+      configureUpdateProxy()
+      timer = setTimeout(() => {
+        if (stopped) return
+        isManualCheck = false
+        resetToDefaultSource()
+        void autoUpdater.checkForUpdates().catch((error) => logger.error('[Update] Check failed', error))
+      }, 3000)
+    },
+    stop() {
+      stopped = true
+      clearTimeout(timer)
+      cancelUpdateFallback()
+      autoUpdater.off('error', handleUpdateError)
+      autoUpdater.on('error', (error) => logger.error('[Update] Updater stopped', error))
+    },
+  }
 }
 
 export function manualCheckForUpdates(): void {

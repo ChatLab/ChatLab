@@ -362,14 +362,8 @@ declare global {
   }
 }
 
-interface InternalEndpoint {
-  baseUrl: string
-  token: string
-}
-
-interface InternalApi {
-  getEndpoint: () => Promise<InternalEndpoint | null>
-}
+type InternalApi = typeof import('./apis/internal-api').internalApi
+type InternalEndpoint = import('./apis/internal-api').InternalEndpoint
 
 export {
   ChatApi,

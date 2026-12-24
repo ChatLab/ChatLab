@@ -20,37 +20,49 @@ export function createPreferenceWriter<T>(
   onUnsaved?: UnsavedHandler
 ) {
   let pending: T | undefined
-  let writing = false
+  let writing: Promise<boolean> | undefined
 
-  async function flush() {
-    if (writing) return
-    writing = true
+  function flush(): Promise<boolean> {
+    if (writing) return writing
+    if (pending === undefined) return Promise.resolve(true)
+    writing = drain()
+    return writing
+  }
+
+  async function submit(value: T) {
+    try {
+      return (await save(value)).success === true
+    } catch {
+      // Network errors and rejected writes leave the same outstanding changes.
+      return false
+    }
+  }
+
+  async function drain() {
     try {
       while (pending !== undefined) {
         const submitted = pending
         pending = undefined
-        try {
-          if ((await save(submitted)).success === true) continue
-        } catch {
-          // Network errors and rejected writes leave the same outstanding changes.
-        }
+        if (await submit(submitted)) continue
         reportError(`[Preferences] Failed to save ${target}`)
         if (pending === undefined) {
           pending = submitted
           onUnsaved?.(flush)
-          break
+          return false
         }
         pending = merge(submitted, pending)
       }
+      return true
     } finally {
-      writing = false
+      writing = undefined
     }
   }
 
-  return (value: T) => {
+  const enqueue = (value: T) => {
     pending = pending === undefined ? value : merge(pending, value)
     void flush()
   }
+  return Object.assign(enqueue, { flush })
 }
 
 /** A single retry action covers all outstanding destinations, including failed startup reads. */

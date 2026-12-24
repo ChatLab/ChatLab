@@ -71,6 +71,7 @@ export async function prepareDesktopRuntime(isTestMode: boolean): Promise<boolea
     },
   }).run()
 
+  await app.whenReady()
   await initLocale()
 
   try {

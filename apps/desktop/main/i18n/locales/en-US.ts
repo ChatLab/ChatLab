@@ -12,6 +12,11 @@ export default {
     error: 'Error',
   },
 
+  exit: {
+    waitMessage: 'Data is being written. Wait for it to finish and continue?',
+    wait: 'Wait and continue',
+    failed: 'Some resources may still be open. Check your data when you reopen ChatLab.',
+  },
   windowsTray: {
     quitApp: 'Quit ChatLab',
     showApp: 'Show ChatLab',
@@ -19,6 +24,8 @@ export default {
 
   // ===== P0: Update dialogs =====
   update: {
+    installFailed: 'The update could not be installed. Restart ChatLab or quit.',
+    restart: 'Restart',
     newVersionTitle: 'New version v{{version}} available',
     newVersionMessage: 'New version v{{version}} available',
     newVersionDetail: 'Would you like to download and install the new version?',

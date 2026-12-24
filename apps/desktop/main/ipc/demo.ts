@@ -4,11 +4,9 @@
 
 import { importDemoSessions, type DemoImportProgress } from '@openchatlab/node-runtime'
 import * as worker from '../worker/workerManager'
-import type { IpcContext } from './types'
+import { replyToPage, type IpcContext } from './types'
 
 export function registerDemoHandlers(ctx: IpcContext): void {
-  const { win } = ctx
-
   /**
    * 下载并导入 Demo 示例数据
    * 返回群聊和私聊的 sessionId
@@ -16,7 +14,7 @@ export function registerDemoHandlers(ctx: IpcContext): void {
   ctx.handleTask(
     'demo:downloadAndImport',
     async (
-      _,
+      event,
       locale: string,
       options?: { sessionGapThreshold?: number }
     ): Promise<{
@@ -25,8 +23,9 @@ export function registerDemoHandlers(ctx: IpcContext): void {
       privateSessionIds?: string[]
       error?: string
     }> => {
+      const send = replyToPage(event)
       const sendProgress = (progress: DemoImportProgress) => {
-        win.webContents.send('demo:progress', progress)
+        send('demo:progress', progress)
       }
 
       return importDemoSessions({

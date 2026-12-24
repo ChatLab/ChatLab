@@ -16,7 +16,6 @@ import {
   resetCurrentTitleBarOverlayColor,
 } from '../window/titlebar'
 import { getDesktopAppVersion } from '../runtime/compat'
-import { requestAppQuit } from '../window/main-window'
 import { destroyWindowsTray } from '../window/windows-tray'
 
 const REMOTE_CONFIG_ALLOWED_DOMAINS = ['chatlab.fun', '1app.top']
@@ -43,15 +42,17 @@ function isAllowedRemoteConfigUrl(rawUrl: string): boolean {
  * 注册窗口和文件系统操作 IPC 处理器
  */
 export function registerWindowHandlers(ctx: IpcContext): void {
-  const { win } = ctx
+  const { getWindow, requestExit } = ctx
 
   // ==================== 窗口操作 ====================
   ipcMain.on('window-min', (ev) => {
     ev.preventDefault()
-    win.minimize()
+    getWindow()?.minimize()
   })
 
   ipcMain.on('window-maxOrRestore', (ev) => {
+    const win = getWindow()
+    if (!win) return
     const winSizeState = win.isMaximized()
     if (winSizeState) {
       win.restore()
@@ -62,18 +63,20 @@ export function registerWindowHandlers(ctx: IpcContext): void {
   })
 
   ipcMain.on('window-restore', () => {
-    win.restore()
+    getWindow()?.restore()
   })
 
   ipcMain.on('window-hide', () => {
-    win.hide()
+    getWindow()?.hide()
   })
 
   ipcMain.on('window-close', () => {
-    requestAppQuit()
+    void requestExit('quit')
   })
 
   ipcMain.on('window-resize', (_, data) => {
+    const win = getWindow()
+    if (!win) return
     if (data.resize) {
       win.setResizable(true)
     } else {
@@ -83,24 +86,28 @@ export function registerWindowHandlers(ctx: IpcContext): void {
   })
 
   ipcMain.on('open-devtools', () => {
-    win.webContents.openDevTools()
+    getWindow()?.webContents.openDevTools()
   })
 
   // 设置主题模式
   ipcMain.on('window:setThemeSource', (_, mode: 'system' | 'light' | 'dark') => {
+    const win = getWindow()
+    if (!win) return
     nativeTheme.themeSource = mode
 
     // Windows 上动态更新 overlay 颜色以匹配主题
-    if (process.platform === 'win32' && win) {
+    if (process.platform === 'win32') {
       resetCurrentTitleBarOverlayColor()
       applyCurrentTitleBarOverlay(win, nativeTheme.shouldUseDarkColors)
     }
   })
 
   ipcMain.on('window:setTitleBarOverlayColor', (_, color: string) => {
+    const win = getWindow()
+    if (!win) return
     if (!/^#[0-9a-f]{6}$/i.test(color)) return
 
-    if (process.platform === 'win32' && win) {
+    if (process.platform === 'win32') {
       applyTitleBarOverlayColor(win, color)
     }
   })
@@ -112,8 +119,7 @@ export function registerWindowHandlers(ctx: IpcContext): void {
 
   // 重启应用
   ipcMain.handle('app:relaunch', () => {
-    app.relaunch()
-    app.quit()
+    return requestExit('restart').then(() => {})
   })
 
   // 获取远程配置（支持 JSON 和纯文本/Markdown）
@@ -236,7 +242,7 @@ export function registerWindowHandlers(ctx: IpcContext): void {
 
     try {
       setConfigField('desktop.ui_scale', String(parsed.data))
-      win.webContents.setZoomFactor(parsed.data)
+      getWindow()?.webContents.setZoomFactor(parsed.data)
       appLogger.info('window', `Desktop UI scale changed to ${parsed.data}`)
       return { success: true }
     } catch (error) {
@@ -272,6 +278,8 @@ export function registerWindowHandlers(ctx: IpcContext): void {
 
   // 模拟更新弹窗（仅开发模式使用）
   ipcMain.on('simulate-update', () => {
+    const win = getWindow()
+    if (!win) return
     if (!app.isPackaged) {
       simulateUpdateDialog(win)
     }

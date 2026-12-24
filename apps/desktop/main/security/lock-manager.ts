@@ -44,7 +44,7 @@ let storedPasswordHash: PasswordHash | null = null
 let unlockAttempts: UnlockAttemptState = { ...DEFAULT_UNLOCK_ATTEMPTS }
 let idleTimer: ReturnType<typeof setInterval> | null = null
 let isTransitioning = false
-let mainWindowRef: BrowserWindow | null = null
+let getMainWindow: (() => BrowserWindow | null) | undefined
 
 function getSettingsDir(): string {
   return getPathProvider().getSettingsDir()
@@ -195,13 +195,14 @@ function isEnabled(): boolean {
 }
 
 function notifyLockState(): void {
+  const mainWindowRef = getMainWindow?.()
   if (mainWindowRef && !mainWindowRef.isDestroyed()) {
     mainWindowRef.webContents.send('app-lock-state-changed', lockState === 'locked')
   }
 }
 
-export function initLockManager(mainWindow: BrowserWindow): void {
-  mainWindowRef = mainWindow
+export function initLockManager(resolveWindow: () => BrowserWindow | null): void {
+  getMainWindow = resolveWindow
   lockState = 'unlocked'
   isTransitioning = false
   unlockAttempts = { ...DEFAULT_UNLOCK_ATTEMPTS }
@@ -455,6 +456,6 @@ function stopIdleTimer(): void {
 
 export function cleanupLockManager(): void {
   stopIdleTimer()
-  mainWindowRef = null
+  getMainWindow = undefined
   logger.info('App lock manager cleaned up')
 }

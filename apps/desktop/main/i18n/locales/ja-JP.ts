@@ -12,6 +12,11 @@ export default {
     error: 'エラー',
   },
 
+  exit: {
+    waitMessage: 'データを書き込んでいます。完了を待って続行しますか？',
+    wait: '完了を待つ',
+    failed: 'すべてのリソースが安全に閉じられたか確認できません。ChatLab を再度開いてデータを確認してください。',
+  },
   windowsTray: {
     quitApp: 'ChatLab を終了',
     showApp: 'ChatLab を表示',
@@ -19,6 +24,8 @@ export default {
 
   // ===== P0: アップデートダイアログ =====
   update: {
+    installFailed: 'アップデートをインストールできませんでした。ChatLab を再起動するか終了してください。',
+    restart: '再起動',
     newVersionTitle: '新バージョン v{{version}} が見つかりました',
     newVersionMessage: '新バージョン v{{version}} が見つかりました',
     newVersionDetail: '今すぐダウンロードしてインストールしますか？',

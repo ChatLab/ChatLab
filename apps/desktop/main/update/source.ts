@@ -8,6 +8,10 @@ type UpdateSource = 'github' | 'r2'
 
 let currentSource: UpdateSource = 'r2'
 let hasTriedFallback = false
+let fallbackTimer: ReturnType<typeof setTimeout> | undefined
+export function cancelUpdateFallback() {
+  clearTimeout(fallbackTimer)
+}
 
 export function configureUpdateProxy(): void {
   const proxyUrl = getActiveProxyUrl()
@@ -36,7 +40,7 @@ export function handleUpdateError(error: Error): void {
   logger.info('[Update] R2 mirror failed, trying GitHub fallback...')
   switchToGitHubUpdateSource()
 
-  setTimeout(() => {
+  fallbackTimer = setTimeout(() => {
     autoUpdater.checkForUpdates().catch((retryError) => {
       logger.error(`[Update] GitHub fallback check also failed: ${retryError}`)
     })

@@ -64,7 +64,7 @@ afterEach(() => lockManager.cleanupLockManager())
 after(() => fs.rmSync(root, { recursive: true, force: true }))
 
 async function enableAppLock(pin = '1234'): Promise<void> {
-  lockManager.initLockManager(mainWindow as never)
+  lockManager.initLockManager(() => mainWindow as never)
   assert.deepEqual(await lockManager.setPassword(pin), { success: true })
 }
 
@@ -76,7 +76,7 @@ test('desktop app lock normalizes stale config and persists the canonical passwo
   )
   fs.writeFileSync(path.join(settingsDir, '.app-lock-flag'), 'stale', 'utf-8')
 
-  lockManager.initLockManager(mainWindow as never)
+  lockManager.initLockManager(() => mainWindow as never)
   assert.deepEqual(lockManager.getLockConfig(), {
     enabled: false,
     idleTimeoutMinutes: 0,
@@ -110,6 +110,8 @@ test('desktop app lock persists failed-attempt cooldown across restarts', async 
       wrongPassword: true,
     })
   }
+  mainWindow = new FakeMainWindow()
+  assert.equal(lockManager.getLockState(), 'locked')
   const blockedResult = await lockManager.unlockApp('0000')
   assert.equal(blockedResult.error, 'too-many-attempts')
   assert.equal(blockedResult.wrongPassword, true)
@@ -124,13 +126,13 @@ test('desktop app lock persists failed-attempt cooldown across restarts', async 
   assert.ok(blockedFlag.cooldownUntil > Date.now())
 
   lockManager.cleanupLockManager()
-  lockManager.initLockManager(mainWindow as never)
+  lockManager.initLockManager(() => mainWindow as never)
   assert.equal((await lockManager.unlockApp('1234')).error, 'too-many-attempts')
 
   blockedFlag.cooldownUntil = Date.now() - 1
   fs.writeFileSync(flagPath, JSON.stringify(blockedFlag), 'utf-8')
   lockManager.cleanupLockManager()
-  lockManager.initLockManager(mainWindow as never)
+  lockManager.initLockManager(() => mainWindow as never)
   assert.deepEqual(await lockManager.unlockApp('1234'), { success: true })
   assert.deepEqual(mainWindow.sentMessages.slice(-2), [
     ['app-lock-state-changed', true],
@@ -167,7 +169,7 @@ test('desktop app lock applies idle and startup locking independently', async ()
   assert.deepEqual(await lockManager.unlockApp('1234'), { success: true })
   assert.equal(lockManager.updateLockConfig({ lockOnStartup: true }).success, true)
   lockManager.cleanupLockManager()
-  lockManager.initLockManager(mainWindow as never)
+  lockManager.initLockManager(() => mainWindow as never)
   assert.equal(lockManager.getLockState(), 'locked')
   assert.deepEqual(await lockManager.unlockApp('1234'), { success: true })
 })

@@ -43,8 +43,8 @@ export const useSettingsStore = defineStore(
     })
     const defaultSessionTab = computed(() => uiConfig.value.default_session_tab)
     let earlyEdits: Set<keyof UiConfig | 'locale'> | undefined = new Set()
-    let saveConfig: ((patch: Partial<UiConfig>) => void) | undefined
-    let saveLocale: ((lang: LocaleType) => void) | undefined
+    let saveConfig: ReturnType<typeof createPreferenceWriter<Partial<UiConfig>>> | undefined
+    let saveLocale: ReturnType<typeof createPreferenceWriter<LocaleType>> | undefined
     let requestedLocale: LocaleType | undefined
 
     function bindPresentationSaves(service: PreferencesAdapter, onUnsaved: (retry: () => void) => void) {
@@ -66,6 +66,11 @@ export const useSettingsStore = defineStore(
           onUnsaved(retry)
         }
       )
+    }
+
+    async function flushPresentationSaves() {
+      const results = await Promise.all([saveConfig?.flush(), saveLocale?.flush()])
+      return !results.includes(false)
     }
 
     // Hydration has no persistence side effects. A late bootstrap must respect earlier edits.
@@ -196,6 +201,7 @@ export const useSettingsStore = defineStore(
       uiConfig,
       setUiConfig,
       bindPresentationSaves,
+      flushPresentationSaves,
       applyPresentation,
       defaultSessionTab,
       insightCardTheme,

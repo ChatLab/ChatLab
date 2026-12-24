@@ -9,6 +9,7 @@ import Sidebar from '@/components/common/Sidebar.vue'
 import { StartupLoading, UiButton, UiIcon } from '@/components/UI'
 import { useSessionStore } from '@/stores/session'
 import { useLayoutStore } from '@/stores/layout'
+import { flushBackendPreferences } from '@/plugins/backendPersist'
 import { useSettingsStore } from '@/stores/settings'
 import { useLLMStore } from '@/stores/llm'
 import { useAuthStore } from '@/stores/auth'
@@ -182,6 +183,11 @@ async function initializeApp() {
   initError.value = null
   presentationWarning.value = false
   try {
+    if (IS_ELECTRON) {
+      const ep = await window.internalApi?.getEndpoint().catch(() => null)
+      if (!ep?.baseUrl || !ep.token) throw new Error(t('common.desktopApiUnavailable'))
+      configureHttpClient({ baseUrl: ep.baseUrl + '/_web', token: ep.token })
+    }
     if (!PLATFORM_CAPABILITIES.usesBrowserRuntime) {
       let presentationPromise: Promise<PresentationPreferences> | undefined
       let presentationInitialized = false
@@ -379,6 +385,16 @@ useWindowsTitleBarOverlay([
   () => layoutStore.sidePanelOpen,
 ])
 
+let stopExitListener: (() => void) | undefined
+if (IS_ELECTRON) {
+  watch(
+    () => isStartupCoverHidden.value && isApplicationInteractive.value,
+    (ready) => {
+      window.internalApi?.setInteractive(ready)
+    }
+  )
+}
+
 onMounted(async () => {
   // 同步原生 modal 在异步锁屏就绪前保持底层文档 inert；chunk 加载失败时不会自动放行。
   syncBootstrapMask(bootstrapDialogRef.value)
@@ -394,11 +410,10 @@ onMounted(async () => {
   }
 
   if (IS_ELECTRON) {
-    // Electron: get Internal API Server endpoint from preload
-    const ep = await window.internalApi?.getEndpoint()
-    if (ep) {
-      configureHttpClient({ baseUrl: `${ep.baseUrl}/_web`, token: ep.token })
-    }
+    stopExitListener = window.internalApi?.onPrepareExit(async () => {
+      const saved = await Promise.all([flushBackendPreferences(), settingsStore.flushPresentationSaves()])
+      return saved.every(Boolean)
+    })
   } else if (PLATFORM_CAPABILITIES.usesCliWebHttp) {
     // CLI Web: use relative paths + dynamic token from auth store
     let redirectingTo401 = false
@@ -422,6 +437,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  stopExitListener?.()
   window.removeEventListener('keydown', handleGlobalKeydown)
   unlistenPullResult?.()
   unlistenPullResult = null

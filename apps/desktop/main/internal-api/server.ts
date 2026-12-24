@@ -17,7 +17,7 @@ export interface InternalEndpoint {
   token: string
 }
 
-export async function startInternalServer(ctx: HttpRouteContext) {
+export async function startInternalServer(ctx: HttpRouteContext, isClosing: () => boolean) {
   const token = `int_${randomBytes(32).toString('hex')}`
   const newServer = createApiServer({
     onUnhandledError: (request, error) => {
@@ -33,6 +33,11 @@ export async function startInternalServer(ctx: HttpRouteContext) {
       devOrigin: process.env.ELECTRON_RENDERER_URL || 'http://localhost:13100',
     })
 
+    newServer.addHook('onRequest', async (request, reply) => {
+      if (isClosing() && !request.url.startsWith('/_web/preferences') && request.url !== '/_web/ai/agent/abort') {
+        return reply.code(503).send({ error: 'Desktop is closing' })
+      }
+    })
     registerSharedRoutes(newServer, ctx, {
       requireAi: true,
       nodePlugins: [annualSummaryNodePlugin, timeInvestmentNodePlugin],

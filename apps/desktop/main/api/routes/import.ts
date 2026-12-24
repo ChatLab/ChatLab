@@ -14,7 +14,7 @@
 import { getRouteTasks } from '@openchatlab/http-routes/rest'
 
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
-import { BrowserWindow } from 'electron'
+import { getMainWindow } from '../../window/main-window'
 import * as fs from 'fs'
 import * as path from 'path'
 import * as crypto from 'crypto'
@@ -92,10 +92,7 @@ function cleanupTempFile(filePath: string): void {
 
 function notifySessionListChanged(): void {
   try {
-    const wins = BrowserWindow.getAllWindows()
-    for (const win of wins) {
-      win.webContents.send('api:importCompleted')
-    }
+    getMainWindow()?.webContents.send('api:importCompleted')
   } catch {
     // ignore
   }
