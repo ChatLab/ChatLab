@@ -17,6 +17,7 @@ import {
   CURRENT_SCHEMA_VERSION,
   getSchemaVersion,
 } from '@openchatlab/core'
+import { isDataDirImportActive } from './import/import-lock'
 import { openBetterSqliteDatabase } from './better-sqlite3-adapter'
 import { deleteSessionCache } from './cache/session-cache'
 import {
@@ -74,6 +75,45 @@ class NotChatLabSessionError extends Error {
 }
 
 export class DatabaseManager {
+  private readonly analyses = new Set<() => string | undefined>()
+
+  trackAnalysis(work: Promise<unknown>, currentSession: () => string | undefined): void {
+    this.analyses.add(currentSession)
+    const release = () => this.analyses.delete(currentSession)
+    void work.then(release, release)
+  }
+
+  private readonly deleting = new Set<string>()
+
+  isSessionDeleting(sessionId: string): boolean {
+    return this.deleting.has(sessionId)
+  }
+
+  private assertSessionAvailable(sessionId: string): void {
+    if (this.deleting.has(sessionId))
+      throw Object.assign(new Error('Session deletion in progress'), { statusCode: 409 })
+  }
+
+  beginSessionDeletion(sessionId: string): () => void {
+    this.assertSessionAvailable(sessionId)
+    this.deleting.add(sessionId)
+    return () => this.deleting.delete(sessionId)
+  }
+
+  assertSessionIdle(sessionId: string, checkTopics: boolean): void {
+    if (isDataDirImportActive(this.pathProvider.getUserDataDir())) {
+      throw Object.assign(new Error('Import in progress'), { statusCode: 409 })
+    }
+    if ([...this.analyses].some((current) => current() === sessionId)) {
+      throw Object.assign(new Error('Analysis in progress'), { statusCode: 409 })
+    }
+    if (checkTopics) this.assertTopicsIdle(sessionId)
+  }
+
+  private assertTopicsIdle(sessionId: string): void {
+    assertSessionChatTopicsIdle(this.pathProvider.getUserDataDir(), sessionId, { nativeBinding: this.nativeBinding })
+  }
+
   private cache = new Map<string, DatabaseAdapter>()
   private nativeBinding?: string
   private runtime: RuntimeIdentity | null
@@ -94,6 +134,7 @@ export class DatabaseManager {
    * Open a session DB (read-only by default, cached).
    */
   open(sessionId: string, options?: { readonly?: boolean }): DatabaseAdapter | null {
+    this.assertSessionAvailable(sessionId)
     this.assertCompatible()
 
     if (this.cache.has(sessionId)) {
@@ -199,6 +240,7 @@ export class DatabaseManager {
    * Normal WAL coordination may create/update -wal or -shm sidecars.
    */
   openMcpReadonly(sessionId: string): DatabaseAdapter | null {
+    this.assertSessionAvailable(sessionId)
     this.assertCompatible()
     const dbPath = this.resolveMcpSessionPath(sessionId)
     if (!dbPath) return null
@@ -249,6 +291,7 @@ export class DatabaseManager {
    * Falls back to `open(id, { readonly: false })` if migration is unnecessary.
    */
   openWritable(sessionId: string): DatabaseAdapter | null {
+    this.assertSessionAvailable(sessionId)
     this.assertCompatible()
 
     const existing = this.cache.get(sessionId)
@@ -378,6 +421,7 @@ export class DatabaseManager {
   }
 
   openRawSessionDatabase(sessionId: string, options: OpenRawSessionDatabaseOptions = {}): DatabaseAdapter {
+    this.assertSessionAvailable(sessionId)
     this.assertCompatible()
 
     const dbPath = this.getDbPath(sessionId)
@@ -417,20 +461,24 @@ export class DatabaseManager {
    * 删除一个会话在本地留下的完整文件集合。
    * SQLite WAL 模式会产生 sidecar 文件，前端查询还会写 JSON 缓存；只删主库会让列表和后续同步读到脏状态。
    */
-  deleteSessionDatabaseFiles(sessionId: string): boolean {
-    assertSessionChatTopicsIdle(this.pathProvider.getUserDataDir(), sessionId, { nativeBinding: this.nativeBinding })
+  deleteSessionDatabaseFiles(sessionId: string, onCleanupError?: (error: unknown) => void): boolean {
+    this.assertTopicsIdle(sessionId)
     this.close(sessionId)
 
     const dbPath = this.getDbPath(sessionId)
     const existed = ['', '-wal', '-shm'].some((suffix) => fs.existsSync(dbPath + suffix))
-    if (fs.existsSync(dbPath)) fs.unlinkSync(dbPath)
+    try {
+      fs.unlinkSync(dbPath)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
 
     for (const suffix of ['-wal', '-shm']) {
       try {
         const filePath = dbPath + suffix
         if (fs.existsSync(filePath)) fs.unlinkSync(filePath)
-      } catch {
-        /* ignore cleanup failures */
+      } catch (error) {
+        onCleanupError?.(error)
       }
     }
 
@@ -438,14 +486,19 @@ export class DatabaseManager {
     // the original filesystem error and can retry without losing paid topic snapshots or other cached results.
     deleteSessionChatTopics(this.pathProvider.getUserDataDir(), sessionId, { nativeBinding: this.nativeBinding })
     const cacheDir = this.pathProvider.getCacheDir()
-    deleteSessionCache(sessionId, cacheDir)
-    deleteSessionCache(sessionId, path.join(cacheDir, 'query'))
-    deleteSessionCache(sessionId, getContactsFactsCacheDir(this.pathProvider.getUserDataDir()))
-    deleteSessionCache(sessionId, getGlobalInsightFactsCacheDir(this.pathProvider.getUserDataDir()))
-    deleteAnnualSummarySnapshots(getGlobalInsightDir(this.pathProvider.getUserDataDir()))
-    deleteSessionCache(sessionId, getTimeInvestmentFactsCacheDir(this.pathProvider.getUserDataDir()))
-    deleteTimeInvestmentSnapshots(getTimeInvestmentDir(this.pathProvider.getUserDataDir()))
-    deleteSessionCache(sessionId, getPeopleRelationshipsFactsCacheDir(this.pathProvider.getUserDataDir()))
+    const userDataDir = this.pathProvider.getUserDataDir()
+    for (const dir of [
+      cacheDir,
+      path.join(cacheDir, 'query'),
+      getContactsFactsCacheDir(userDataDir),
+      getGlobalInsightFactsCacheDir(userDataDir),
+      getTimeInvestmentFactsCacheDir(userDataDir),
+      getPeopleRelationshipsFactsCacheDir(userDataDir),
+    ]) {
+      deleteSessionCache(sessionId, dir, onCleanupError)
+    }
+    deleteAnnualSummarySnapshots(getGlobalInsightDir(userDataDir), onCleanupError)
+    deleteTimeInvestmentSnapshots(getTimeInvestmentDir(userDataDir), onCleanupError)
     return existed
   }
 

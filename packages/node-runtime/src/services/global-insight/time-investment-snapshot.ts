@@ -51,13 +51,14 @@ export function cleanupTimeInvestmentSnapshotTempFiles(snapshotDir: string): voi
   }
 }
 
-export function deleteTimeInvestmentSnapshots(snapshotDir: string): void {
+export function deleteTimeInvestmentSnapshots(snapshotDir: string, onError?: (error: unknown) => void): void {
   if (!fs.existsSync(snapshotDir)) return
   for (const name of fs.readdirSync(snapshotDir)) {
     if (!name.startsWith('time-investment-') && !name.startsWith('time-investment.')) continue
     try {
       fs.rmSync(path.join(snapshotDir, name), { force: true })
     } catch (error) {
+      onError?.(error)
       appLogger.warn('global-insight', 'failed to remove time investment snapshot', error)
     }
   }

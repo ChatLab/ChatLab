@@ -200,6 +200,18 @@ test('explicit build indexes an enabled session to completion and reports status
   assert.ok(status.coverage > 0)
 })
 
+test('rebuilding a reused session id replaces evidence from the previous content', async (t) => {
+  const { service, db } = setup(t)
+  await enableAndBuild(service)
+  assert.ok((await service.searchForTool(SESSION_ID, '项目排期')).text.includes('项目排期'))
+  db.exec("UPDATE message SET content = 'New discussion about travel plans'")
+  service.rebuild(SESSION_ID)
+  await service.whenIdle()
+  const result = await service.searchForTool(SESSION_ID, 'travel plans')
+  assert.ok(result.text.includes('travel plans'))
+  assert.ok(!result.text.includes('项目排期'))
+})
+
 test('enable only marks a session enabled without starting a build', async (t) => {
   const { service } = setup(t, { embedDelayMs: 25 })
 

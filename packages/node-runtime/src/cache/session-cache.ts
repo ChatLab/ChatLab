@@ -77,12 +77,12 @@ export function invalidateCache(sessionId: string, cacheDir: string, key?: strin
   }
 }
 
-export function deleteSessionCache(sessionId: string, cacheDir: string): void {
+export function deleteSessionCache(sessionId: string, cacheDir: string, onError?: (error: unknown) => void): void {
   const cachePath = getCachePath(sessionId, cacheDir)
   try {
     if (fs.existsSync(cachePath)) fs.unlinkSync(cachePath)
-  } catch {
-    // Ignore
+  } catch (error) {
+    onError?.(error)
   }
 }
 

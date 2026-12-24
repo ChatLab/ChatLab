@@ -231,6 +231,7 @@ class DefaultContactsService implements ContactsService {
         }
       },
     })
+    this.deps.adapter.trackAnalysis?.(promise, () => this.task.currentSessionId)
     this.inFlight = { id: taskId, signature, promise, abortController }
 
     promise

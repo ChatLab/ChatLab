@@ -50,6 +50,18 @@ function isProcessRunning(pid: number): boolean {
   }
 }
 
+// Observing an import must never take over its lock or turn it into a deletion lock.
+export function isDataDirImportActive(userDataDir: string): boolean {
+  const lockPath = path.join(userDataDir, IMPORT_LOCK_FILENAME)
+  const owner = parseOwner(lockPath)
+  if (owner) return isProcessRunning(owner.pid)
+  try {
+    return Date.now() - fs.statSync(lockPath).mtimeMs < 5_000
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ENOENT'
+  }
+}
+
 function removeStaleLock(lockPath: string): boolean {
   const owner = parseOwner(lockPath)
   if (owner) {

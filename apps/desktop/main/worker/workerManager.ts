@@ -36,6 +36,7 @@ import {
   isRestartableReadOnlyRequestType,
 } from './workerTimeoutPolicy'
 
+const deletingSessions = new Set<string>()
 let unconfirmedImport = false
 const unconfirmedMessage = 'Worker exited during import. Restart ChatLab and check the session before retrying.'
 
@@ -50,6 +51,7 @@ const pendingRequests = new Map<
     reject: (error: Error) => void
     timeout?: ReturnType<typeof setTimeout>
     type: string
+    sessionIds: string[]
     restartOnTimeout: boolean
     onProgress?: (progress: ParseProgress) => void // 进度回调
   }
@@ -228,6 +230,15 @@ function sendToWorker<T>(
 ): Promise<T> {
   return new Promise((resolve, reject) => {
     if (unconfirmedImport && isImportWriteRequest(type)) throw new Error(unconfirmedMessage)
+    const target = payload as { sessionId?: string; sessionIds?: string[] } | undefined
+    const sessionIds = target?.sessionIds ?? (target?.sessionId ? [target.sessionId] : [])
+    if (
+      type !== 'closeDatabase' &&
+      deletingSessions.size &&
+      (sessionIds.some((id) => deletingSessions.has(id)) || type === 'getAllSessions' || isImportWriteRequest(type))
+    ) {
+      throw Object.assign(new Error('Session deletion in progress'), { statusCode: 409 })
+    }
     if (!worker) initWorker()
     const requestWorker = worker!
     const id = `req_${++requestIdCounter}`
@@ -242,7 +253,15 @@ function sendToWorker<T>(
             if (restartOnTimeout) terminateWorkerAfterQueryTimeout(type, requestWorker)
           }, timeoutMs)
 
-    pendingRequests.set(id, { type, resolve, reject, timeout, restartOnTimeout, onProgress: options.onProgress })
+    pendingRequests.set(id, {
+      type,
+      sessionIds,
+      resolve,
+      reject,
+      timeout,
+      restartOnTimeout,
+      onProgress: options.onProgress,
+    })
     try {
       requestWorker.postMessage({ id, type, payload })
     } catch (error) {
@@ -414,6 +433,31 @@ export async function getChatOverview(
   summaryCount: number
 } | null> {
   return sendToWorker('getChatOverview', { sessionId, topN })
+}
+
+// Keep queries from reopening a cached SQLite handle between closing it and unlinking the file.
+export async function prepareWorkerSessionDelete(sessionId: string): Promise<() => void> {
+  if (unconfirmedImport) throw Object.assign(new Error(unconfirmedMessage), { statusCode: 409 })
+  if (
+    deletingSessions.has(sessionId) ||
+    [...pendingRequests.values()].some(
+      (pending) =>
+        pending.sessionIds.includes(sessionId) ||
+        pending.type === 'getAllSessions' ||
+        isImportWriteRequest(pending.type)
+    )
+  ) {
+    throw Object.assign(new Error('Session in use'), { statusCode: 409 })
+  }
+  deletingSessions.add(sessionId)
+  const release = () => deletingSessions.delete(sessionId)
+  try {
+    await closeDatabase(sessionId)
+    return release
+  } catch (error) {
+    release()
+    throw error
+  }
 }
 
 export async function closeDatabase(sessionId: string): Promise<void> {

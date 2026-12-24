@@ -8,8 +8,9 @@ export interface RuntimeRouteContext {
   pathProvider: PathProvider
   getVersion: () => string
 
-  /** Close platform-owned database handles before deleting a session. */
-  beforeDeleteSession?: (sessionId: string) => void | Promise<void>
+  isSessionBusy?: (sessionId: string) => boolean
+  /** Close platform-owned handles and optionally hold admission until the deletion completes. */
+  beforeDeleteSession?: (sessionId: string) => void | Promise<void | (() => void)>
 
   runtimeIdentity?: RuntimeIdentity
   /** Native binding path for better-sqlite3 (CLI native copy / Electron-ABI desktop copy). */

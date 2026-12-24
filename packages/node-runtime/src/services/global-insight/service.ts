@@ -150,6 +150,7 @@ class DefaultGlobalInsightService implements GlobalInsightService {
         this.task = { ...this.task, ...progress }
       },
     })
+    this.deps.adapter.trackAnalysis?.(promise, () => this.task.currentSessionId)
     this.inFlight = { id, signature, promise, abortController }
     promise
       .then((snapshot) => this.handleTaskSuccess(id, signature, snapshot))

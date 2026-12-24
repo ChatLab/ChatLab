@@ -137,6 +137,10 @@ export class SemanticIndexWorkerClient implements SemanticIndexRuntime {
     return this.call('remove', [sessionId])
   }
 
+  hasActiveBuild(sessionId: string): boolean {
+    return this.hasUnknownActiveBuild || this.activeBuildSessionIds.has(sessionId)
+  }
+
   async build(sessionId: string): Promise<void> {
     await this.closeTransportForLocalModelProxyChangeIfNeeded()
     this.activeBuildSessionIds.add(sessionId)

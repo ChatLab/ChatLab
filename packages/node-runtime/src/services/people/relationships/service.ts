@@ -213,6 +213,7 @@ class DefaultPeopleRelationshipsService implements PeopleRelationshipsService {
         }
       },
     })
+    this.deps.adapter.trackAnalysis?.(promise, () => this.task.currentSessionId)
     this.inFlight = { id: taskId, signature, promise, abortController }
 
     promise

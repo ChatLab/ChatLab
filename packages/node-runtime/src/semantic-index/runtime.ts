@@ -16,6 +16,7 @@ export type MaybePromise<T> = T | Promise<T>
  * 这样本进程实现和跨 worker RPC 可以共用同一套 HTTP/Agent 入口。
  */
 export interface SemanticIndexRuntime {
+  hasActiveBuild?(sessionId: string): boolean
   getConfig(): MaybePromise<SemanticIndexConfig>
   setConfig(config: SemanticIndexConfigInput, options?: { apiKey?: string }): MaybePromise<SemanticIndexConfig>
   getModelStatus(): MaybePromise<SemanticIndexModelStatus>

@@ -132,6 +132,7 @@ class DefaultTimeInvestmentService implements TimeInvestmentService {
         this.task = { ...this.task, ...progress }
       },
     })
+    this.deps.adapter.trackAnalysis?.(promise, () => this.task.currentSessionId)
     this.inFlight = { id, promise, abortController }
     promise
       .then((snapshot) => this.handleTaskSuccess(id, signature, snapshot))

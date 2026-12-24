@@ -143,7 +143,7 @@ function createWebTransport(): ApiTransport {
     const resp = await fetchWithAuth(url, options)
     if (!resp.ok) {
       const body = await resp.json().catch(() => ({}))
-      const errorBody = body as { error?: unknown }
+      const errorBody = body as { error?: unknown; partial?: boolean }
       const errorMessage =
         typeof errorBody.error === 'string'
           ? errorBody.error
@@ -153,7 +153,7 @@ function createWebTransport(): ApiTransport {
               typeof errorBody.error.message === 'string'
             ? errorBody.error.message
             : `HTTP ${resp.status}`
-      throw new Error(errorMessage)
+      throw Object.assign(new Error(errorMessage), { status: resp.status, partial: errorBody.partial })
     }
     return resp.json()
   }
@@ -397,16 +397,19 @@ export const useApiServerStore = defineStore('apiServer', () => {
     }
   }
 
-  async function deleteDataSource(id: string) {
+  type RemovalResult = 'success' | 'busy' | 'failed' | 'partial'
+
+  async function deleteDataSource(id: string): Promise<RemovalResult> {
     try {
       const ok = await transport.deleteDataSource(id)
       if (ok) {
         dataSources.value = dataSources.value.filter((s) => s.id !== id)
       }
-      return ok
+      return ok ? 'success' : 'failed'
     } catch (err) {
+      if ((err as { status?: number }).status === 409) return 'busy'
       console.error('[ApiServerStore] Failed to delete data source:', err)
-      return false
+      return 'failed'
     }
   }
 
@@ -496,18 +499,23 @@ export const useApiServerStore = defineStore('apiServer', () => {
     }
   }
 
-  async function removeImportSession(sourceId: string, sessionId: string, deleteData?: boolean) {
+  async function removeImportSession(
+    sourceId: string,
+    sessionId: string,
+    deleteData?: boolean
+  ): Promise<RemovalResult> {
+    let result: RemovalResult = 'success'
     try {
-      const ok = await transport.removeImportSession(sourceId, sessionId, deleteData)
-      if (ok) {
-        await fetchDataSources()
-        if (deleteData) useSessionStore().loadSessions()
-      }
-      return ok
+      if (!(await transport.removeImportSession(sourceId, sessionId, deleteData))) return 'failed'
     } catch (err) {
+      const response = err as { status?: number; partial?: boolean }
+      if (response.status === 409) return 'busy'
       console.error('[ApiServerStore] Failed to remove import session:', err)
-      return false
+      if (!response.partial) return 'failed'
+      result = 'partial'
     }
+    await Promise.all([fetchDataSources(), deleteData && useSessionStore().loadSessions()])
+    return result
   }
 
   // ==================== 同步 ====================

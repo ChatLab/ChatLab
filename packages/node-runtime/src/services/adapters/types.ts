@@ -14,10 +14,13 @@ export interface SessionRuntimeAdapter {
   openReadonly(sessionId: string): DatabaseAdapter | null
   openWritable(sessionId: string): DatabaseAdapter | null
   closeSession(sessionId: string): void
+  trackAnalysis?(work: Promise<unknown>, currentSession: () => string | undefined): void
+  beginSessionDeletion?(sessionId: string): () => void
+  assertSessionIdle?(sessionId: string, checkTopics: boolean): void
   getDbPath(sessionId: string): string
 
   /** Delete the session database files and cache. Returns false if not found. */
-  deleteSessionFile(sessionId: string): boolean
+  deleteSessionFile(sessionId: string, onCleanupError?: (error: unknown) => void): boolean
 
   /** Open readonly, throw 404 if not found. */
   ensureReadonly(sessionId: string): DatabaseAdapter
