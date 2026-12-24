@@ -12,68 +12,108 @@ interface SyncSourceState {
   sessions: SyncSessionState[]
 }
 
+export interface SyncResultChange {
+  sourceId: string
+  session: SyncSessionState
+  previous?: SyncSessionState
+}
+
 export interface SyncResultPollerOptions {
   loadDataSources: () => Promise<SyncSourceState[]>
-  onResult: () => void | Promise<void>
+  onResult: (changes: SyncResultChange[]) => void | Promise<void>
   intervalMs?: number
   schedule?: (callback: () => void, intervalMs: number) => unknown
   cancelSchedule?: (timer: unknown) => void
 }
 
-function buildSessionStateMap(sources: SyncSourceState[]): Map<string, string> {
-  const states = new Map<string, string>()
-  for (const source of sources) {
-    for (const session of source.sessions) {
-      states.set(
-        `${source.id}:${session.id}`,
-        JSON.stringify([session.targetSessionId, session.lastPullAt, session.lastStatus, session.lastError, session.lastNewMessages])
-      )
-    }
-  }
-  return states
+function changed(previous: SyncSessionState | undefined, session: SyncSessionState) {
+  return (
+    !previous ||
+    previous.lastStatus !== session.lastStatus ||
+    previous.lastPullAt !== session.lastPullAt ||
+    previous.lastNewMessages !== session.lastNewMessages ||
+    previous.targetSessionId !== session.targetSessionId ||
+    previous.lastError !== session.lastError
+  )
 }
 
-/**
- * CLI Web 没有 Electron IPC 推送，因此通过持久化的订阅状态检测后台同步完成。
- * 不依赖短暂的 progress 记录，浏览器后台节流后恢复也能发现遗漏的完成事件。
- */
-export function createSyncResultPoller(options: SyncResultPollerOptions): () => void {
+// A source outage may only change status and error, leaving the previous message count intact.
+// A failed pull can also have committed earlier pages without advancing its cursor.
+export function getSyncWrites(changes: SyncResultChange[]) {
+  const targets = new Set<string>()
+  let unknownTarget = false
+  for (const { session, previous } of changes) {
+    if (session.lastNewMessages <= 0) continue
+    const target = session.targetSessionId.trim()
+    const wrote =
+      !previous ||
+      previous.lastStatus === 'idle' ||
+      previous.lastNewMessages !== session.lastNewMessages ||
+      session.lastPullAt > previous.lastPullAt ||
+      (target && target !== previous.targetSessionId) ||
+      (session.lastStatus === 'success' && previous.lastStatus !== 'success')
+    if (!wrote) continue
+    if (target) targets.add(target)
+    else unknownTarget = true
+  }
+  return { targets: [...targets], unknownTarget }
+}
+
+// Timer ticks and explicit pull completions share one baseline, including connector subscriptions.
+export function createSyncResultPoller(options: SyncResultPollerOptions) {
   const schedule = options.schedule ?? ((callback, intervalMs) => setInterval(callback, intervalMs))
   const cancelSchedule = options.cancelSchedule ?? ((timer) => clearInterval(timer as ReturnType<typeof setInterval>))
-  let previousStates: Map<string, string> | null = null
+  let previousStates: Map<string, SyncSessionState> | undefined
   let stopped = false
-  let polling = false
+  let current: Promise<void> | undefined
+  let queued = false
 
-  const poll = async () => {
-    if (stopped || polling) return
-    polling = true
-    try {
-      const sources = await options.loadDataSources()
-      if (stopped) return
-
-      const nextStates = buildSessionStateMap(sources)
-      if (previousStates) {
-        const completed = sources.some((source) =>
-          source.sessions.some((session) => {
-            const key = `${source.id}:${session.id}`
-            return session.lastStatus !== 'idle' && previousStates?.get(key) !== nextStates.get(key)
-          })
-        )
-        if (completed) await options.onResult()
+  async function poll() {
+    do {
+      queued = false
+      try {
+        const sources = await options.loadDataSources()
+        if (stopped) break
+        const next = new Map<string, SyncSessionState>()
+        const changes: SyncResultChange[] = []
+        for (const source of sources) {
+          for (const session of source.sessions) {
+            const key = JSON.stringify([source.id, session.id])
+            const previous = previousStates?.get(key)
+            next.set(key, { ...session })
+            if (previousStates && session.lastStatus !== 'idle' && changed(previous, session)) {
+              changes.push({ sourceId: source.id, session, previous })
+            }
+          }
+        }
+        if (changes.length) await options.onResult(changes)
+        previousStates = next
+      } catch {
+        // Preserve the last successful baseline across temporary failures.
       }
-      previousStates = nextStates
-    } catch {
-      // 临时请求失败时保留旧基线，下次成功轮询仍可检测期间发生的同步结果。
-    } finally {
-      polling = false
-    }
+    } while (!stopped && queued)
+    current = undefined
   }
 
-  void poll()
-  const timer = schedule(() => void poll(), options.intervalMs ?? 5000)
+  function check() {
+    if (stopped) return Promise.resolve()
+    if (current) queued = true
+    else current = poll()
+    return current
+  }
 
-  return () => {
-    stopped = true
-    cancelSchedule(timer)
+  void check()
+  const timer = schedule(() => {
+    if (!current) void check()
+  }, options.intervalMs ?? 5000)
+  return {
+    check,
+    async ensureBaseline() {
+      if (!previousStates) await (current ?? check())
+    },
+    stop() {
+      stopped = true
+      cancelSchedule(timer)
+    },
   }
 }
