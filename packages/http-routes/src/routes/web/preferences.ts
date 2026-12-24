@@ -7,7 +7,8 @@
 import type { FastifyInstance } from 'fastify'
 import type { RuntimeRouteContext } from '../../context/runtime'
 import type { ServiceRouteContext } from '../../context/services'
-import { PreferencesManager, type Preferences } from '@openchatlab/node-runtime'
+import type { PreferencesPatch } from '@openchatlab/shared-types'
+import { PreferencesManager } from '@openchatlab/node-runtime'
 import { loadConfig, writeConfigField, type UiConfig } from '@openchatlab/config'
 
 type PreferencesRouteContext = Pick<RuntimeRouteContext, 'pathProvider'> &
@@ -17,7 +18,7 @@ export function registerPreferencesRoutes(server: FastifyInstance, ctx: Preferen
   const prefManager = ctx.preferencesManager ?? new PreferencesManager(ctx.pathProvider.getSystemDir())
 
   server.get('/_web/preferences', async () => {
-    return prefManager.load()
+    return prefManager.loadStrict()
   })
 
   server.get('/_web/preferences/bootstrap', async () => {
@@ -28,7 +29,7 @@ export function registerPreferencesRoutes(server: FastifyInstance, ctx: Preferen
     }
   })
 
-  server.patch<{ Body: Partial<Preferences> }>('/_web/preferences', async (request) => {
+  server.patch<{ Body: PreferencesPatch }>('/_web/preferences', async (request) => {
     return prefManager.save(request.body)
   })
 

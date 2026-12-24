@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import dayjs from 'dayjs'
 import 'dayjs/locale/zh-cn'
 import 'dayjs/locale/zh-tw'
@@ -61,14 +61,33 @@ export const useSettingsStore = defineStore(
     /**
      * 确保脱敏规则已初始化（首次使用或升级时通过 IPC 从主进程获取）
      */
-    async function ensureDesensitizeRules() {
-      const plainRules = JSON.parse(JSON.stringify(aiPreprocessConfig.value.desensitizeRules))
-      aiPreprocessConfig.value.desensitizeRules = await useAIService().mergeDesensitizeRules(
-        plainRules,
-        locale.value,
-        aiPreprocessConfig.value.desensitizeBuiltinRuleOverrides ?? {}
+    async function ensureDesensitizeRules(): Promise<void> {
+      const config = aiPreprocessConfig.value
+      const language = locale.value
+      const overrides = config.desensitizeBuiltinRuleOverrides
+      const merged = await useAIService().mergeDesensitizeRules(
+        JSON.parse(JSON.stringify(config.desensitizeRules)),
+        language,
+        { ...overrides }
       )
+      if (
+        config !== aiPreprocessConfig.value ||
+        language !== locale.value ||
+        overrides !== config.desensitizeBuiltinRuleOverrides
+      ) {
+        return ensureDesensitizeRules()
+      }
+      // Custom rules can be added or removed while the localized built-ins load.
+      config.desensitizeRules = [
+        ...merged.filter((rule) => rule.builtin),
+        ...config.desensitizeRules.filter((rule) => !rule.builtin),
+      ]
     }
+
+    watch(aiPreprocessConfig, (_, previous) => {
+      // Late hydration replaces the configuration with its persisted, custom-only rules.
+      if (previous.desensitizeRules.some((rule) => rule.builtin)) void ensureDesensitizeRules()
+    })
 
     /**
      * 切换语言

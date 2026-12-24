@@ -1421,6 +1421,12 @@ export interface Preferences {
   ownerExcludedSessionIds: string[]
 }
 
+/** Partial updates preserve sibling settings. Arrays and explicit override tables are complete values. */
+export type PreferencesPatch = Omit<Partial<Preferences>, 'aiGlobalSettings' | 'wordFilter'> & {
+  aiGlobalSettings?: Partial<AIGlobalSettings>
+  wordFilter?: Partial<Preferences['wordFilter']>
+}
+
 export interface UiConfig {
   default_session_tab: 'insights' | 'ai-chat' | 'memory'
   session_gap_threshold: number

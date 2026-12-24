@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useColorMode, useMediaQuery } from '@vueuse/core'
 import { storeToRefs } from 'pinia'
 import { useRoute } from 'vue-router'
+import { useToast } from '@/composables/useToast'
 import { useI18n } from 'vue-i18n'
 import Sidebar from '@/components/common/Sidebar.vue'
 import { initializeAppRuntime } from '@/bootstrap/app-initialization'
@@ -19,6 +20,12 @@ import { PLATFORM_CAPABILITIES } from '@/utils/platform-capabilities'
 import WebSettingsModal from './components/settings/WebSettingsModal.vue'
 
 const { t } = useI18n()
+const toast = useToast()
+const onUnsaved = (retry: () => void) =>
+  toast.fail(t('common.saveFailed'), {
+    actions: [{ label: t('common.retry'), onClick: retry }],
+    duration: 6000,
+  })
 const route = useRoute()
 const sessionStore = useSessionStore()
 const settingsStore = useSettingsStore()
@@ -62,7 +69,7 @@ async function initializeApp() {
       capabilities: PLATFORM_CAPABILITIES,
       initializeServices: () => initServices(),
       checkBrowserCapabilities: () => useBrowserRuntimeService().checkCapabilities(),
-      initializePreferences: () => initPreferencesSync(),
+      initializePreferences: () => initPreferencesSync({ onUnsaved }),
       initializeLocale: () => settingsStore.initLocale(),
       loadSessions: () => sessionStore.loadSessions({ throwOnError: true }),
     })

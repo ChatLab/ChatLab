@@ -32,10 +32,6 @@ function memberDisplayName(member: MemberWithAliases): string {
   return member.groupNickname || member.accountName || member.platformId
 }
 
-function isExcluded(preferences: PreferencesManager, sessionId: string): boolean {
-  return preferences.load().ownerExcludedSessionIds.includes(sessionId)
-}
-
 /**
  * Try to apply the stored platform owner profile to one session.
  * Writes meta.owner_id only on a unique (exact or name) match.
@@ -58,11 +54,12 @@ export function tryApplyOwnerProfile(
     clearOwnerExclusions(preferences, [sessionId])
     return { applied: false, ownerId: meta.ownerId, reason: 'already_set', excluded: false }
   }
-  if (isExcluded(preferences, sessionId)) {
+  const prefs = preferences.loadStrict()
+  if (prefs.ownerExcludedSessionIds.includes(sessionId)) {
     return { applied: false, reason: 'excluded', excluded: true }
   }
 
-  const profile = preferences.load().ownerProfilesByPlatform[meta.platform]
+  const profile = prefs.ownerProfilesByPlatform[meta.platform]
   if (!profile) {
     return { applied: false, reason: 'no_profile', excluded: false }
   }
@@ -102,9 +99,9 @@ export function setOwnerAndApplyProfile(
     throw Object.assign(new Error(`Member not found in session: ${ownerPlatformId}`), { statusCode: 400 })
   }
 
+  const prefs = preferences.loadStrict()
   coreUpdateSessionOwnerId(db, ownerPlatformId)
 
-  const prefs = preferences.load()
   const existing = prefs.ownerProfilesByPlatform[meta.platform]
   const baseNames = existing && existing.platformId === ownerPlatformId ? existing.confirmedNames : []
   const profile: OwnerProfile = {
@@ -176,7 +173,7 @@ function applyProfileToOtherSessions(
  * owner-dependent insights and automatic owner profile application.
  */
 export function excludeOwnerSession(preferences: PreferencesManager, sessionId: string): void {
-  const prefs = preferences.load()
+  const prefs = preferences.loadStrict()
   if (prefs.ownerExcludedSessionIds.includes(sessionId)) return
   preferences.save({
     ownerExcludedSessionIds: [...prefs.ownerExcludedSessionIds, sessionId],

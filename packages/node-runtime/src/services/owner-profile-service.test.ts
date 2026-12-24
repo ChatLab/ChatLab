@@ -121,6 +121,15 @@ class TestEnv {
   }
 }
 
+test('unreadable owner preferences prevent applying a profile to any session', (t) => {
+  const env = new TestEnv()
+  t.after(() => env.cleanup())
+  for (const id of ['s1', 's2']) env.seed({ id, platform: 'whatsapp', members: [{ platformId: 'Alice' }] })
+  fs.writeFileSync(env.preferences.getFilePath(), '{broken')
+  assert.throws(() => setOwnerAndApplyProfile(env.adapter, env.preferences, 's1', 'Alice'))
+  for (const id of ['s1', 's2']) assert.equal(env.ownerOf(id), null)
+})
+
 test('setOwnerAndApplyProfile writes owner, saves platform profile and merges names', (t) => {
   const env = new TestEnv()
   t.after(() => env.cleanup())

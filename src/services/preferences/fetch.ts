@@ -1,5 +1,5 @@
 import { get, patch } from '../utils/http'
-import type { PreferencesAdapter, Preferences, PresentationPreferences, UiConfig } from './types'
+import type { PreferencesAdapter, Preferences, PreferencesPatch, PresentationPreferences, UiConfig } from './types'
 
 export class FetchPreferencesAdapter implements PreferencesAdapter {
   getPresentationPreferences(): Promise<PresentationPreferences> {
@@ -10,7 +10,7 @@ export class FetchPreferencesAdapter implements PreferencesAdapter {
     return get<Preferences>('/preferences')
   }
 
-  savePreferences(partial: Partial<Preferences>): Promise<{ success: boolean; error?: string }> {
+  savePreferences(partial: PreferencesPatch): Promise<{ success: boolean; error?: string }> {
     return patch<{ success: boolean; error?: string }>('/preferences', partial)
   }
 

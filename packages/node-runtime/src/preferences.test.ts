@@ -13,6 +13,21 @@ function readPreferencesFile(systemDir: string): any {
   return JSON.parse(readFileSync(join(systemDir, 'preferences.json'), 'utf-8'))
 }
 
+test('refuses to overwrite unreadable preferences and recovers in the same process', (t) => {
+  const dir = createTempSystemDir()
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const manager = new PreferencesManager(dir)
+  const file = manager.getFilePath()
+  writeFileSync(file, '{invalid')
+  assert.deepEqual(manager.load().pinnedSessionIds, [])
+  assert.equal(manager.save({ pinnedSessionIds: ['p'] }).success, false)
+  assert.equal(readFileSync(file, 'utf8'), '{invalid')
+  writeFileSync(file, JSON.stringify({ customKeywordTemplates: [{ id: 't', name: 'saved', keywords: [] }] }))
+  assert.equal(manager.load().customKeywordTemplates[0]?.id, 't')
+  assert.equal(manager.save({ pinnedSessionIds: ['p'] }).success, true)
+  assert.equal(readPreferencesFile(dir).customKeywordTemplates[0].id, 't')
+})
+
 test('migrates dismissed owner prompts to owner insight exclusions', () => {
   const systemDir = createTempSystemDir()
   try {

@@ -10,6 +10,7 @@ import * as path from 'path'
 import { DESENSITIZE_RULES_SCHEMA_VERSION } from './ai/preprocessor'
 import type {
   Preferences,
+  PreferencesPatch,
   AIGlobalSettings,
   AIPreprocessConfig,
   WordFilterScheme,
@@ -77,32 +78,46 @@ export class PreferencesManager {
     this.filePath = path.join(systemDir, 'preferences.json')
   }
 
+  /** Best-effort display reads must never seed a later write with fallback data. */
   load(): Preferences {
-    if (this.cache) return this.cache
-
     try {
-      if (fs.existsSync(this.filePath)) {
-        const raw = fs.readFileSync(this.filePath, 'utf-8')
-        const parsed = JSON.parse(raw) as LegacyPreferences
-        const desensitizeMigration = this.migrateLegacyDesensitizeRules(parsed, raw)
-        const ownerMigration = this.migrateLegacyOwnerExclusions(desensitizeMigration.preferences)
-        this.cache = this.mergeDefaults(ownerMigration.preferences)
-        if (desensitizeMigration.changed || ownerMigration.changed) {
-          this.writePreferences(this.cache)
-        }
-        return this.cache
-      }
-    } catch (err) {
-      console.warn('[Preferences] Failed to load preferences.json:', err)
+      return this.loadStrict()
+    } catch {
+      console.warn('[Preferences] Failed to load preferences.json')
+      return structuredClone(DEFAULTS)
     }
-
-    this.cache = { ...DEFAULTS }
-    return this.cache
   }
 
-  save(partial: Partial<Preferences>): { success: boolean; error?: string } {
+  loadStrict(): Preferences {
+    if (this.cache) return this.cache
+
+    let raw: string
     try {
-      const current = this.load()
+      raw = fs.readFileSync(this.filePath, 'utf-8')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return structuredClone(DEFAULTS)
+      throw error
+    }
+
+    // Avoid including preference contents from a JSON parse error in an HTTP response.
+    let parsed: LegacyPreferences
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      throw new Error('Invalid preferences.json')
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid preferences.json')
+    const desensitizeMigration = this.migrateLegacyDesensitizeRules(parsed, raw)
+    const ownerMigration = this.migrateLegacyOwnerExclusions(desensitizeMigration.preferences)
+    const prefs = this.mergeDefaults(ownerMigration.preferences)
+    if (desensitizeMigration.changed || ownerMigration.changed) this.writePreferences(prefs)
+    this.cache = prefs
+    return prefs
+  }
+
+  save(partial: PreferencesPatch): { success: boolean; error?: string } {
+    try {
+      const current = this.loadStrict()
       const merged = this.deepMerge(
         current as unknown as Record<string, unknown>,
         partial as unknown as Record<string, unknown>
@@ -112,9 +127,9 @@ export class PreferencesManager {
         mergedAiPreprocessConfig.desensitizeBuiltinRuleOverrides =
           partial.aiPreprocessConfig?.desensitizeBuiltinRuleOverrides
       }
-      this.cache = this.mergeDefaults(merged as unknown as Partial<Preferences>)
-
-      this.writePreferences(this.cache)
+      const prefs = this.mergeDefaults(merged as unknown as Partial<Preferences>)
+      this.writePreferences(prefs)
+      this.cache = prefs
       return { success: true }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)

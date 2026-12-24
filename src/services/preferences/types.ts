@@ -7,6 +7,7 @@
 
 export type {
   Preferences,
+  PreferencesPatch,
   AIGlobalSettings,
   AIPreprocessConfig,
   WordFilterScheme,
@@ -15,7 +16,7 @@ export type {
   UiConfig,
 } from '@openchatlab/shared-types'
 
-import type { Preferences, UiConfig } from '@openchatlab/shared-types'
+import type { Preferences, PreferencesPatch, UiConfig } from '@openchatlab/shared-types'
 
 export interface PresentationPreferences {
   locale: string
@@ -25,7 +26,7 @@ export interface PresentationPreferences {
 export interface PreferencesAdapter {
   getPresentationPreferences(): Promise<PresentationPreferences>
   getPreferences(): Promise<Preferences>
-  savePreferences(partial: Partial<Preferences>): Promise<{ success: boolean; error?: string }>
+  savePreferences(partial: PreferencesPatch): Promise<{ success: boolean; error?: string }>
   getUiConfig(): Promise<UiConfig>
   saveUiConfig(partial: Partial<UiConfig>): Promise<{ success: boolean; error?: string }>
   getLocale(): Promise<string>
