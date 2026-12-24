@@ -293,6 +293,42 @@ test('restores the latest valid AI chat without leaking stale navigation state',
     }
   )
 
+  for (const stop of [false, true]) {
+    const creating = Promise.withResolvers<void>()
+    const created = Promise.withResolvers<ReturnType<typeof makeConversation>>()
+    t.mock.method(
+      aiService,
+      'createAIChat',
+      () => {
+        creating.resolve()
+        return created.promise
+      },
+      { times: 1 }
+    )
+    agentStreamRun = () => ({
+      requestId: 'agent',
+      promise: Promise.resolve({ success: true, result: { content: 'ok', toolsUsed: [], toolRounds: 0 } }),
+    })
+    store.startNewAIChat(first.chatKey)
+    const sending = store.sendMessage(first.chatKey, 'New draft')
+    await creating.promise
+    await store.loadAIChat(first.chatKey, 'chat-one')
+    assert.equal(store.isDisplayedChatGenerating(first.chatKey), false)
+    assert.equal(store.startNewAIChat(first.chatKey), false)
+    assert.equal(store.startNewAIChat(second.chatKey, 'Other draft'), true)
+    if (stop) {
+      assert.equal(await store.stopActiveTask(), true)
+      assert.equal(store.startNewAIChat(first.chatKey, 'New after stop'), true)
+    }
+    created.resolve(makeConversation('chat-created'))
+    const outcome = await sending
+    assert.equal(outcome.success, !stop)
+    assert.equal(second.state.messages[0]?.content, 'Other draft')
+    assert.equal(first.state.currentAIChatId, stop ? null : 'chat-one')
+    assert.equal(first.state.messages[0]?.content, stop ? 'New after stop' : 'Saved answer for chat-one')
+    assert.equal(store.activeTask, null)
+  }
+
   const global = store.ensureGlobalState('zh-CN')
   store.activeTask = {
     requestId: 'global-request',

@@ -64,6 +64,9 @@
         "displayTruncated": "Only a truncated version of this historical result was saved; the AI may have seen more content in the original turn."
       },
       "edit": {
+        "failed": "Could not regenerate this reply.",
+        "saveUnknown": "Could not confirm whether the edit was saved. Reload the conversation before continuing.",
+        "usagePending": "Edit saved. Token usage has not refreshed yet.",
         "tooltip": "Edit and regenerate",
         "submit": "Send"
       },

@@ -141,7 +141,11 @@ interface AIChatBuffer {
   messages: ChatMessage[]
   assistantId: string | null
   loaded: boolean
-  sessionTokenUsage?: TokenUsage
+  sessionTokenUsage: TokenUsage
+  currentToolStatus: ToolStatus | null
+  toolsUsedInCurrentRound: string[]
+  agentStatus: AgentRuntimeStatus | null
+  editNotice: 'saveUnknown' | 'usagePending' | 'failed' | null
 }
 
 export interface AIChatSessionState {
@@ -151,14 +155,15 @@ export interface AIChatSessionState {
   chatType: 'group' | 'private'
   locale: string
   timeFilter?: { startTs: number; endTs: number }
-  selectedAssistantId: string | null
-  messages: ChatMessage[]
+  readonly selectedAssistantId: string | null
+  readonly messages: ChatMessage[]
+  readonly editNotice: AIChatBuffer['editNotice']
   isAIThinking: boolean
   currentAIChatId: string | null
-  currentToolStatus: ToolStatus | null
-  toolsUsedInCurrentRound: string[]
-  sessionTokenUsage: TokenUsage
-  agentStatus: AgentRuntimeStatus | null
+  readonly currentToolStatus: ToolStatus | null
+  readonly toolsUsedInCurrentRound: string[]
+  readonly sessionTokenUsage: TokenUsage
+  readonly agentStatus: AgentRuntimeStatus | null
   ownerInfo?: OwnerInfo
   ownerInfoInitialized: boolean
   isAborted: boolean
@@ -274,6 +279,11 @@ function createAIChatBuffer(assistantId: string | null = null): AIChatBuffer {
     messages: [],
     assistantId,
     loaded: false,
+    sessionTokenUsage: createEmptyTokenUsage(),
+    currentToolStatus: null,
+    toolsUsedInCurrentRound: [],
+    agentStatus: null,
+    editNotice: null,
   }
 }
 
@@ -286,14 +296,29 @@ function createSessionState(params: EnsureAIChatSessionParams): AIChatSessionSta
     chatType: params.chatType,
     locale: params.locale,
     timeFilter: params.timeFilter,
-    selectedAssistantId: null,
-    messages: draftBuffer.messages,
     isAIThinking: false,
     currentAIChatId: null,
-    currentToolStatus: null,
-    toolsUsedInCurrentRound: [],
-    sessionTokenUsage: createEmptyTokenUsage(),
-    agentStatus: null,
+    get selectedAssistantId() {
+      return displayedBuffer(this).assistantId
+    },
+    get messages() {
+      return displayedBuffer(this).messages
+    },
+    get sessionTokenUsage() {
+      return displayedBuffer(this).sessionTokenUsage
+    },
+    get currentToolStatus() {
+      return displayedBuffer(this).currentToolStatus
+    },
+    get toolsUsedInCurrentRound() {
+      return displayedBuffer(this).toolsUsedInCurrentRound
+    },
+    get agentStatus() {
+      return displayedBuffer(this).agentStatus
+    },
+    get editNotice() {
+      return displayedBuffer(this).editNotice
+    },
     ownerInfo: undefined,
     ownerInfoInitialized: false,
     isAborted: false,
@@ -307,6 +332,10 @@ function createSessionState(params: EnsureAIChatSessionParams): AIChatSessionSta
 
 function getDisplayedBufferKey(state: AIChatSessionState): string {
   return state.currentAIChatId ?? DRAFT_AI_CHAT_KEY
+}
+
+function displayedBuffer(state: AIChatSessionState): AIChatBuffer {
+  return state.aiChatBuffers[getDisplayedBufferKey(state)]
 }
 
 export const useAIChatStore = defineStore('aiChatRuntime', () => {
@@ -389,36 +418,14 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
     return state.aiChatBuffers[bufferKey]
   }
 
-  /**
-   * 将当前 UI 绑定到某个 conversation buffer。
-   * 这里只切换显示，不会影响后台正在推理的 buffer。
-   */
-  function bindDisplayedBuffer(state: AIChatSessionState, bufferKey: string): void {
-    // 保存当前对话的 token 使用量
-    const currentKey = state.currentAIChatId ?? DRAFT_AI_CHAT_KEY
-    const currentBuffer = state.aiChatBuffers[currentKey]
-    if (currentBuffer) {
-      currentBuffer.sessionTokenUsage = { ...state.sessionTokenUsage }
-    }
-
-    const buffer = getOrCreateBuffer(state, bufferKey)
-    state.currentAIChatId = bufferKey === DRAFT_AI_CHAT_KEY ? null : bufferKey
-    state.messages = buffer.messages
-    state.selectedAssistantId = buffer.assistantId
-    state.sessionTokenUsage = buffer.sessionTokenUsage ? { ...buffer.sessionTokenUsage } : createEmptyTokenUsage()
-    state.agentStatus = null
+  function isDisplayedChatGenerating(chatKey: string) {
+    const state = getSessionState(chatKey)
+    const task = activeTask.value
+    return !!state?.isAIThinking && task?.chatKey === chatKey && task.aiChatId === state.currentAIChatId
   }
 
-  function renameBufferKey(state: AIChatSessionState, fromKey: string, toKey: string): AIChatBuffer {
-    const buffer = getOrCreateBuffer(state, fromKey)
-    state.aiChatBuffers[toKey] = buffer
-    if (fromKey !== toKey) {
-      delete state.aiChatBuffers[fromKey]
-    }
-    if (state.currentAIChatId === null && fromKey === DRAFT_AI_CHAT_KEY) {
-      state.currentAIChatId = toKey
-    }
-    return buffer
+  function bindDisplayedBuffer(state: AIChatSessionState, bufferKey: string): void {
+    state.currentAIChatId = bufferKey === DRAFT_AI_CHAT_KEY ? null : bufferKey
   }
 
   function applySessionAssistantSelection(chatKey: string): void {
@@ -491,41 +498,45 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
     }
   }
 
-  function clearActiveTask(chatKey: string, requestId?: string): void {
-    if (!activeTask.value) return
-    if (activeTask.value.chatKey !== chatKey) return
-    if (requestId && activeTask.value.requestId !== requestId) return
-    activeTask.value = null
+  function finishTask(state: AIChatSessionState, target: AIChatBuffer, requestId: string) {
+    if (state.currentRequestId !== requestId) return
+    state.isAIThinking = false
+    target.currentToolStatus = null
+    state.isAborted = false
+    state.currentRequestId = ''
+    state.currentAgentRequestId = ''
+    if (activeTask.value?.requestId === requestId) activeTask.value = null
   }
 
-  /**
-   * 会话创建成功后，把后台任务绑定到真实 aiChatId。
-   * 单独抽成 helper，避免在长 async 流程里触发异常的类型缩窄。
-   */
-  function updateActiveTaskAIChatId(chatKey: string, aiChatId: string): void {
-    if (!activeTask.value) return
-    if (activeTask.value.chatKey !== chatKey) return
-    activeTask.value.aiChatId = aiChatId
+  function bindCreatedChat(state: AIChatSessionState, target: AIChatBuffer, requestId: string, id: string) {
+    const task = activeTask.value
+    if (task?.requestId !== requestId || state.aiChatBuffers[DRAFT_AI_CHAT_KEY] !== target) return false
+    const displayed = displayedBuffer(state) === target
+    state.aiChatBuffers[id] = target
+    if (displayed) state.currentAIChatId = id
+    delete state.aiChatBuffers[DRAFT_AI_CHAT_KEY]
+    task.aiChatId = id
+    return true
   }
 
-  function buildFallbackAgentStatus(state: AIChatSessionState): AgentRuntimeStatus {
+  function buildFallbackAgentStatus(buffer: AIChatBuffer): AgentRuntimeStatus {
     return {
       phase: 'preparing',
       round: 0,
-      toolsUsed: state.toolsUsedInCurrentRound.length,
+      toolsUsed: buffer.toolsUsedInCurrentRound.length,
       contextTokens: 0,
-      totalUsage: { ...state.sessionTokenUsage },
+      totalUsage: { ...buffer.sessionTokenUsage },
       updatedAt: Date.now(),
     }
   }
 
   function setAgentPhase(
-    state: AIChatSessionState,
+    buffer: AIChatBuffer,
     phase: AgentRuntimeStatus['phase'],
     extra?: Partial<AgentRuntimeStatus>
   ): void {
-    const base = state.agentStatus ? { ...state.agentStatus } : buildFallbackAgentStatus(state)
-    state.agentStatus = {
+    const base = buffer.agentStatus ? { ...buffer.agentStatus } : buildFallbackAgentStatus(buffer)
+    buffer.agentStatus = {
       ...base,
       ...extra,
       phase,
@@ -539,7 +550,6 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
 
     const buffer = getOrCreateBuffer(state, getDisplayedBufferKey(state), assistantId)
     buffer.assistantId = assistantId
-    state.selectedAssistantId = assistantId
     assistantStore.selectAssistant(assistantId)
     return true
   }
@@ -572,6 +582,16 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
         buffer.messages.splice(0, buffer.messages.length, ...history.map((msg) => toRuntimeMessage(msg)))
         buffer.sessionTokenUsage = toTokenUsage(tokenUsage)
         buffer.loaded = true
+        buffer.editNotice = null
+      } else if (buffer.editNotice === 'usagePending') {
+        const usage = await useAIService()
+          .getAIChatTokenUsage(aiChatId)
+          .catch(() => null)
+        if (!isLatestAIChatSelection(chatKey, selectionGeneration)) return false
+        if (usage && buffer.editNotice === 'usagePending') {
+          buffer.sessionTokenUsage = toTokenUsage(usage)
+          buffer.editNotice = null
+        }
       }
 
       if (!isLatestAIChatSelection(chatKey, selectionGeneration)) return false
@@ -667,13 +687,6 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
     const draftBuffer = createAIChatBuffer(state.selectedAssistantId)
     state.aiChatBuffers[DRAFT_AI_CHAT_KEY] = draftBuffer
     bindDisplayedBuffer(state, DRAFT_AI_CHAT_KEY)
-    state.currentToolStatus = null
-    state.toolsUsedInCurrentRound = []
-    state.sessionTokenUsage = createEmptyTokenUsage()
-    state.agentStatus = null
-    state.isAborted = false
-    state.currentRequestId = ''
-    state.currentAgentRequestId = ''
 
     if (welcomeMessage) {
       draftBuffer.messages.push({
@@ -1012,7 +1025,8 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
     const changedMemoryIds = new Set<string>()
     let memoryProvenanceToken: string | null = null
 
-    targetBuffer.assistantId = state.selectedAssistantId
+    if (targetBuffer.editNotice === 'saveUnknown') return { success: false, reason: 'error' }
+    if (targetBuffer.editNotice === 'failed') targetBuffer.editNotice = null
     targetBuffer.loaded = true
 
     setActiveTaskMeta(chatKey, content, thisRequestId, resolvedAIChatId)
@@ -1033,9 +1047,9 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
     const currentEntityRefs = (options?.entityRefs ?? []).map((ref) => ({ ...ref }))
 
     state.isAIThinking = true
-    state.currentToolStatus = null
-    state.toolsUsedInCurrentRound = []
-    state.agentStatus = null
+    targetBuffer.currentToolStatus = null
+    targetBuffer.toolsUsedInCurrentRound = []
+    targetBuffer.agentStatus = null
     state.isAborted = false
     state.currentRequestId = thisRequestId
     state.currentAgentRequestId = ''
@@ -1043,12 +1057,10 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
     try {
       const hasConfig = await useLLMService().hasConfig()
       if (state.isAborted) {
-        clearActiveTask(chatKey, thisRequestId)
         return { success: false, reason: 'aborted' }
       }
 
       if (state.currentRequestId !== thisRequestId) {
-        clearActiveTask(chatKey, thisRequestId)
         return { success: false, reason: 'busy', activeTask: activeTask.value }
       }
 
@@ -1059,7 +1071,7 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
           content: '⚠️ 请先配置 AI 服务。点击左下角「设置」按钮前往「模型配置Tab」进行配置。',
           timestamp: Date.now(),
         })
-        clearActiveTask(chatKey, thisRequestId)
+
         return { success: false, reason: 'no_config' }
       }
 
@@ -1157,21 +1169,21 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
         if (state.isAborted) {
           settleProcessDuration()
           updateAIMessage({ isStreaming: false })
-          clearActiveTask(chatKey, thisRequestId)
+
           return { success: false, reason: 'aborted' }
         }
 
         if (state.currentRequestId !== thisRequestId) {
           settleProcessDuration()
           updateAIMessage({ isStreaming: false })
-          clearActiveTask(chatKey, thisRequestId)
+
           return { success: false, reason: 'busy', activeTask: activeTask.value }
         }
 
         resolvedAIChatId = conversation.id
-        renameBufferKey(state, DRAFT_AI_CHAT_KEY, conversation.id)
+        if (!bindCreatedChat(state, targetBuffer, thisRequestId, conversation.id))
+          return { success: false, reason: 'aborted' }
         targetBuffer.assistantId = currentAssistantId
-        updateActiveTaskAIChatId(chatKey, conversation.id)
       }
 
       const context = {
@@ -1222,7 +1234,7 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
           switch (chunk.type) {
             case 'content':
               if (chunk.content) {
-                state.currentToolStatus = toolLifecycle.current()
+                targetBuffer.currentToolStatus = toolLifecycle.current()
                 appendTextToBlocks(chunk.content)
               }
               break
@@ -1238,11 +1250,11 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
             case 'tool_start':
               if (chunk.toolName) {
                 const toolParams = chunk.toolParams as Record<string, unknown> | undefined
-                state.currentToolStatus = toolLifecycle.start({
+                targetBuffer.currentToolStatus = toolLifecycle.start({
                   name: chunk.toolName,
                   toolCallId: chunk.toolCallId,
                 })
-                state.toolsUsedInCurrentRound.push(chunk.toolName)
+                targetBuffer.toolsUsedInCurrentRound.push(chunk.toolName)
                 if (isRenderOnlyTool(chunk.toolName)) {
                   addRenderOnlyToolPendingBlock(chunk.toolName, toolParams, chunk.toolCallId)
                 } else {
@@ -1254,7 +1266,7 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
             case 'tool_update':
               flushPendingText()
               if (chunk.toolName && chunk.toolProgress) {
-                state.currentToolStatus = toolLifecycle.update({
+                targetBuffer.currentToolStatus = toolLifecycle.update({
                   name: chunk.toolName,
                   toolCallId: chunk.toolCallId,
                   progress: chunk.toolProgress,
@@ -1285,9 +1297,9 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
                   }
                 }
                 const toolFailed = renderOnlyError !== null || chunk.toolIsError === true
-                if (state.currentToolStatus?.name === chunk.toolName) {
-                  state.currentToolStatus = {
-                    ...state.currentToolStatus,
+                if (targetBuffer.currentToolStatus?.name === chunk.toolName) {
+                  targetBuffer.currentToolStatus = {
+                    ...targetBuffer.currentToolStatus,
                     status: toolFailed ? 'error' : 'done',
                   }
                 }
@@ -1300,7 +1312,7 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
                     isError: chunk.toolIsError,
                   })
                 }
-                state.currentToolStatus = toolLifecycle.finish({
+                targetBuffer.currentToolStatus = toolLifecycle.finish({
                   name: chunk.toolName,
                   toolCallId: chunk.toolCallId,
                   status: toolFailed ? 'error' : 'done',
@@ -1336,8 +1348,11 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
 
             case 'status':
               flushPendingText()
-              if (chunk.status && (!state.agentStatus || chunk.status.updatedAt >= state.agentStatus.updatedAt)) {
-                state.agentStatus = chunk.status
+              if (
+                chunk.status &&
+                (!targetBuffer.agentStatus || chunk.status.updatedAt >= targetBuffer.agentStatus.updatedAt)
+              ) {
+                targetBuffer.agentStatus = chunk.status
               }
               break
 
@@ -1360,20 +1375,20 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
             case 'done':
               settleProcessDuration()
               toolLifecycle.clear()
-              state.currentToolStatus = null
+              targetBuffer.currentToolStatus = null
               if (!hasStreamError) updatePlanBlockStatus('done')
               if (chunk.usage) {
                 lastDoneUsage = { ...chunk.usage }
-                state.sessionTokenUsage = {
-                  promptTokens: state.sessionTokenUsage.promptTokens + chunk.usage.promptTokens,
-                  completionTokens: state.sessionTokenUsage.completionTokens + chunk.usage.completionTokens,
-                  totalTokens: state.sessionTokenUsage.totalTokens + chunk.usage.totalTokens,
-                  cacheReadTokens: state.sessionTokenUsage.cacheReadTokens + chunk.usage.cacheReadTokens,
-                  cacheWriteTokens: state.sessionTokenUsage.cacheWriteTokens + chunk.usage.cacheWriteTokens,
+                targetBuffer.sessionTokenUsage = {
+                  promptTokens: targetBuffer.sessionTokenUsage.promptTokens + chunk.usage.promptTokens,
+                  completionTokens: targetBuffer.sessionTokenUsage.completionTokens + chunk.usage.completionTokens,
+                  totalTokens: targetBuffer.sessionTokenUsage.totalTokens + chunk.usage.totalTokens,
+                  cacheReadTokens: targetBuffer.sessionTokenUsage.cacheReadTokens + chunk.usage.cacheReadTokens,
+                  cacheWriteTokens: targetBuffer.sessionTokenUsage.cacheWriteTokens + chunk.usage.cacheWriteTokens,
                 }
               }
               setAgentPhase(
-                state,
+                targetBuffer,
                 hasStreamError ? 'error' : 'completed',
                 chunk.usage ? { totalUsage: chunk.usage } : undefined
               )
@@ -1383,13 +1398,13 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
               settleProcessDuration()
               removePlanDraftsFromBlocks()
               updatePlanBlockStatus('skipped')
-              if (state.currentToolStatus) {
-                state.currentToolStatus = {
-                  ...state.currentToolStatus,
+              if (targetBuffer.currentToolStatus) {
+                targetBuffer.currentToolStatus = {
+                  ...targetBuffer.currentToolStatus,
                   status: 'error',
                 }
-                updateToolBlockStatus(state.currentToolStatus.name, 'error', {
-                  toolCallId: state.currentToolStatus.toolCallId,
+                updateToolBlockStatus(targetBuffer.currentToolStatus.name, 'error', {
+                  toolCallId: targetBuffer.currentToolStatus.toolCallId,
                 })
               }
               toolLifecycle.clear()
@@ -1402,14 +1417,13 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
                 })
                 updateAIMessage({ contentBlocks: [...blocks], isStreaming: false })
               }
-              setAgentPhase(state, 'error')
+              setAgentPhase(targetBuffer, 'error')
               break
           }
         }
       )
 
       state.currentAgentRequestId = agentReqId
-      setActiveTaskMeta(chatKey, content, agentReqId, resolvedAIChatId)
 
       const result = await agentPromise
       if (state.isAborted) {
@@ -1418,7 +1432,6 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
       flushPendingText()
 
       if (thisRequestId !== state.currentRequestId) {
-        clearActiveTask(chatKey, agentReqId)
         return { success: false, reason: 'busy', activeTask: activeTask.value }
       }
 
@@ -1448,7 +1461,7 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
           isStreaming: false,
         }
       } else if (!hasStreamError) {
-        setAgentPhase(state, 'error')
+        setAgentPhase(targetBuffer, 'error')
         const blocks = targetBuffer.messages[aiMessageIndex].contentBlocks || []
         blocks.push({
           type: 'error',
@@ -1495,7 +1508,7 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
       return result.success ? { success: true } : { success: false, reason: 'error' }
     } catch (error) {
       console.error('[AI] 处理失败：', error)
-      state.agentStatus = null
+      targetBuffer.agentStatus = null
 
       const lastMessage = targetBuffer.messages[targetBuffer.messages.length - 1]
       if (lastMessage && lastMessage.role === 'assistant') {
@@ -1528,12 +1541,7 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
 
       return { success: false, reason: 'error' }
     } finally {
-      state.isAIThinking = false
-      state.currentToolStatus = null
-      state.isAborted = false
-      state.currentRequestId = ''
-      state.currentAgentRequestId = ''
-      clearActiveTask(chatKey)
+      finishTask(state, targetBuffer, thisRequestId)
     }
   }
 
@@ -1703,12 +1711,14 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
     if (!hasReplaceableTail) {
       return { success: false, reason: 'error' }
     }
-    return editLatestRound(chatKey, state, targetBuffer, editIndex, originalMessage, content)
+    if (targetBuffer.editNotice === 'saveUnknown') return { success: false, reason: 'error' }
+    return editLatestRound(chatKey, state, state.currentAIChatId, targetBuffer, editIndex, originalMessage, content)
   }
 
   async function editLatestRound(
     chatKey: string,
     state: AIChatSessionState,
+    targetAIChatId: string,
     targetBuffer: AIChatBuffer,
     editIndex: number,
     originalMessage: ChatMessage,
@@ -1719,14 +1729,15 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
     let hasStreamError = false
     const toolLifecycle = createToolLifecycleTracker()
 
-    setActiveTaskMeta(chatKey, content, thisRequestId, state.currentAIChatId)
+    setActiveTaskMeta(chatKey, content, thisRequestId, targetAIChatId)
     applySessionAssistantSelection(chatKey)
     void ensureOwnerInfo(chatKey)
 
+    targetBuffer.editNotice = null
     state.isAIThinking = true
-    state.currentToolStatus = null
-    state.toolsUsedInCurrentRound = []
-    state.agentStatus = null
+    targetBuffer.currentToolStatus = null
+    targetBuffer.toolsUsedInCurrentRound = []
+    targetBuffer.agentStatus = null
     state.isAborted = false
     state.currentRequestId = thisRequestId
     state.currentAgentRequestId = ''
@@ -1789,7 +1800,8 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
       const hasConfig = await useLLMService().hasConfig()
       if (!hasConfig) {
         restoreOriginal()
-        clearActiveTask(chatKey, thisRequestId)
+        targetBuffer.editNotice = 'failed'
+
         return { success: false, reason: 'no_config' }
       }
 
@@ -1797,12 +1809,12 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
       const currentMentionedMembers = await resolveMentionedMembersFromContent(state, content)
       if (state.isAborted) {
         restoreOriginal()
-        clearActiveTask(chatKey, thisRequestId)
+
         return { success: false, reason: 'aborted' }
       }
       if (thisRequestId !== state.currentRequestId) {
         restoreOriginal()
-        clearActiveTask(chatKey, thisRequestId)
+
         return { success: false, reason: 'busy', activeTask: activeTask.value }
       }
 
@@ -1810,7 +1822,7 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
       const chartAutoMode = autoSkillEnabled ? (aiGlobalSettings.value.chartAutoMode ?? 'suggest') : 'explicit'
       const context = {
         sessionId: state.sessionId,
-        aiChatId: state.currentAIChatId!,
+        aiChatId: targetAIChatId,
         historyLeafMessageId: originalMessage.parentId ?? null,
         timeFilter: state.timeFilter ? { startTs: state.timeFilter.startTs, endTs: state.timeFilter.endTs } : undefined,
         maxMessagesLimit: aiGlobalSettings.value.maxMessagesPerRequest,
@@ -1832,7 +1844,7 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
         {
           userMessage: content,
           sessionId: state.sessionId,
-          aiChatId: state.currentAIChatId!,
+          aiChatId: targetAIChatId,
           historyLeafMessageId: originalMessage.parentId ?? null,
           timeFilter: context.timeFilter,
           maxMessagesLimit: context.maxMessagesLimit,
@@ -1855,7 +1867,7 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
           if (state.isAborted || thisRequestId !== state.currentRequestId) return
           switch (chunk.type) {
             case 'content':
-              state.currentToolStatus = toolLifecycle.current()
+              targetBuffer.currentToolStatus = toolLifecycle.current()
               appendTextToBlocks(chunk.content || '')
               break
             case 'think':
@@ -1866,11 +1878,11 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
             case 'tool_start':
               if (chunk.toolName) {
                 const toolParams = chunk.toolParams as Record<string, unknown> | undefined
-                state.currentToolStatus = toolLifecycle.start({
+                targetBuffer.currentToolStatus = toolLifecycle.start({
                   name: chunk.toolName,
                   toolCallId: chunk.toolCallId,
                 })
-                state.toolsUsedInCurrentRound.push(chunk.toolName)
+                targetBuffer.toolsUsedInCurrentRound.push(chunk.toolName)
                 if (isRenderOnlyTool(chunk.toolName)) {
                   addRenderOnlyToolPendingBlock(chunk.toolName, toolParams, chunk.toolCallId)
                 } else {
@@ -1881,7 +1893,7 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
             case 'tool_update':
               flushPendingText()
               if (chunk.toolName && chunk.toolProgress) {
-                state.currentToolStatus = toolLifecycle.update({
+                targetBuffer.currentToolStatus = toolLifecycle.update({
                   name: chunk.toolName,
                   toolCallId: chunk.toolCallId,
                   progress: chunk.toolProgress,
@@ -1916,7 +1928,7 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
                     isError: chunk.toolIsError,
                   })
                 }
-                state.currentToolStatus = toolLifecycle.finish({
+                targetBuffer.currentToolStatus = toolLifecycle.finish({
                   name: chunk.toolName,
                   toolCallId: chunk.toolCallId,
                   status: toolFailed ? 'error' : 'done',
@@ -1940,18 +1952,21 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
               break
             case 'status':
               flushPendingText()
-              if (chunk.status && (!state.agentStatus || chunk.status.updatedAt >= state.agentStatus.updatedAt)) {
-                state.agentStatus = chunk.status
+              if (
+                chunk.status &&
+                (!targetBuffer.agentStatus || chunk.status.updatedAt >= targetBuffer.agentStatus.updatedAt)
+              ) {
+                targetBuffer.agentStatus = chunk.status
               }
               break
             case 'done':
               settleProcessDuration()
               toolLifecycle.clear()
-              state.currentToolStatus = null
+              targetBuffer.currentToolStatus = null
               if (!hasStreamError) updatePlanBlockStatus('done')
               if (chunk.usage) lastDoneUsage = { ...chunk.usage }
               setAgentPhase(
-                state,
+                targetBuffer,
                 hasStreamError ? 'error' : 'completed',
                 chunk.usage ? { totalUsage: chunk.usage } : undefined
               )
@@ -1961,16 +1976,16 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
               removePlanDraftsFromBlocks()
               updatePlanBlockStatus('skipped')
               hasStreamError = true
-              if (state.currentToolStatus) {
-                updateToolBlockStatus(state.currentToolStatus.name, 'error', {
-                  toolCallId: state.currentToolStatus.toolCallId,
+              if (targetBuffer.currentToolStatus) {
+                updateToolBlockStatus(targetBuffer.currentToolStatus.name, 'error', {
+                  toolCallId: targetBuffer.currentToolStatus.toolCallId,
                 })
               }
               toolLifecycle.clear()
               const blocks = targetBuffer.messages[aiMessageIndex].contentBlocks || []
               blocks.push({ type: 'error', error: normalizeSerializedError(chunk.error) })
               updateAIMessage({ contentBlocks: [...blocks], isStreaming: false })
-              setAgentPhase(state, 'error')
+              setAgentPhase(targetBuffer, 'error')
               break
             }
           }
@@ -1978,19 +1993,18 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
       )
 
       state.currentAgentRequestId = agentReqId
-      setActiveTaskMeta(chatKey, content, agentReqId, state.currentAIChatId)
 
       const result = await agentPromise
       if (state.isAborted) {
         discardPendingText()
         restoreOriginal()
-        clearActiveTask(chatKey, agentReqId)
+
         return { success: false, reason: 'aborted' }
       }
       flushPendingText()
       if (thisRequestId !== state.currentRequestId) {
         restoreOriginal()
-        clearActiveTask(chatKey, agentReqId)
+
         return { success: false, reason: 'busy', activeTask: activeTask.value }
       }
 
@@ -2001,7 +2015,7 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
           isStreaming: false,
         })
       } else if (!hasStreamError) {
-        setAgentPhase(state, 'error')
+        setAgentPhase(targetBuffer, 'error')
         const blocks = targetBuffer.messages[aiMessageIndex].contentBlocks || []
         blocks.push({ type: 'error', error: normalizeSerializedError(result.error) })
         updateAIMessage({ contentBlocks: [...blocks], isStreaming: false })
@@ -2010,60 +2024,64 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
       // A completed provider stream can be incomplete without invalidating its generated content.
       if (!result.success && !wasTruncated) {
         restoreOriginal()
+        targetBuffer.editNotice = 'failed'
         return { success: false, reason: 'error' }
       }
 
       const serializableContentBlocks = toSerializableContentBlocks(targetBuffer.messages[aiMessageIndex].contentBlocks)
-      const savedAiMsg = await useAIService().replaceLatestMessageRound(state.currentAIChatId!, {
-        userMessageId: originalMessage.id,
-        userContent: content,
-        assistantMessage: {
-          content: targetBuffer.messages[aiMessageIndex].content,
-          contentBlocks: serializableContentBlocks,
-          tokenUsage: lastDoneUsage,
-        },
-      })
-      const processDurationMs = targetBuffer.messages[aiMessageIndex].processDurationMs
-      targetBuffer.messages[aiMessageIndex] = {
-        ...toRuntimeMessage(savedAiMsg),
-        dataSource: targetBuffer.messages[aiMessageIndex].dataSource,
-        processDurationMs,
-        isStreaming: false,
+      const service = useAIService()
+      try {
+        const savedAiMsg = await service.replaceLatestMessageRound(targetAIChatId, {
+          userMessageId: originalMessage.id,
+          userContent: content,
+          assistantMessage: {
+            content: targetBuffer.messages[aiMessageIndex].content,
+            contentBlocks: serializableContentBlocks,
+            tokenUsage: lastDoneUsage,
+          },
+        })
+        const generated = targetBuffer.messages[aiMessageIndex]
+        targetBuffer.messages[aiMessageIndex] = {
+          ...toRuntimeMessage(savedAiMsg),
+          dataSource: generated.dataSource,
+          processDurationMs: generated.processDurationMs,
+          isStreaming: false,
+        }
+      } catch {
+        // A transport error may arrive after the transaction committed. Never replay the edit.
+        try {
+          const history = await service.getMessages(targetAIChatId)
+          const savedUser = history.findLast((message) => message.role === 'user')
+          targetBuffer.messages.splice(0, targetBuffer.messages.length, ...history.map(toRuntimeMessage))
+          if (
+            savedUser?.id !== originalMessage.id ||
+            savedUser.content !== content ||
+            history.at(-1)?.role !== 'assistant'
+          ) {
+            targetBuffer.editNotice = 'failed'
+            return { success: false, reason: 'error' }
+          }
+        } catch {
+          targetBuffer.loaded = false
+          targetBuffer.editNotice = 'saveUnknown'
+          return { success: false, reason: 'error' }
+        }
       }
-      targetBuffer.messages[editIndex] = {
-        ...targetBuffer.messages[editIndex],
-        content,
+      try {
+        targetBuffer.sessionTokenUsage = toTokenUsage(await service.getAIChatTokenUsage(targetAIChatId))
+      } catch {
+        targetBuffer.editNotice = 'usagePending'
       }
-
-      targetBuffer.sessionTokenUsage = toTokenUsage(await useAIService().getAIChatTokenUsage(state.currentAIChatId!))
-      state.sessionTokenUsage = { ...targetBuffer.sessionTokenUsage }
       return result.success ? { success: true } : { success: false, reason: 'error' }
     } catch (error) {
-      if (state.isAborted) {
-        restoreOriginal()
-        return { success: false, reason: 'aborted' }
-      }
+      discardPendingText()
+      restoreOriginal()
+      if (state.isAborted) return { success: false, reason: 'aborted' }
       console.error('[AI] edit and regenerate failed:', error)
-      const blocks = targetBuffer.messages[aiMessageIndex]?.contentBlocks || []
-      blocks.push({
-        type: 'error',
-        error: {
-          name: error instanceof Error ? error.name : null,
-          message: error instanceof Error ? error.message : String(error),
-          stack: error instanceof Error ? (error.stack ?? null) : null,
-        },
-      })
-      if (targetBuffer.messages[aiMessageIndex]) {
-        updateAIMessage({ contentBlocks: [...blocks], isStreaming: false })
-      }
+      targetBuffer.editNotice = 'failed'
       return { success: false, reason: 'error' }
     } finally {
-      state.isAIThinking = false
-      state.currentToolStatus = null
-      state.isAborted = false
-      state.currentRequestId = ''
-      state.currentAgentRequestId = ''
-      clearActiveTask(chatKey)
+      finishTask(state, targetBuffer, thisRequestId)
     }
   }
 
@@ -2073,8 +2091,9 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
 
     state.isAborted = true
     state.isAIThinking = false
-    state.currentToolStatus = null
-    setAgentPhase(state, 'aborted')
+    const target = state.aiChatBuffers[activeTask.value?.aiChatId ?? DRAFT_AI_CHAT_KEY]
+    target.currentToolStatus = null
+    setAgentPhase(target, 'aborted')
 
     if (state.currentAgentRequestId) {
       try {
@@ -2099,6 +2118,7 @@ export const useAIChatStore = defineStore('aiChatRuntime', () => {
     ensureGlobalState,
     getSessionState,
     getActiveTaskState,
+    isDisplayedChatGenerating,
     applySessionAssistantSelection,
     selectAssistantForSession,
     loadAIChat,

@@ -64,6 +64,9 @@
         "displayTruncated": "此历史结果仅保存了截断版本；当前轮 AI 可能看到了更完整的内容。"
       },
       "edit": {
+        "failed": "重新生成失败，请重试。",
+        "saveUnknown": "暂时无法确认编辑是否已保存，请重新加载对话后继续。",
+        "usagePending": "编辑已保存，Token 用量暂未更新。",
         "tooltip": "编辑并重新生成",
         "submit": "发送"
       },
