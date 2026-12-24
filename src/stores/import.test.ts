@@ -381,3 +381,78 @@ test('loss of final confirmation invalidates open views without exposing provisi
   assert.ok(useSessionStore().getSessionDataVersion('other') > 0)
   assert.equal(store.isBusy, false)
 })
+
+test('a merge settles once, keeps its result for navigation and cleans up only its own failed parses', async (t) => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'window', previous)
+    else Reflect.deleteProperty(globalThis, 'window')
+  })
+  const store = await batchStore({})
+  const { useSessionStore } = await import('./session')
+  const sessions = useSessionStore()
+  const cached = new Set(['other client'])
+  const pending = Promise.withResolvers<void>()
+  const outputs: string[] = []
+  const paths = ['first.json', 'second.json']
+  let failed = true
+  const api: Partial<Window['mergeApi']> = {
+    parseFileInfo: async (path) => {
+      if (failed && path === paths[1]) throw Error('invalid file')
+      cached.add(path)
+      return {
+        name: path === paths[0] ? 'Example' : 'Other',
+        messageCount: 2,
+        memberCount: 1,
+        format: 'json',
+        platform: 'example',
+      }
+    },
+    mergeFiles: async (options) => {
+      outputs.push(options.outputName)
+      await pending.promise
+      for (const path of options.filePaths) cached.delete(path)
+      return { success: true, sessionId: 'one' }
+    },
+    clearCache: async (path) => {
+      if (path) cached.delete(path)
+      else cached.clear()
+      return true
+    },
+  }
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { mergeApi: api } })
+  await store.mergeImportFiles(paths)
+  assert.equal(store.isBusy, false)
+  assert.equal(store.merge?.result?.success, false)
+  assert.deepEqual([...cached], ['other client'])
+  assert.equal(sessions.getSessionDataVersion('one'), 0)
+  store.clearMergeImportResult()
+  failed = false
+  const saving = store.mergeImportFiles(paths)
+  await waitForImmediate()
+  assert.equal(store.merge?.stage, 'merging')
+  store.clearMergeImportResult()
+  assert.ok(store.isBusy)
+  await store.mergeImportFiles(paths)
+  assert.equal((await store.importSingle({ path: 'duplicate' })).success, false)
+  pending.resolve()
+  assert.deepEqual(await saving, { success: true, sessionId: 'one' })
+  assert.equal(store.isBusy, false)
+  assert.deepEqual(store.merge?.result, { success: true, sessionId: 'one' })
+  const version = sessions.getSessionDataVersion('one')
+  assert.ok(version > 0)
+  assert.equal(sessions.getSessionDataVersion('other'), 0)
+  store.clearMergeImportResult()
+  assert.equal(store.merge, null)
+  assert.equal(sessions.getSessionDataVersion('one'), version)
+  assert.deepEqual(outputs, ['Example'])
+  assert.deepEqual([...cached], ['other client'])
+
+  api.mergeFiles = async () => ({ success: false, error: 'Could not save' })
+  const failure = await store.mergeImportFiles(paths)
+  assert.equal(store.isBusy, false)
+  assert.deepEqual(failure, { success: false, error: 'Could not save' })
+  assert.deepEqual([...cached], ['other client'])
+  store.clearMergeImportResult()
+  assert.equal(store.merge, null)
+})

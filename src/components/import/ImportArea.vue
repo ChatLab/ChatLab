@@ -10,8 +10,8 @@ import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import { getSessionRoute } from '@/routes/session'
 import { useI18n } from 'vue-i18n'
-import { useImportStore, type SingleImport, type BatchFileInfo } from '@/stores/import'
-import { useSessionStore, type MergeFileInfo } from '@/stores/session'
+import { useImportStore, type SingleImport, type BatchFileInfo, type MergeFileInfo } from '@/stores/import'
+import { useSessionStore } from '@/stores/session'
 import { useImportService, usePlatformService, type ImportResult } from '@/services'
 import { IS_ELECTRON } from '@/utils/platform'
 import { useCacheService } from '@/services/cache/service'
@@ -37,8 +37,42 @@ const importProgress = computed<ImportProgress | null>(
   () => importStore.importProgress ?? (completing.value ? { stage: 'done', progress: 100 } : null)
 )
 const isImporting = computed(() => !!importProgress.value)
-const { isBatchImporting, batchFiles, batchImportCancelled, batchImportResult } = storeToRefs(importStore)
-const { isMergeImporting, mergeFiles, mergeStage, mergeError, mergeResult } = storeToRefs(sessionStore)
+const { isBatchImporting, batchFiles, batchImportCancelled, batchImportResult, merge } = storeToRefs(importStore)
+const mergeFiles = computed(() => merge.value?.files ?? [])
+const mergeResult = computed(() => merge.value?.result)
+
+// Keep fast phases readable without holding the task open or delaying a write.
+const showingParsing = ref(false)
+const showingMerging = ref(false)
+watch(merge, (task, _, cleanup) => {
+  showingParsing.value = !!task && !task.result
+  if (!task || task.result) return
+  const timer = setTimeout(
+    () => {
+      showingParsing.value = false
+    },
+    Math.max(800, 300 * task.files.length)
+  )
+  cleanup(() => clearTimeout(timer))
+})
+watch(
+  () => !showingParsing.value && merge.value?.stage === 'merging',
+  (active, _, cleanup) => {
+    showingMerging.value = active
+    if (!active) return
+    const timer = setTimeout(() => {
+      showingMerging.value = false
+    }, 800)
+    cleanup(() => clearTimeout(timer))
+  }
+)
+const mergeStage = computed(() => {
+  if (mergeResult.value?.success === false) return 'error'
+  if (showingParsing.value) return 'parsing'
+  if (showingMerging.value) return 'merging'
+  return mergeResult.value?.success ? 'done' : merge.value?.stage
+})
+const mergeError = computed(() => (mergeResult.value?.success === false ? translateError(mergeResult.value.error) : ''))
 
 // 聊天选择器状态（多聊天格式通用）
 const showChatSelector = ref(false)
@@ -441,7 +475,7 @@ async function processFilePaths(paths: string[]) {
   }
 
   // 多文件 + 合并导入（调用 store 方法）
-  await sessionStore.mergeImportFiles(paths)
+  await importStore.mergeImportFiles(paths)
 }
 
 // 手动格式选择后的导入处理
@@ -491,16 +525,17 @@ async function handleChatSelect(selectedChats: ChatInfo[]) {
 
 // 关闭合并结果并跳转
 async function handleMergeGoToSession() {
-  if (mergeResult.value?.sessionId) {
+  if (mergeResult.value?.success) {
     const sessionId = mergeResult.value.sessionId
-    sessionStore.clearMergeImportResult()
-    await navigateToSession(sessionId)
+    const request = selection.start()
+    importStore.clearMergeImportResult()
+    await navigateToSession(sessionId, request.isCurrent)
   }
 }
 
 // 关闭合并结果
 function closeMergeResult() {
-  sessionStore.clearMergeImportResult()
+  importStore.clearMergeImportResult()
 }
 
 // 取消批量导入
@@ -674,7 +709,7 @@ const getMergeFileProgressText = (file: MergeFileInfo) =>
 
     <!-- 合并导入进度 -->
     <div
-      v-else-if="isMergeImporting && mergeStage !== 'done'"
+      v-else-if="merge && mergeStage !== 'done'"
       class="w-full max-w-4xl rounded-3xl bg-white/80 px-8 py-6 shadow-elevated ring-1 ring-gray-900/[0.04] backdrop-blur-md dark:bg-card-dark dark:ring-white/[0.06]"
     >
       <!-- 标题 -->
@@ -727,7 +762,7 @@ const getMergeFileProgressText = (file: MergeFileInfo) =>
 
     <!-- 合并导入完成 -->
     <div
-      v-else-if="isMergeImporting && mergeStage === 'done' && mergeResult"
+      v-else-if="mergeResult?.success && mergeStage === 'done'"
       class="w-full max-w-4xl rounded-3xl bg-white/80 px-8 py-6 shadow-elevated ring-1 ring-gray-900/[0.04] backdrop-blur-md dark:bg-card-dark dark:ring-white/[0.06]"
     >
       <div class="flex items-center justify-between">
@@ -922,7 +957,7 @@ const getMergeFileProgressText = (file: MergeFileInfo) =>
 
     <!-- 导入选项 -->
     <div
-      v-if="props.backendFeatures && !isAnyImporting && !batchImportResult"
+      v-if="props.backendFeatures && !isAnyImporting && !batchImportResult && !merge"
       class="flex min-h-6 flex-wrap items-center justify-center gap-4"
     >
       <!-- 选择文件夹 -->

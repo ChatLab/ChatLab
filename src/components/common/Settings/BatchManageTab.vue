@@ -483,7 +483,7 @@ async function executeMerge() {
     await window.mergeApi.cleanupTempExportFiles(tempFiles)
 
     // 7. 刷新会话列表
-    await sessionStore.loadSessions()
+    await sessionStore.refreshSessionData([mergeResult.sessionId])
 
     // 清空选择
     clearSessionSelection()
