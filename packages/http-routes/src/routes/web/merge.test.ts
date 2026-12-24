@@ -53,30 +53,44 @@ test('forwards the session gap threshold when importing merged output', async (t
   writer.finish()
   const handle = mergeSessionCache.store('source.json', tempDbPath)
 
+  const importing = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
   let receivedOptions: Parameters<typeof importMergedSession>[2] | undefined
   const app = Fastify()
   registerMergeRoutes(app, {
     dbManager,
     mergeSessionCache,
     async streamImport(_manager, _filePath, options) {
+      importing.resolve()
+      await release.promise
       receivedOptions = options
       return { sessionId: 'merged-session' }
     },
   })
   await app.ready()
-  t.after(() => app.close())
-
-  const response = await app.inject({
-    method: 'POST',
-    url: '/_web/merge/execute',
-    payload: {
-      handles: [handle],
-      outputName: 'Merged',
-      andImport: true,
-      sessionGapThreshold: 7200,
-      expectedMessageCount: 100,
-    },
+  const pending = app
+    .inject({
+      method: 'POST',
+      url: '/_web/merge/execute',
+      payload: {
+        handles: [handle],
+        outputName: 'Merged',
+        andImport: true,
+        sessionGapThreshold: 7200,
+        expectedMessageCount: 100,
+      },
+    })
+    .then((response) => response)
+  await importing.promise
+  let closed = false
+  const closing = app.close().then(() => {
+    closed = true
   })
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  assert.equal(closed, false)
+  release.resolve()
+  const response = await pending
+  await closing
 
   assert.equal(response.statusCode, 200)
   assert.equal(response.json().sessionId, 'merged-session')

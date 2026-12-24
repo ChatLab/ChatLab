@@ -166,6 +166,27 @@ test('only confirmed local packages can connect, and only chosen subscriptions p
     chats.sessions.map((item) => item.id),
     ['group']
   )
+  // Final shutdown waits for the once route, including a retryable failure, and
+  // removes only its temporary workspace. Existing credentials must still work.
+  const { flowId } = await restored.start(manifest.id)
+  await restored.advance(manifest.id, flowId, { accountKey: 'work' })
+  await restored.advance(manifest.id, flowId, { code: secret })
+  await restored.sessions(manifest.id, flowId, { keyword: 'group' })
+  restored.connect(manifest.id, flowId, ['group'], true, () => undefined)
+  const work = path.join(root, 'plugins-data', manifest.id, flowId)
+  fs.mkdirSync(work, { recursive: true })
+  let done = false
+  const stopping = restored.stopSetup().then(() => {
+    done = true
+  })
+  await delay(0)
+  assert.equal(done, false)
+  assert.ok(fs.existsSync(work))
+  await restored.finishOnce(manifest.id, flowId, false)
+  await stopping
+  assert.equal(fs.existsSync(work), false)
+  assert.ok(fs.readFileSync(file, 'utf8').includes(secret))
+
   assert.equal((await app.inject({ method: 'DELETE', url })).statusCode, 200)
   assert.deepEqual(await list(), [])
   assert.equal((await sources())[0].sessions[0].targetSessionId, target)

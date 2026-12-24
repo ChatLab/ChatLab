@@ -98,7 +98,7 @@ export function initSync(
 
 export async function cleanupSync(): Promise<void> {
   scheduler?.stopAllTimers()
-  await pullEngine?.stopConnectorPulls()
+  await pullEngine?.stop()
   scheduler = undefined
   pullEngine = null
 }

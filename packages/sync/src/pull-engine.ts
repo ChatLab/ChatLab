@@ -234,7 +234,7 @@ export class PullEngine {
   private readonly connector?: ConnectorProvider
   private readonly runs = new Map<PullRun, Promise<PullSessionResult>>()
   private readonly removing = new Map<string, string | undefined>()
-  private stopping = false
+  private stopping?: Promise<void>
   private fetcher: HttpFetcher
   private importer: DataImporter
   private notifier: SyncNotifier
@@ -309,11 +309,22 @@ export class PullEngine {
     }
   }
 
-  stopConnectorPulls() {
-    this.stopping = true
-    const setup = this.connector?.stopSetup?.()
-    const pulls = [...this.runs.keys()].some((run) => run.connector) ? this.cancelConnectorPulls() : undefined
-    return setup || pulls ? Promise.all([setup, pulls]) : undefined
+  stop(): Promise<void> {
+    return (this.stopping ??= this.drain())
+  }
+
+  private async drain() {
+    for (const { pending } of this.batches.values()) pending.clear()
+    for (const run of this.runs.keys()) {
+      // Keep the current import alive through its binding and cursor update.
+      if (!run.writing) run.controller.abort()
+    }
+    const pulls = Promise.allSettled(this.runs.values())
+    try {
+      await this.connector?.stopSetup?.()
+    } finally {
+      await pulls
+    }
   }
 
   private async importTempFile(baseUrl: string, sess: ImportSession, tempFile: string): Promise<ImportResult> {
@@ -417,6 +428,7 @@ export class PullEngine {
       while (pageCount < MAX_PAGES_PER_PULL) {
         pageCount++
         const fetchPage = () => {
+          if (this.stopping) run.controller.abort()
           checkCurrent()
           return this.fetcher.fetchToTempFile(
             ds.baseUrl,
@@ -703,6 +715,7 @@ export class PullEngine {
 
   // One batch per source. New subscriptions can join a running connector without another process.
   private async pullBatch(ds: DataSource): Promise<{ success: boolean; error?: string }> {
+    if (this.stopping) return { success: false, error: 'CANCELLED' }
     if (this.batches.has(ds.id)) {
       this.logger.info(`[Pull] Skipping pull for ${ds.id}: pull already in progress`)
       return isConnectorSource(ds) ? { success: false, error: 'Import in progress' } : { success: true }
@@ -764,7 +777,7 @@ export class PullEngine {
   // A connector shares one working directory across its subscriptions. Keep HTTP discovery pulls independent.
   async triggerAddedSessions(sourceId: string, added: Array<{ id: string }>): Promise<void> {
     const ds = this.dsManager.get(sourceId)
-    if (!ds || !added.length) return
+    if (this.stopping || !ds || !added.length) return
     if (isConnectorSource(ds)) {
       const ids = new Set(added.map((session) => session.id))
       const sessions = ds.sessions.filter((session) => ids.has(session.id))

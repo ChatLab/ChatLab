@@ -10,4 +10,5 @@ import type { BrowserWindow } from 'electron'
 export interface IpcContext {
   /** 主窗口 */
   win: BrowserWindow
+  handleTask: typeof import('electron').ipcMain.handle
 }

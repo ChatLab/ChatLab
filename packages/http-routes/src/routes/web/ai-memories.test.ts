@@ -442,3 +442,39 @@ describe('AI memory routes', () => {
     }
   })
 })
+
+it('server shutdown aborts an active stream and waits for its final chat read', async () => {
+  const app = Fastify()
+  const ready = Promise.withResolvers<void>()
+  const aborted = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const reads: string[] = []
+  registerAiAgentStreamRoutes(app, {
+    aiChatManager: {
+      getAIChat(id: string) {
+        reads.push(id)
+        return null
+      },
+    } as unknown as AIChatManager,
+    runAgentStream: async (_request, _send, signal) => {
+      signal.addEventListener('abort', () => aborted.resolve(), { once: true })
+      ready.resolve()
+      await release.promise
+    },
+  })
+  const request = app
+    .inject({ method: 'POST', url: '/_web/ai/agent/stream', payload: { aiChatId: 'test' } })
+    .then((response) => response.body)
+  await ready.promise
+  let closed = false
+  const closing = app.close().then(() => {
+    closed = true
+  })
+  await aborted.promise
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  assert.equal(closed, false)
+  release.resolve()
+  await closing
+  assert.deepEqual(reads, ['test'])
+  assert.match(await request, /event: done/)
+})

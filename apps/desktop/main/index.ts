@@ -105,7 +105,7 @@ class MainProcess {
       if (this.mainWindow) {
         checkUpdate(this.mainWindow)
         console.log('[Main] Registering IPC handlers...')
-        mainIpcMain(this.mainWindow, runtime.api)
+        mainIpcMain(this.mainWindow, runtime)
         void runtime
           .startBackground()
           .then((error) => {

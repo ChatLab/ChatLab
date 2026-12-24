@@ -4,6 +4,8 @@ import { app, shell } from 'electron'
 
 import type { PathProvider } from '@openchatlab/core'
 import {
+  ConnectorSyncProvider,
+  ownerProfileService,
   DatabaseManager,
   createDatabaseManagerAdapter,
   deletePendingDataDirCleanup,
@@ -35,28 +37,50 @@ import { resolveDesktopNativeBinding } from '../runtime/native-sqlite'
 import { resolveModelDownloadProxyUrl } from '../network/proxy'
 import { getDefaultUserDataDir, getDownloadsDir, getUserDataDir } from '../paths/locations'
 import { getImportingStatus } from '../api/routes/import'
-import { prepareWorkerSessionDelete } from '../worker/workerManager'
+import { closeWorkerAsync, prepareWorkerSessionDelete } from '../worker/workerManager'
 
 import { startInternalServer } from '../internal-api/server'
 import { createExternalApi } from '../api'
 import { apiLogger } from '../api/logger'
-import { ConnectorSyncProvider, ownerProfileService } from '@openchatlab/node-runtime'
 import { ElectronFetcher, WorkerImporter, BrowserWindowNotifier } from '../api/adapters'
 import { ConfigManager, DataSourceManager, PullEngine, createScheduler } from '@openchatlab/sync'
 import { cleanupArchiveImportSources } from '../import/archive-source-runtime'
-import { closeWorkerAsync } from '../worker/workerManager'
 const syncLogger = {
   info: (msg: string) => apiLogger.info(msg),
   warn: (msg: string) => apiLogger.warn(msg),
   error: (msg: string, err?: unknown) => apiLogger.error(msg, err),
 }
 
+// The task includes IPC-side preparation and cleanup around the worker call.
+function createDesktopTasks() {
+  const active = new Set<Promise<unknown>>()
+  let closed = false
+  return {
+    async run<T>(work: () => Promise<T>) {
+      if (closed) throw new Error('Desktop is closing')
+      const task = work()
+      active.add(task)
+      try {
+        return await task
+      } finally {
+        active.delete(task)
+      }
+    },
+    async stop() {
+      closed = true
+      await Promise.allSettled(active)
+    },
+  }
+}
+
 export async function createDesktopRuntime(pathProvider: PathProvider) {
   const cleanup: Array<[string, () => unknown]> = []
+  const tasks = createDesktopTasks()
+  const drain: typeof cleanup = []
   let stopping: Promise<void> | undefined
   async function dispose() {
     const failures: unknown[] = []
-    for (const [name, release] of cleanup.reverse()) {
+    async function releaseOne([name, release]: (typeof cleanup)[number]) {
       try {
         await release()
       } catch (error) {
@@ -64,6 +88,8 @@ export async function createDesktopRuntime(pathProvider: PathProvider) {
         appLogger.error('desktop', 'Failed to close ' + name, error)
       }
     }
+    await Promise.all(drain.map(releaseOne))
+    for (const step of cleanup.reverse()) await releaseOne(step)
     if (failures.length) throw new AggregateError(failures, 'Desktop shutdown incomplete')
   }
   function close() {
@@ -105,16 +131,14 @@ export async function createDesktopRuntime(pathProvider: PathProvider) {
     cleanup.push(['AI memory', () => aiMemoryService.close()])
     try {
       initAssistantManager()
-      console.log('[IPC] Assistant manager initialized')
     } catch (error) {
-      console.error('[IPC] Failed to initialize assistant manager:', error)
+      appLogger.error('desktop', 'Failed to initialize assistant manager', error)
     }
 
     try {
       initSkillManager()
-      console.log('[IPC] Skill manager initialized')
     } catch (error) {
-      console.error('[IPC] Failed to initialize skill manager:', error)
+      appLogger.error('desktop', 'Failed to initialize skill manager', error)
     }
 
     const llmRuntimeStores = getDesktopLlmRuntimeStores(aiDataDir)
@@ -139,7 +163,7 @@ export async function createDesktopRuntime(pathProvider: PathProvider) {
           : new URL('./semantic-index-worker.js', import.meta.url),
       })
     } catch (err) {
-      console.warn('[semantic-index] worker client unavailable:', err instanceof Error ? err.message : String(err))
+      appLogger.warn('semantic-index', 'Worker client unavailable', err)
     }
 
     cleanup.push(
@@ -229,18 +253,19 @@ export async function createDesktopRuntime(pathProvider: PathProvider) {
 
     const internal = await startInternalServer(ctx)
     routesOwnAnalysis = true
-    cleanup.push(
+    drain.push(
+      ['scheduler', scheduler.stopAllTimers],
+      ['IPC tasks', tasks.stop],
+      ['sync', () => engine.stop()],
       ['internal HTTP', internal.close],
-      ['external HTTP', api.close],
-      ['sync', () => engine.stopConnectorPulls()],
-      ['scheduler', scheduler.stopAllTimers]
+      ['external HTTP', api.close]
     )
     async function startBackground() {
       await api.autoStart()
       if (!stopping) scheduler.start()
       return api.getStatus().error
     }
-    return { api, endpoint: internal.endpoint, startBackground, close }
+    return { api, tasks, endpoint: internal.endpoint, startBackground, close }
   } catch (error) {
     await close().catch(() => {})
     throw error

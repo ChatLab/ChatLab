@@ -15,3 +15,5 @@ export type { RestRoutesContext } from './register'
 export { registerSystemRoutes } from './system'
 export type { SystemRouteContext } from './system'
 export { registerRestSessionRoutes } from './sessions'
+
+export { getRouteTasks } from '../tasks'
