@@ -104,8 +104,6 @@ export const useSessionStore = defineStore(
   () => {
     // 会话列表
     const sessions = ref<AnalysisSession[]>([])
-    // 当前会话 ID
-    const currentSessionId = ref<string | null>(null)
     // 导入状态
     const isImporting = ref(false)
     const importProgress = ref<ImportProgress | null>(null)
@@ -128,12 +126,6 @@ export const useSessionStore = defineStore(
     const mergeStage = ref<MergeImportStage>('parsing')
     const mergeError = ref<string | null>(null)
     const mergeResult = ref<MergeImportResult | null>(null)
-
-    // 当前选中的会话
-    const currentSession = computed(() => {
-      if (!currentSessionId.value) return null
-      return sessions.value.find((s) => s.id === currentSessionId.value) || null
-    })
 
     // 迁移相关状态
     const migrationNeeded = ref(false)
@@ -187,10 +179,6 @@ export const useSessionStore = defineStore(
       try {
         const list = await useDataService().getSessions()
         sessions.value = list
-        // 如果当前选中的会话不存在了，清除选中状态
-        if (currentSessionId.value && !list.find((s) => s.id === currentSessionId.value)) {
-          currentSessionId.value = null
-        }
         isInitialized.value = true
         loadState.value = 'ready'
       } catch (error) {
@@ -245,6 +233,7 @@ export const useSessionStore = defineStore(
      */
     async function importFile(): Promise<{
       success: boolean
+      sessionId?: string
       error?: string
       importMode?: AutoImportMode
       matchedBy?: AutoImportMatchMethod
@@ -274,6 +263,7 @@ export const useSessionStore = defineStore(
      */
     async function importFileFromPath(filePath: string): Promise<{
       success: boolean
+      sessionId?: string
       error?: string
       diagnostics?: ImportDiagnosticsInfo
       importMode?: AutoImportMode
@@ -343,12 +333,12 @@ export const useSessionStore = defineStore(
 
         if (importResult.success && importResult.sessionId) {
           await loadSessions()
-          currentSessionId.value = importResult.sessionId
 
           await applyOwnerProfileAfterImport(importResult.sessionId)
 
           return {
             success: true,
+            sessionId: importResult.sessionId,
             diagnostics: importResult.diagnostics,
             importMode: importResult.importMode,
             matchedBy: importResult.matchedBy,
@@ -736,13 +726,6 @@ export const useSessionStore = defineStore(
     }
 
     /**
-     * 选择指定会话
-     */
-    function selectSession(id: string) {
-      currentSessionId.value = id
-    }
-
-    /**
      * 删除会话
      */
     async function deleteSession(id: string): Promise<boolean> {
@@ -752,9 +735,6 @@ export const useSessionStore = defineStore(
           const index = sessions.value.findIndex((s) => s.id === id)
           if (index !== -1) {
             sessions.value.splice(index, 1)
-          }
-          if (currentSessionId.value === id) {
-            currentSessionId.value = null
           }
           await loadSessions()
         }
@@ -782,13 +762,6 @@ export const useSessionStore = defineStore(
         console.error('重命名会话失败:', error)
         return false
       }
-    }
-
-    /**
-     * 清空当前选中会话
-     */
-    function clearSelection() {
-      currentSessionId.value = null
     }
 
     /**
@@ -940,13 +913,11 @@ export const useSessionStore = defineStore(
       filterType,
       sortField,
       sortOrder,
-      currentSessionId,
       isImporting,
       importProgress,
       isInitialized,
       loadState,
       loadError,
-      currentSession,
       // 迁移相关
       migrationNeeded,
       migrationCount,
@@ -958,10 +929,8 @@ export const useSessionStore = defineStore(
       loadSessions,
       importFile,
       importFileFromPath,
-      selectSession,
       deleteSession,
       renameSession,
-      clearSelection,
       updateSessionOwnerId,
       setOwnerAndApplyProfile,
       tryApplyOwnerProfile,
@@ -987,16 +956,10 @@ export const useSessionStore = defineStore(
     }
   },
   {
-    persist: [
-      {
-        pick: ['currentSessionId'],
-        storage: sessionStorage,
-      },
-      {
-        pick: ['filterType', 'sortField', 'sortOrder'],
-        storage: localStorage,
-      },
-    ],
+    persist: {
+      pick: ['filterType', 'sortField', 'sortOrder'],
+      storage: localStorage,
+    },
     backendPersist: {
       pick: ['pinnedSessionIds'],
     },

@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { ChatType } from '@/types/base'
+import { getSessionRoute } from '@/routes/session'
 import { useI18n } from 'vue-i18n'
 import { useSessionStore } from '@/stores/session'
 import { useSettingsStore } from '@/stores/settings'
 import { getChatlabSiteLocalePath } from '@/utils/chatlabSiteLocale'
-import { useDataService, useImportService } from '@/services'
+import { useImportService } from '@/services'
 import { getSessionGapThreshold } from '@/composables/useUiConfig'
 
 const { t } = useI18n()
@@ -15,14 +17,6 @@ const settingsStore = useSettingsStore()
 const isImporting = ref(false)
 const stage = ref<'downloading' | 'importing'>('downloading')
 const error = ref<string | null>(null)
-
-async function navigateToSession(sessionId: string) {
-  const session = await useDataService().getSession(sessionId)
-  if (session) {
-    const routeName = session.type === 'private' ? 'private-chat' : 'group-chat'
-    router.push({ name: routeName, params: { id: sessionId } })
-  }
-}
 
 async function handleImportViaService() {
   // Demo assets are available in Chinese and English; other interface locales use the English version.
@@ -46,9 +40,7 @@ async function handleImport() {
 
     if (result.success && result.groupSessionId) {
       await sessionStore.loadSessions()
-      sessionStore.selectSession(result.groupSessionId)
-
-      await navigateToSession(result.groupSessionId)
+      await router.push(getSessionRoute({ type: ChatType.GROUP, id: result.groupSessionId }))
     } else {
       error.value = result.error || t('home.demo.failed')
     }

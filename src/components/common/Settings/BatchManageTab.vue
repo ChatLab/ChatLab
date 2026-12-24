@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch, nextTick } from 'vue'
+import { useRouter } from 'vue-router'
+import { deleteSessionAndLeave } from '@/routes/session'
 import { useI18n } from 'vue-i18n'
 import { storeToRefs } from 'pinia'
 import { useVirtualizer } from '@tanstack/vue-virtual'
@@ -28,6 +30,7 @@ const props = withDefaults(
 )
 
 const { t, locale } = useI18n()
+const router = useRouter()
 const sessionStore = useSessionStore()
 const { sessions } = storeToRefs(sessionStore)
 
@@ -472,7 +475,7 @@ async function executeMerge() {
     if (deleteOriginalsAfterMerge.value) {
       mergeProgress.value = t('tools.batchManage.mergeSteps.cleaning')
       for (const sessionId of selectedSessionIds) {
-        await sessionStore.deleteSession(sessionId)
+        await deleteSessionAndLeave(router, sessionId, sessionStore.deleteSession)
       }
     }
 
@@ -512,7 +515,7 @@ async function confirmBatchDelete() {
 
     // 逐个删除
     for (const id of idsToDelete) {
-      await sessionStore.deleteSession(id)
+      await deleteSessionAndLeave(router, id, sessionStore.deleteSession)
     }
 
     // 清空选择

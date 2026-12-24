@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { setImmediate as waitForImmediate } from 'node:timers/promises'
 import test from 'node:test'
 import { createPinia, setActivePinia } from 'pinia'
+import { createApp, nextTick } from 'vue'
+import piniaPluginPersistedstate from 'pinia-plugin-persistedstate'
 import { registerAdapter } from '@/services/registry'
 import type { DataAdapter, ImportAdapter, SessionIndexAdapter } from '@/services'
 
@@ -18,6 +20,35 @@ function createMemoryStorage(): Storage {
     setItem: (key, value) => values.set(key, value),
   }
 }
+
+test('path import returns its own navigation target without changing window selection or startup state', async () => {
+  Object.defineProperties(globalThis, {
+    localStorage: { configurable: true, value: createMemoryStorage() },
+    sessionStorage: { configurable: true, value: createMemoryStorage() },
+  })
+  const oldSelection = JSON.stringify({ currentSessionId: 'previous' })
+  sessionStorage.setItem('session', oldSelection)
+  sessionStorage.setItem('startup', 'ready')
+  registerAdapter('import', {
+    importFile: async () => ({ success: true, sessionId: 'imported', importMode: 'incremental' }),
+  } as unknown as ImportAdapter)
+  registerAdapter('data', {
+    getSessions: async () => [{ id: 'previous' }, { id: 'imported' }],
+    tryApplyOwnerProfile: async () => ({ applied: false }),
+  } as unknown as DataAdapter)
+  localStorage.setItem('session', JSON.stringify({ filterType: 'private' }))
+  const pinia = createPinia().use(piniaPluginPersistedstate)
+  createApp({}).use(pinia)
+  const { useSessionStore } = await import('./session')
+  const store = useSessionStore(pinia)
+  assert.equal(store.filterType, 'private')
+  const result = await store.importFileFromPath('sample.json')
+  await nextTick()
+  assert.equal(result.sessionId, 'imported')
+  assert.equal(result.importMode, 'incremental')
+  assert.equal(sessionStorage.getItem('session'), oldSelection)
+  assert.equal(sessionStorage.getItem('startup'), 'ready')
+})
 
 test('batch import accepts browser File objects and processes them serially', async () => {
   Object.defineProperties(globalThis, {

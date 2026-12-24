@@ -26,16 +26,11 @@ function getDisplayName(member: MemberWithStats): string {
   return member.groupNickname || member.accountName || member.platformId
 }
 
-const currentOwner = computed(() => {
-  const ownerId = sessionStore.currentSession?.ownerId
-  if (!ownerId) return null
-  return props.members.find((m) => m.platformId === ownerId) || null
-})
-
 const ownerDisplayName = computed(() => {
-  if (currentOwner.value) return getDisplayName(currentOwner.value)
-  // owner 已设置但成员列表中找不到（如成员被合并/删除）时退回显示 platformId
-  return sessionStore.currentSession?.ownerId ?? ''
+  const ownerId = sessionStore.sessions.find((item) => item.id === props.sessionId)?.ownerId
+  if (!ownerId) return ''
+  const owner = props.members.find((member) => member.platformId === ownerId)
+  return owner ? getDisplayName(owner) : ownerId
 })
 </script>
 
