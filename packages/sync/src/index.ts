@@ -43,5 +43,5 @@ export {
   parseSyncFromFile,
 } from './pull-engine'
 export type { PullEngineOptions } from './pull-engine'
-export { initScheduler, stopAllTimers, stopTimer, reloadTimer } from './scheduler'
+export { createScheduler } from './scheduler'
 export type { SchedulerOptions } from './scheduler'

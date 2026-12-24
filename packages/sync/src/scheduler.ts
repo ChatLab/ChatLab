@@ -10,103 +10,107 @@ import type { DataSource, SyncLogger } from './types'
 import type { DataSourceManager } from './data-source-manager'
 import type { PullEngine } from './pull-engine'
 
-const timers = new Map<string, ReturnType<typeof setInterval>>()
-let initialized = false
-
 export interface SchedulerOptions {
   dsManager: DataSourceManager
   pullEngine: PullEngine
   logger?: SyncLogger
 }
 
-let _dsManager: DataSourceManager
-let _pullEngine: PullEngine
-let _logger: SyncLogger
-
-function canSchedule(ds: DataSource): boolean {
-  return (
-    ds.enabled &&
-    ds.syncMode === 'scheduled' &&
-    ds.intervalMinutes >= 1 &&
-    ds.sessions.length > 0 &&
-    (!isConnectorSource(ds) || _pullEngine.isConnectorAvailable(ds.connectorId))
-  )
-}
-
-function startTimer(ds: DataSource, skipInitialPull = false): void {
-  stopTimer(ds.id)
-  if (!canSchedule(ds)) return
-
-  const intervalMs = ds.intervalMinutes * 60 * 1000
-
-  if (!skipInitialPull) {
-    _pullEngine.pullAllSessions(ds).catch((err) => {
-      _logger.error('[Pull] Initial pull failed', err)
-    })
+export function createScheduler({ dsManager, pullEngine, logger = NOOP_LOGGER }: SchedulerOptions) {
+  const timers = new Map<string, ReturnType<typeof setInterval>>()
+  let initialized = false
+  let stopped = false
+  function canSchedule(ds: DataSource): boolean {
+    return (
+      ds.enabled &&
+      ds.syncMode === 'scheduled' &&
+      ds.intervalMinutes >= 1 &&
+      ds.sessions.length > 0 &&
+      (!isConnectorSource(ds) || pullEngine.isConnectorAvailable(ds.connectorId))
+    )
   }
 
-  const timer = setInterval(() => {
-    try {
-      const current = _dsManager.loadAll().find((s) => s.id === ds.id)
-      if (!current || !canSchedule(current)) {
-        stopTimer(ds.id)
-        return
-      }
-      _pullEngine.pullAllSessions(current).catch((err) => {
-        _logger.error('[Pull] Scheduled pull failed', err)
+  function startTimer(ds: DataSource, skipInitialPull = false): void {
+    stopTimer(ds.id)
+    if (stopped || !canSchedule(ds)) return
+
+    const intervalMs = ds.intervalMinutes * 60 * 1000
+
+    if (!skipInitialPull) {
+      pullEngine.pullAllSessions(ds).catch((err) => {
+        logger.error('[Pull] Initial pull failed', err)
       })
-    } catch (err) {
-      stopTimer(ds.id)
-      _logger.error('[Pull] Scheduled pull stopped because data source config could not be loaded', err)
     }
-  }, intervalMs)
 
-  timers.set(ds.id, timer)
-  _logger.info(
-    '[Pull] Timer started for ' + ds.id + ' (' + ds.sessions.length + ' sessions, every ' + ds.intervalMinutes + 'min)'
-  )
-}
+    const timer = setInterval(() => {
+      if (stopped || timers.get(ds.id) !== timer) return
+      try {
+        const current = dsManager.loadAll().find((s) => s.id === ds.id)
+        if (!current || !canSchedule(current)) {
+          stopTimer(ds.id)
+          return
+        }
+        pullEngine.pullAllSessions(current).catch((err) => {
+          logger.error('[Pull] Scheduled pull failed', err)
+        })
+      } catch (err) {
+        stopTimer(ds.id)
+        logger.error('[Pull] Scheduled pull stopped because data source config could not be loaded', err)
+      }
+    }, intervalMs)
 
-export function stopTimer(id: string): void {
-  const timer = timers.get(id)
-  if (timer) {
-    clearInterval(timer)
-    timers.delete(id)
+    timers.set(ds.id, timer)
+    logger.info(
+      '[Pull] Timer started for ' +
+        ds.id +
+        ' (' +
+        ds.sessions.length +
+        ' sessions, every ' +
+        ds.intervalMinutes +
+        'min)'
+    )
   }
-}
 
-export function initScheduler(options: SchedulerOptions): void {
-  if (initialized) return
-
-  _dsManager = options.dsManager
-  _pullEngine = options.pullEngine
-  _logger = options.logger ?? NOOP_LOGGER
-
-  let sources: DataSource[]
-  try {
-    sources = _dsManager.loadAll()
-  } catch (err) {
-    _logger.error('[Pull] Scheduler not started because data source config could not be loaded', err)
-    return
+  function stopTimer(id: string): void {
+    const timer = timers.get(id)
+    if (timer) {
+      clearInterval(timer)
+      timers.delete(id)
+    }
   }
-  initialized = true
-  for (const ds of sources) startTimer(ds)
 
-  _logger.info(`[Pull] Initialized with ${timers.size} active sources`)
-}
+  function start(): void {
+    if (initialized || stopped) return
+    let sources: DataSource[]
+    try {
+      sources = dsManager.loadAll()
+    } catch (err) {
+      logger.error('[Pull] Scheduler not started because data source config could not be loaded', err)
+      return
+    }
+    initialized = true
+    for (const ds of sources) startTimer(ds)
 
-export function stopAllTimers(): void {
-  for (const [id] of timers) {
-    stopTimer(id)
+    logger.info(`[Pull] Initialized with ${timers.size} active sources`)
   }
-  initialized = false
-  _logger?.info('[Pull] All timers stopped')
-}
 
-export function reloadTimer(dsId: string, skipInitialPull = false): void {
-  stopTimer(dsId)
-  const ds = _dsManager?.loadAll().find((s) => s.id === dsId)
-  if (ds && ds.enabled) {
-    startTimer(ds, skipInitialPull)
+  function stopAllTimers(): void {
+    stopped = true
+    for (const [id] of timers) {
+      stopTimer(id)
+    }
+    initialized = false
+    logger.info('[Pull] All timers stopped')
   }
+
+  function reloadTimer(dsId: string, skipInitialPull = false): void {
+    if (!initialized || stopped) return
+    stopTimer(dsId)
+    const ds = dsManager.loadAll().find((s) => s.id === dsId)
+    if (ds && ds.enabled) {
+      startTimer(ds, skipInitialPull)
+    }
+  }
+
+  return { start, stopAllTimers, stopTimer, reloadTimer }
 }

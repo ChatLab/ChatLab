@@ -6,26 +6,10 @@
  */
 import { ipcMain } from 'electron'
 import { aiLogger, setDebugMode } from '../ai/logger'
-import * as assistantManager from '../ai/assistant/manager'
-import * as skillManager from '../ai/skills/manager'
 import type { IpcContext } from './types'
 
 export function registerAIHandlers(_ctx: IpcContext): void {
   console.log('[IPC] Registering AI handlers...')
-
-  try {
-    assistantManager.initAssistantManager()
-    console.log('[IPC] Assistant manager initialized')
-  } catch (error) {
-    console.error('[IPC] Failed to initialize assistant manager:', error)
-  }
-
-  try {
-    skillManager.initSkillManager()
-    console.log('[IPC] Skill manager initialized')
-  } catch (error) {
-    console.error('[IPC] Failed to initialize skill manager:', error)
-  }
 
   // ==================== Debug 模式 ====================
 
