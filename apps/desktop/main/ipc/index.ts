@@ -2,7 +2,9 @@
  * IPC 主入口文件
  * 模块化结构，各功能模块位于 ./ipc/ 目录下
  */
-import { ipcMain, type BrowserWindow } from 'electron'
+import { ipcMain } from 'electron'
+import { registerLocaleHandler } from '../i18n'
+import { getMainWindow } from '../window/main-window'
 import type { IpcContext } from './types'
 
 // 导入各功能模块
@@ -18,15 +20,17 @@ import { registerDemoHandlers } from './demo'
 import { registerSecurityHandlers } from './security'
 import type { DesktopRuntime } from '../app/runtime'
 
-export default function mainIpcMain(win: BrowserWindow, { api, tasks }: DesktopRuntime) {
+export default function mainIpcMain({ api, tasks }: DesktopRuntime, requestExit: IpcContext['requestExit']) {
   const context: IpcContext = {
-    win,
+    getWindow: getMainWindow,
+    requestExit,
     handleTask(channel, handler) {
       ipcMain.handle(channel, (event, ...args) => tasks.run(async () => handler(event, ...args)))
     },
   }
 
   // 注册各模块的处理器
+  registerLocaleHandler()
   registerWindowHandlers(context)
   registerChatHandlers(context)
   registerAIHandlers(context)

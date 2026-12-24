@@ -9,7 +9,8 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import * as crypto from 'crypto'
-import { net, BrowserWindow, app } from 'electron'
+import { net, app } from 'electron'
+import { getMainWindow } from '../window/main-window'
 import { getTempDir } from '../paths/locations'
 import { openDatabase } from '../database/core'
 import * as worker from '../worker/workerManager'
@@ -189,9 +190,7 @@ export class WorkerImporter implements DataImporter {
 export class BrowserWindowNotifier implements SyncNotifier {
   onSessionListChanged(): void {
     try {
-      for (const win of BrowserWindow.getAllWindows()) {
-        win.webContents.send('api:importCompleted', 'pull')
-      }
+      getMainWindow()?.webContents.send('api:importCompleted', 'pull')
     } catch {
       /* ignore */
     }

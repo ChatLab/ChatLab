@@ -13,5 +13,23 @@ export interface InternalEndpoint {
 }
 
 export const internalApi = {
+  setInteractive: (interactive: boolean) => ipcRenderer.send('app:interactive', interactive),
+  onPrepareExit(flush: () => Promise<boolean>) {
+    const handler = async (_event: Electron.IpcRendererEvent, id: string) => {
+      let saved = false
+      try {
+        saved = await flush()
+      } catch {
+        saved = false
+      } finally {
+        ipcRenderer.send('app:preferencesFlushed', id, saved)
+      }
+    }
+    ipcRenderer.on('app:prepareExit', handler)
+    ipcRenderer.send('app:preferencesReady')
+    return () => {
+      ipcRenderer.removeListener('app:prepareExit', handler)
+    }
+  },
   getEndpoint: (): Promise<InternalEndpoint | null> => ipcRenderer.invoke('internal-api:getEndpoint'),
 }

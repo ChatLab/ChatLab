@@ -62,6 +62,12 @@ const pendingRequests = new Map<
 // 请求 ID 计数器
 let requestIdCounter = 0
 
+export function hasActiveWrites() {
+  return [...pendingRequests.values()].some(
+    ({ type }) => isImportWriteRequest(type) || type === 'exportFilterResultToFile'
+  )
+}
+
 function hasProgressRequest(): boolean {
   for (const pending of pendingRequests.values()) {
     if (pending.onProgress) return true

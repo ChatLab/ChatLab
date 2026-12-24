@@ -97,6 +97,12 @@ test('first-run language confirmation saves the default and reuses an in-flight 
     await pending.promise
     return save(locale)
   })
+  const uiDone = Promise.withResolvers<void>()
+  const saveUi = browser.saveUiConfig.bind(browser)
+  t.mock.method(browser, 'saveUiConfig', async (patch) => {
+    await uiDone.promise
+    return saveUi(patch)
+  })
   const open = async () => {
     const store = useSettingsStore(createPinia())
     store.bindPresentationSaves(browser, () => assert.fail('unexpected save failure'))
@@ -108,8 +114,21 @@ test('first-run language confirmation saves the default and reuses an in-flight 
   assert.equal(writes.mock.callCount(), 0)
   const initial = store.locale
   store.confirmLocale()
+  store.setUiConfig('session_gap_threshold', 3600)
+  let saved = false
+  const exiting = store.flushPresentationSaves().then((result) => {
+    saved = result
+  })
+  store.setUiConfig('session_gap_threshold', 7200)
+  await waitForImmediate()
+  assert.equal(saved, false)
   pending.resolve()
   await waitForImmediate()
+  assert.equal(saved, false)
+  uiDone.resolve()
+  await exiting
+  assert.equal(saved, true)
+  assert.equal((await browser.getPresentationPreferences()).uiConfig.session_gap_threshold, 7200)
   assert.equal(await browser.getLocale(), initial)
   assert.equal(resolveLanguageBootstrap(await browser.getLocale()).shouldOpenLanguageModal, false)
   const next = initial === 'ja-JP' ? 'en-US' : 'ja-JP'

@@ -49,8 +49,10 @@ class FakeUpdateWindow extends EventEmitter {
   focused = true
   destroyed = false
 
-  constructor(readonly webContents: { send: (...args: unknown[]) => void }) {
+  readonly webContents: EventEmitter & { send: (...args: unknown[]) => void }
+  constructor(contents: { send: (...args: unknown[]) => void }) {
     super()
+    this.webContents = Object.assign(new EventEmitter(), contents)
   }
 
   isVisible(): boolean {
@@ -73,15 +75,18 @@ async function loadUpdaterModule() {
   const externalUrls: string[] = []
   const logMessages: string[] = []
   let quitCalls = 0
+  const app = new EventEmitter()
+  const nativeUpdater = new EventEmitter()
 
   await mock.module('electron', {
     namedExports: {
-      app: {
+      autoUpdater: nativeUpdater,
+      app: Object.assign(app, {
         isPackaged: true,
         quit() {
           quitCalls++
         },
-      },
+      }),
       dialog: {
         async showMessageBox(parentOrOptions: unknown, maybeOptions?: DialogCall) {
           const options = maybeOptions ?? (parentOrOptions as DialogCall)
@@ -146,7 +151,10 @@ async function loadUpdaterModule() {
     dialogResponses,
     externalUrls,
     getQuitCalls: () => quitCalls,
-    checkUpdate: mod.checkUpdate as unknown as (win: FakeUpdateWindow) => void,
+    registerUpdater: mod.registerUpdater,
+    installUpdate: mod.installUpdate,
+    app,
+    nativeUpdater,
     manualCheckForUpdates: mod.manualCheckForUpdates as () => void,
     recoverRequiredDesktopUpdate: mod.recoverRequiredDesktopUpdate as (requirement: {
       currentVersion: string
@@ -178,6 +186,11 @@ test('desktop updater workflows', async (t) => {
     assert.equal(harness.autoUpdater.downloadCalls, 1)
     assert.equal(harness.autoUpdater.quitInstallCalls, 1)
     assert.equal(harness.getQuitCalls(), 0)
+    harness.autoUpdater.emit('error', new Error('late install error'))
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(harness.dialogCalls.at(-1)?.title, 'update.requiredUpdateFailedTitle')
+    assert.equal(harness.getQuitCalls(), 1)
+    harness.app.emit('will-quit')
     assert.deepEqual(harness.autoUpdater.feedUrls.at(-1), {
       provider: 'github',
       owner: 'ChatLab',
@@ -197,7 +210,7 @@ test('desktop updater workflows', async (t) => {
 
     assert.equal(harness.dialogCalls.at(-1)?.title, 'update.requiredUpdateFailedTitle')
     assert.deepEqual(harness.externalUrls, ['https://github.com/ChatLab/ChatLab/releases'])
-    assert.equal(harness.getQuitCalls(), 1)
+    assert.equal(harness.getQuitCalls(), 2)
   })
 
   await t.test('automatic stable updates defer the install prompt until the app window is active', async () => {
@@ -208,7 +221,18 @@ test('desktop updater workflows', async (t) => {
     })
     win.focused = false
 
-    harness.checkUpdate(win)
+    let current = win
+    let installs = 0
+    const updater = harness.registerUpdater({
+      getWindow: () => current as never,
+      canPrompt: () => true,
+      install: async () => {
+        installs++
+        return true
+      },
+    })
+    updater.bind(win as never)
+    updater.setInteractive(true)
 
     harness.autoUpdater.emit('update-available', { version: '0.36.1' })
     await Promise.resolve()
@@ -222,13 +246,30 @@ test('desktop updater workflows', async (t) => {
 
     assert.notEqual(harness.dialogCalls.at(-1)?.title, 'update.downloadComplete')
 
-    win.focused = true
+    win.destroyed = true
+    win.emit('closed')
+    const next = new FakeUpdateWindow({ send: (...args: unknown[]) => sent.push(args) })
+    current = next
+    updater.bind(next as never)
     win.emit('focus')
+    assert.notEqual(harness.dialogCalls.at(-1)?.title, 'update.downloadComplete')
+    updater.setInteractive(true)
     await new Promise<void>((resolve) => setImmediate(resolve))
 
     assert.equal(harness.dialogCalls.at(-1)?.title, 'update.downloadComplete')
     assert.equal(harness.dialogCalls.at(-1)?.message, 'update.readyToInstall')
-    assert.equal(harness.dialogCalls.at(-1)?.parent, win)
+    assert.equal(harness.dialogCalls.at(-1)?.parent, next)
+    assert.equal(harness.dialogCalls.filter((call) => call.title === 'update.downloadComplete').length, 1)
+    harness.dialogResponses.push(0)
+    harness.autoUpdater.emit('update-downloaded', { version: '0.36.1' })
+    next.destroyed = true
+    next.emit('closed')
+    current = new FakeUpdateWindow({ send: (...args: unknown[]) => sent.push(args) })
+    updater.bind(current as never)
+    updater.setInteractive(true)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(installs, 0)
+    assert.equal(harness.dialogCalls.at(-1)?.parent, current)
 
     harness.manualCheckForUpdates()
     harness.autoUpdater.emit('update-available', { version: '0.36.2' })
@@ -236,7 +277,29 @@ test('desktop updater workflows', async (t) => {
 
     assert.equal(harness.dialogCalls.at(-1)?.title, 'update.newVersionTitle:0.36.2')
     assert.equal(harness.dialogCalls.at(-1)?.message, 'update.newVersionMessage:0.36.2')
-    assert.equal(harness.dialogCalls.at(-1)?.parent, win)
+    assert.equal(harness.dialogCalls.at(-1)?.parent, current)
     assert.equal(harness.autoUpdater.downloadCalls, downloadsBefore + 1)
+    updater.stop()
+  })
+
+  await t.test('synchronous and delayed install failures do not retry a mirror or show duplicate dialogs', async () => {
+    for (const sync of [true, false]) {
+      const before = harness.getQuitCalls()
+      const checks = harness.autoUpdater.checkCalls
+      const error = new Error('network timeout')
+      const invoke = t.mock.method(harness.autoUpdater, 'quitAndInstall', () => {
+        if (sync) harness.autoUpdater.emit('error', error)
+      })
+      harness.installUpdate()
+      harness.nativeUpdater.emit('before-quit-for-update')
+      harness.autoUpdater.emit('error', error)
+      harness.autoUpdater.emit('error', error)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      assert.equal(harness.getQuitCalls(), before + 1)
+      assert.equal(harness.dialogCalls.at(-1)?.message, 'update.installFailed')
+      assert.equal(harness.autoUpdater.checkCalls, checks)
+      harness.app.emit('will-quit')
+      invoke.mock.restore()
+    }
   })
 })

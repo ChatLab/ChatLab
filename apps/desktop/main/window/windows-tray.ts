@@ -1,26 +1,20 @@
-import { app, BrowserWindow, Menu, Tray } from 'electron'
+import { app, Menu, Tray } from 'electron'
 import { join } from 'path'
 import { t } from '../i18n'
 
 let tray: Tray | null = null
-let targetWindow: BrowserWindow | null = null
-let quitHandler: (() => void) | null = null
 
-export function ensureWindowsTray(win: BrowserWindow, onQuit: () => void): void {
-  targetWindow = win
-  quitHandler = onQuit
-
+export function ensureWindowsTray(restore: () => void, onQuit: () => void): void {
   if (!tray) {
     tray = new Tray(resolveTrayIconPath())
     tray.setToolTip('ChatLab')
-    tray.on('click', restoreMainWindow)
+    tray.on('click', restore)
   }
-
   tray.setContextMenu(
     Menu.buildFromTemplate([
-      { label: t('windowsTray.showApp'), click: restoreMainWindow },
+      { label: t('windowsTray.showApp'), click: restore },
       { type: 'separator' },
-      { label: t('windowsTray.quitApp'), click: () => quitHandler?.() },
+      { label: t('windowsTray.quitApp'), click: onQuit },
     ])
   )
 }
@@ -28,15 +22,6 @@ export function ensureWindowsTray(win: BrowserWindow, onQuit: () => void): void 
 export function destroyWindowsTray(): void {
   tray?.destroy()
   tray = null
-  targetWindow = null
-  quitHandler = null
-}
-
-function restoreMainWindow(): void {
-  if (!targetWindow || targetWindow.isDestroyed()) return
-  if (targetWindow.isMinimized()) targetWindow.restore()
-  targetWindow.show()
-  targetWindow.focus()
 }
 
 function resolveTrayIconPath(): string {

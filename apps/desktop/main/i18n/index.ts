@@ -48,7 +48,9 @@ export async function initLocale(): Promise<void> {
   })
 
   console.log(`[i18n] Initialized with locale: ${lng}`)
+}
 
+export function registerLocaleHandler() {
   ipcMain.on('locale:change', async (_event, newLocale: string) => {
     if (newLocale !== i18next.language) {
       await i18next.changeLanguage(newLocale)

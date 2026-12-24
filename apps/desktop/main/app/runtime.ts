@@ -37,6 +37,7 @@ import { resolveDesktopNativeBinding } from '../runtime/native-sqlite'
 import { resolveModelDownloadProxyUrl } from '../network/proxy'
 import { getDefaultUserDataDir, getDownloadsDir, getUserDataDir } from '../paths/locations'
 import { getImportingStatus } from '../api/routes/import'
+import { hasActiveWrites } from '../worker/workerClient'
 import { closeWorkerAsync, prepareWorkerSessionDelete } from '../worker/workerManager'
 
 import { startInternalServer } from '../internal-api/server'
@@ -73,7 +74,7 @@ function createDesktopTasks() {
   }
 }
 
-export async function createDesktopRuntime(pathProvider: PathProvider) {
+export async function createDesktopRuntime(pathProvider: PathProvider, flushPreferences: () => Promise<void>) {
   const cleanup: Array<[string, () => unknown]> = []
   const tasks = createDesktopTasks()
   const drain: typeof cleanup = []
@@ -198,6 +199,7 @@ export async function createDesktopRuntime(pathProvider: PathProvider) {
 
     const scheduler = createScheduler({ dsManager, pullEngine: engine, logger: syncLogger })
     const { reloadTimer, stopTimer } = scheduler
+    let merging = 0
     const ctx: HttpRouteContext = {
       dbManager,
       sessionAdapter,
@@ -208,7 +210,14 @@ export async function createDesktopRuntime(pathProvider: PathProvider) {
       nativeBinding,
       getVersion: () => getDesktopAppVersion(app.getVersion()),
       mergeSessionCache: mergeCache,
-      streamImport: importMergedSession,
+      async streamImport(...args) {
+        merging++
+        try {
+          return await importMergedSession(...args)
+        } finally {
+          merging--
+        }
+      },
       aiDataDir,
       aiChatManager: getAIChatManager(),
       aiMemoryService,
@@ -251,13 +260,22 @@ export async function createDesktopRuntime(pathProvider: PathProvider) {
       executeAiTool: createExecuteElectronAiTool(semanticIndexService),
     }
 
-    const internal = await startInternalServer(ctx)
+    const internal = await startInternalServer(ctx, () => !!stopping)
     routesOwnAnalysis = true
     drain.push(
       ['scheduler', scheduler.stopAllTimers],
       ['IPC tasks', tasks.stop],
       ['sync', () => engine.stop()],
-      ['internal HTTP', internal.close],
+      [
+        'internal HTTP',
+        async () => {
+          try {
+            await flushPreferences()
+          } finally {
+            await internal.close()
+          }
+        },
+      ],
       ['external HTTP', api.close]
     )
     async function startBackground() {
@@ -265,7 +283,14 @@ export async function createDesktopRuntime(pathProvider: PathProvider) {
       if (!stopping) scheduler.start()
       return api.getStatus().error
     }
-    return { api, tasks, endpoint: internal.endpoint, startBackground, close }
+    return {
+      api,
+      tasks,
+      hasWrites: () => merging > 0 || hasActiveWrites(),
+      endpoint: internal.endpoint,
+      startBackground,
+      close,
+    }
   } catch (error) {
     await close().catch(() => {})
     throw error

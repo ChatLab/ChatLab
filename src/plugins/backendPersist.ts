@@ -26,10 +26,10 @@ interface Registration {
 
 const stores = new Map<string, Registration>()
 let service: Pick<PreferencesAdapter, 'getPreferences' | 'savePreferences'> | undefined
-let saveChanges: (patch: PreferencesPatch) => void
+let saveChanges: ReturnType<typeof createPreferenceWriter<PreferencesPatch>>
 let onUnsaved: ((retry: () => void) => void) | undefined
 let hydrated: Preferences | undefined
-let reading = false
+let reading: Promise<void> | undefined
 let applying = false
 let timer: ReturnType<typeof setTimeout> | undefined
 
@@ -97,9 +97,12 @@ function hasChanges() {
   return [...stores.values()].some(({ dirty }) => dirty.size > 0)
 }
 
-async function readPreferences() {
-  if (!service || reading) return
-  reading = true
+function readPreferences() {
+  return (reading ??= loadPreferences())
+}
+
+async function loadPreferences() {
+  if (!service) return
   try {
     const prefs = await service.getPreferences()
     applying = true
@@ -109,7 +112,7 @@ async function readPreferences() {
     console.warn('[BackendPersist] Preferences unavailable, keeping local edits')
   } finally {
     applying = false
-    reading = false
+    reading = undefined
   }
 }
 
@@ -121,6 +124,18 @@ async function flushSave() {
     return
   }
   saveChanges(collectChanges())
+}
+
+export async function flushBackendPreferences(): Promise<boolean> {
+  if (!service) return !hasChanges()
+  do {
+    clearTimeout(timer)
+    if (reading) await reading
+    await flushSave()
+    if (!hydrated && hasChanges()) return false
+    if (!(await saveChanges.flush())) return false
+  } while (hasChanges())
+  return true
 }
 
 function scheduleSave() {

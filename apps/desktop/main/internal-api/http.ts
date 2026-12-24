@@ -28,7 +28,7 @@ export function configureInternalHttpServer(server: FastifyInstance, options: In
       if (origin === options.devOrigin || isLoopbackOrigin) {
         setCorsHeader(reply, 'Access-Control-Allow-Origin', origin)
       }
-    } else if (origin === 'file://' || origin === 'app://' || origin === 'null') {
+    } else if (origin === 'file://' || origin === 'null') {
       setCorsHeader(reply, 'Access-Control-Allow-Origin', origin)
     }
 

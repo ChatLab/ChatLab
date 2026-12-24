@@ -18,16 +18,14 @@ import {
   scanMultiChatFile,
   type ParseProgress,
 } from '@openchatlab/parser'
-import type { IpcContext } from './types'
+import { replyToPage, type IpcContext } from './types'
 import { CURRENT_SCHEMA_VERSION, getPendingMigrationInfos } from '../database/migrations'
 import { t } from '../i18n'
 import { getArchiveImportSourceManager } from '../import/archive-source-runtime'
 
 export function registerChatHandlers(ctx: IpcContext): void {
-  const { win } = ctx
-
-  const forwardImportProgress = (progress: ParseProgress) => {
-    win.webContents.send('chat:importProgress', {
+  const forwardImportProgress = (send: ReturnType<typeof replyToPage>) => (progress: ParseProgress) => {
+    send('chat:importProgress', {
       stage: progress.stage,
       progress: progress.percentage,
       message: progress.message,
@@ -37,11 +35,14 @@ export function registerChatHandlers(ctx: IpcContext): void {
     })
   }
 
-  const finishAutoImport = (result: Awaited<ReturnType<typeof worker.autoImport>>) => {
+  const finishAutoImport = (
+    send: ReturnType<typeof replyToPage>,
+    result: Awaited<ReturnType<typeof worker.autoImport>>
+  ) => {
     // Local imports return their final targets to the caller. A second unscoped signal
     // would also invalidate unrelated chats and can arrive before the final results.
     if (!result.success) {
-      win.webContents.send('chat:importProgress', { stage: 'error', progress: 0, message: result.error })
+      send('chat:importProgress', { stage: 'error', progress: 0, message: result.error })
     }
     return result
   }
@@ -150,18 +151,19 @@ export function registerChatHandlers(ctx: IpcContext): void {
 
   ctx.handleTask(
     'chat:importPreparedChat',
-    async (_, sourceId: string, chatId: string, options?: { sessionGapThreshold?: number }) => {
+    async (event, sourceId: string, chatId: string, options?: { sessionGapThreshold?: number }) => {
+      const send = replyToPage(event)
       try {
         const result = await getArchiveImportSourceManager().withMaterializedChat(sourceId, chatId, (manifestPath) =>
           worker.autoImport(
             manifestPath,
-            forwardImportProgress,
+            forwardImportProgress(send),
             { formatId: PARSER_FORMAT_IDS.GOOGLE_CHAT_NATIVE },
             undefined,
             options?.sessionGapThreshold
           )
         )
-        return finishAutoImport(result)
+        return finishAutoImport(send, result)
       } catch (error) {
         return {
           success: false,
@@ -183,54 +185,57 @@ export function registerChatHandlers(ctx: IpcContext): void {
 
   // ==================== 导入 ====================
 
-  ctx.handleTask('chat:import', async (_, filePath: string) => {
+  ctx.handleTask('chat:import', async (event, filePath: string) => {
+    const send = replyToPage(event)
     try {
-      win.webContents.send('chat:importProgress', { stage: 'detecting', progress: 5, message: '' })
+      send('chat:importProgress', { stage: 'detecting', progress: 5, message: '' })
 
-      const result = await worker.autoImport(filePath, forwardImportProgress)
-      return finishAutoImport(result)
+      const result = await worker.autoImport(filePath, forwardImportProgress(send))
+      return finishAutoImport(send, result)
     } catch (error) {
-      win.webContents.send('chat:importProgress', { stage: 'error', progress: 0, message: String(error) })
+      send('chat:importProgress', { stage: 'error', progress: 0, message: String(error) })
       return { success: false, error: String(error) }
     }
   })
 
-  ctx.handleTask('chat:importDirectory', async (_, dirPath: string, options?: { sessionGapThreshold?: number }) => {
+  ctx.handleTask('chat:importDirectory', async (event, dirPath: string, options?: { sessionGapThreshold?: number }) => {
+    const send = replyToPage(event)
     try {
       const entryPath = findEntryFileInDirectory(dirPath)
       if (!entryPath) return { success: false, error: 'No recognizable import format found in directory' }
 
-      win.webContents.send('chat:importProgress', { stage: 'detecting', progress: 5, message: '' })
+      send('chat:importProgress', { stage: 'detecting', progress: 5, message: '' })
 
       const result = await worker.autoImport(
         entryPath,
-        forwardImportProgress,
+        forwardImportProgress(send),
         undefined,
         undefined,
         options?.sessionGapThreshold
       )
-      return finishAutoImport(result)
+      return finishAutoImport(send, result)
     } catch (error) {
-      win.webContents.send('chat:importProgress', { stage: 'error', progress: 0, message: String(error) })
+      send('chat:importProgress', { stage: 'error', progress: 0, message: String(error) })
       return { success: false, error: String(error) }
     }
   })
 
-  ctx.handleTask('chat:importWithOptions', async (_, filePath: string, options: Record<string, unknown>) => {
+  ctx.handleTask('chat:importWithOptions', async (event, filePath: string, options: Record<string, unknown>) => {
+    const send = replyToPage(event)
     try {
-      win.webContents.send('chat:importProgress', { stage: 'detecting', progress: 5, message: '' })
+      send('chat:importProgress', { stage: 'detecting', progress: 5, message: '' })
 
       const { sessionGapThreshold, ...formatOptions } = options
       const result = await worker.autoImport(
         filePath,
-        forwardImportProgress,
+        forwardImportProgress(send),
         formatOptions,
         undefined,
         typeof sessionGapThreshold === 'number' ? sessionGapThreshold : undefined
       )
-      return finishAutoImport(result)
+      return finishAutoImport(send, result)
     } catch (error) {
-      win.webContents.send('chat:importProgress', { stage: 'error', progress: 0, message: String(error) })
+      send('chat:importProgress', { stage: 'error', progress: 0, message: String(error) })
       return { success: false, error: String(error) }
     }
   })
@@ -238,17 +243,18 @@ export function registerChatHandlers(ctx: IpcContext): void {
   ctx.handleTask(
     'chat:importBatch',
     async (
-      _,
+      event,
       batchId: string,
       items: Array<{ id: string; filePath: string }>,
       options?: { concurrency?: number; sessionGapThreshold?: number }
     ) => {
+      const send = replyToPage(event)
       try {
         const results = await worker.autoImportBatch(
           batchId,
           items,
           (progress) => {
-            win.webContents.send('chat:importBatchProgress', { batchId, ...progress })
+            send('chat:importBatchProgress', { batchId, ...progress })
           },
           options
         )
@@ -282,12 +288,13 @@ export function registerChatHandlers(ctx: IpcContext): void {
     }
   })
 
-  ctx.handleTask('chat:incrementalImport', async (_, sessionId: string, filePath: string) => {
+  ctx.handleTask('chat:incrementalImport', async (event, sessionId: string, filePath: string) => {
+    const send = replyToPage(event)
     try {
-      win.webContents.send('chat:importProgress', { stage: 'saving', progress: 0, message: '' })
+      send('chat:importProgress', { stage: 'saving', progress: 0, message: '' })
 
       const result = await worker.incrementalImport(sessionId, filePath, (progress) => {
-        win.webContents.send('chat:importProgress', {
+        send('chat:importProgress', {
           stage: progress.stage,
           progress: progress.percentage,
           message: progress.message,
