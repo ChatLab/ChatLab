@@ -42,9 +42,7 @@ onMounted(async () => {
 })
 
 function handleNext() {
-  usePreferencesService()
-    .saveLocale(settingsStore.locale)
-    .catch(() => {})
+  settingsStore.confirmLocale()
   isOpen.value = false
   emit('done')
 }

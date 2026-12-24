@@ -33,7 +33,7 @@ withDefaults(
 const layoutStore = useLayoutStore()
 const settingsStore = useSettingsStore()
 const { toolsPanelPosition } = storeToRefs(layoutStore)
-const { locale, defaultSessionTab, insightCardTheme, debugMode } = storeToRefs(settingsStore)
+const { locale, insightCardTheme, debugMode } = storeToRefs(settingsStore)
 
 // Auto Launch
 const openAtLogin = ref(false)
@@ -149,6 +149,11 @@ const languageOptions = computed(() =>
 const currentLocale = computed({
   get: () => locale.value,
   set: (val: LocaleType) => settingsStore.setLocale(val),
+})
+
+const defaultSessionTab = computed({
+  get: () => settingsStore.defaultSessionTab,
+  set: (value) => settingsStore.setUiConfig('default_session_tab', value),
 })
 
 // Default session tab options

@@ -3,7 +3,7 @@ import { setImmediate as waitForImmediate } from 'node:timers/promises'
 import test from 'node:test'
 import { backendPersistPlugin } from '@/plugins/backendPersist'
 import { usePromptStore } from '@/stores/prompt'
-import { createApp, effectScope } from 'vue'
+import { createApp } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import type { Preferences, PreferencesAdapter, PresentationPreferences, UiConfig } from '@/services'
 import { BrowserPreferencesAdapter } from '@/services/preferences/browser'
@@ -94,26 +94,22 @@ test('keeps early UI edits and retries unreadable preferences before saving mode
   createApp({}).use(pinia)
   setActivePinia(pinia)
   const { initPreferencesSync } = await import('./usePreferencesSync')
-  const { getUiConfig, patchUiConfig } = await import('./useUiConfig')
+  const { getSessionGapThreshold, getSummaryStrategy } = await import('./useUiConfig')
   const { useSettingsStore } = await import('@/stores/settings')
   const settingsStore = useSettingsStore()
-  const scope = effectScope()
-
-  let initialization!: Promise<void>
-  scope.run(() => {
-    initialization = initPreferencesSync({
-      onUnsaved: (action) => {
-        retry = action
-        notices.push(action)
-      },
-      presentationPromise: presentation.promise,
-      hydratePresentationLocale: false,
-    })
+  registerAdapter('ai', { mergeDesensitizeRules: async () => [] })
+  const initialization = initPreferencesSync({
+    onUnsaved: (action) => {
+      retry = action
+      notices.push(action)
+    },
+    presentationPromise: presentation.promise,
+    hydratePresentationLocale: false,
   })
 
-  settingsStore.defaultSessionTab = 'ai-chat'
-  patchUiConfig({ session_gap_threshold: 3600 })
-  settingsStore.$patch({ locale: 'zh-TW' })
+  settingsStore.setUiConfig('default_session_tab', 'ai-chat')
+  settingsStore.setUiConfig('session_gap_threshold', 3600)
+  await settingsStore.setLocale('zh-TW')
 
   await waitForImmediate()
   assert.deepEqual(savedLocales, ['zh-TW'])
@@ -130,14 +126,17 @@ test('keeps early UI edits and retries unreadable preferences before saving mode
 
   assert.equal(settingsStore.defaultSessionTab, 'ai-chat')
   assert.equal(settingsStore.locale, 'zh-TW')
-  assert.deepEqual(getUiConfig(), {
+  assert.equal(getSessionGapThreshold(), 3600)
+  assert.equal(getSummaryStrategy(), 'brief')
+  assert.deepEqual(settingsStore.uiConfig, {
     default_session_tab: 'ai-chat',
     session_gap_threshold: 3600,
     summary_strategy: 'brief',
   })
   assert.deepEqual(savedUiConfig, [{ default_session_tab: 'ai-chat' }, { session_gap_threshold: 3600 }])
 
-  patchUiConfig({ summary_strategy: 'standard' })
+  settingsStore.setUiConfig('summary_strategy', 'standard')
+  assert.equal(getSummaryStrategy(), 'standard')
   await waitForImmediate()
   assert.deepEqual(savedUiConfig, [
     { default_session_tab: 'ai-chat' },
@@ -165,8 +164,8 @@ test('keeps early UI edits and retries unreadable preferences before saving mode
   // Storage errors and a rejected locale request share a retry for the affected settings.
   unavailable = true
   notices.length = 0
-  patchUiConfig({ session_gap_threshold: 7200 })
-  settingsStore.$patch({ locale: 'ja-JP' })
+  settingsStore.setUiConfig('session_gap_threshold', 7200)
+  await settingsStore.setLocale('ja-JP')
   await waitForImmediate()
   assert.equal((await browser.getUiConfig()).session_gap_threshold, 3600)
   assert.equal(await browser.getLocale(), 'zh-TW')
@@ -176,5 +175,7 @@ test('keeps early UI edits and retries unreadable preferences before saving mode
   await waitForImmediate()
   assert.equal((await browser.getUiConfig()).session_gap_threshold, 7200)
   assert.equal(await browser.getLocale(), 'ja-JP')
-  scope.stop()
+  settingsStore.confirmLocale()
+  await waitForImmediate()
+  assert.deepEqual(savedLocales, ['zh-TW', 'ja-JP', 'ja-JP'])
 })
