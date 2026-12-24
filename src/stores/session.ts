@@ -1,14 +1,8 @@
 import { defineStore } from 'pinia'
 import { ref, computed, reactive } from 'vue'
 import type { AnalysisSession, ImportProgress, ChatType } from '@/types/base'
-import { useDataService, useImportService, usePlatformService } from '@/services'
-import type {
-  BatchImportItemResult,
-  AutoImportCreateReason,
-  AutoImportMatchMethod,
-  AutoImportMode,
-  ImportDiagnosticsInfo,
-} from '@/services'
+import { useDataService, useImportService } from '@/services'
+import type { BatchImportItemResult, AutoImportCreateReason, AutoImportMatchMethod, AutoImportMode } from '@/services'
 import { clearSessionTimeState } from '@/composables/useTimeSelect'
 import { useLayoutStore } from './layout'
 import { IS_ELECTRON } from '@/utils/platform'
@@ -198,9 +192,6 @@ export const useSessionStore = defineStore(
       return promise
     }
 
-    // 导入状态
-    const isImporting = ref(false)
-    const importProgress = ref<ImportProgress | null>(null)
     // 是否初始化完成
     const isInitialized = ref(false)
     const loadState = ref<SessionLoadState>('idle')
@@ -348,140 +339,6 @@ export const useSessionStore = defineStore(
           throw error
         }
         isInitialized.value = true
-      }
-    }
-
-    /**
-     * 选择文件并导入
-     */
-    async function importFile(): Promise<{
-      success: boolean
-      sessionId?: string
-      error?: string
-      importMode?: AutoImportMode
-      matchedBy?: AutoImportMatchMethod
-      createReason?: AutoImportCreateReason
-      newMessageCount?: number
-      duplicateCount?: number
-    }> {
-      try {
-        const dialogResult = await usePlatformService().showOpenDialog({
-          properties: ['openFile'],
-          filters: [
-            { name: 'Chat Files', extensions: ['json', 'jsonl', 'txt'] },
-            { name: 'All Files', extensions: ['*'] },
-          ],
-        })
-        if (dialogResult.canceled || dialogResult.filePaths.length === 0) {
-          return { success: false, error: 'error.no_file_selected' }
-        }
-        return await importFileFromPath(dialogResult.filePaths[0])
-      } catch (error) {
-        return { success: false, error: String(error) }
-      }
-    }
-
-    /**
-     * 从指定路径执行导入（支持拖拽）
-     */
-    async function importFileFromPath(filePath: string): Promise<{
-      success: boolean
-      sessionId?: string
-      error?: string
-      diagnostics?: ImportDiagnosticsInfo
-      importMode?: AutoImportMode
-      matchedBy?: AutoImportMatchMethod
-      createReason?: AutoImportCreateReason
-      newMessageCount?: number
-      duplicateCount?: number
-    }> {
-      try {
-        isImporting.value = true
-        importProgress.value = {
-          stage: 'detecting',
-          progress: 0,
-          message: '',
-        }
-
-        const queue: ImportProgress[] = []
-        let isProcessing = false
-        let currentStage = 'reading'
-        let lastStageTime = Date.now()
-        const MIN_STAGE_TIME = 1000
-
-        const processQueue = async () => {
-          if (isProcessing) return
-          isProcessing = true
-
-          while (queue.length > 0) {
-            const next = queue[0]
-
-            if (next.stage !== currentStage) {
-              const elapsed = Date.now() - lastStageTime
-              if (elapsed < MIN_STAGE_TIME) {
-                await new Promise((resolve) => setTimeout(resolve, MIN_STAGE_TIME - elapsed))
-              }
-              currentStage = next.stage
-              lastStageTime = Date.now()
-            }
-
-            importProgress.value = queue.shift()!
-          }
-          isProcessing = false
-        }
-
-        const importResult = await useImportService().importFile(
-          filePath,
-          { sessionGapThreshold: getSessionGapThreshold() },
-          (progress) => {
-            if (progress.stage === 'done') return
-            queue.push(progress)
-            processQueue()
-          }
-        )
-
-        while (queue.length > 0 || isProcessing) {
-          await new Promise((resolve) => setTimeout(resolve, 100))
-        }
-
-        const elapsed = Date.now() - lastStageTime
-        if (elapsed < MIN_STAGE_TIME) {
-          await new Promise((resolve) => setTimeout(resolve, MIN_STAGE_TIME - elapsed))
-        }
-
-        if (importProgress.value) {
-          importProgress.value.progress = 100
-        }
-        await new Promise((resolve) => setTimeout(resolve, 300))
-
-        if (importResult.success && importResult.sessionId) {
-          await applyOwnerProfileAfterImport(importResult.sessionId)
-          await refreshSessionData([importResult.sessionId])
-
-          return {
-            success: true,
-            sessionId: importResult.sessionId,
-            diagnostics: importResult.diagnostics,
-            importMode: importResult.importMode,
-            matchedBy: importResult.matchedBy,
-            createReason: importResult.createReason,
-            newMessageCount: importResult.newMessageCount,
-            duplicateCount: importResult.duplicateCount,
-          }
-        } else {
-          return {
-            success: false,
-            error: importResult.error || 'error.import_failed',
-            diagnostics: importResult.diagnostics,
-          }
-        }
-      } catch (error) {
-        return { success: false, error: String(error) }
-      } finally {
-        isImporting.value = false
-        setTimeout(() => {
-          importProgress.value = null
-        }, 500)
       }
     }
 
@@ -1037,8 +894,6 @@ export const useSessionStore = defineStore(
       filterType,
       sortField,
       sortOrder,
-      isImporting,
-      importProgress,
       isInitialized,
       loadState,
       loadError,
@@ -1051,8 +906,7 @@ export const useSessionStore = defineStore(
       runMigration,
       // 会话操作
       loadSessions,
-      importFile,
-      importFileFromPath,
+      applyOwnerProfileAfterImport,
       deleteSession,
       handleSessionDeleted,
       renameSession,

@@ -5,7 +5,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { createApp, nextTick } from 'vue'
 import piniaPluginPersistedstate from 'pinia-plugin-persistedstate'
 import { registerAdapter } from '@/services/registry'
-import type { DataAdapter, ImportAdapter, SessionIndexAdapter } from '@/services'
+import type { DataAdapter, ImportAdapter, SessionIndexAdapter, ImportResult } from '@/services'
 
 function createMemoryStorage(): Storage {
   const values = new Map<string, string>()
@@ -42,7 +42,8 @@ test('path import returns its own navigation target without changing window sele
   const { useSessionStore } = await import('./session')
   const store = useSessionStore(pinia)
   assert.equal(store.filterType, 'private')
-  const result = await store.importFileFromPath('sample.json')
+  const { useImportStore } = await import('./import')
+  const result = await useImportStore(pinia).importSingle({ path: 'sample.json' })
   await nextTick()
   assert.equal(result.sessionId, 'imported')
   assert.equal(result.importMode, 'incremental')
@@ -50,6 +51,48 @@ test('path import returns its own navigation target without changing window sele
   assert.equal(store.getSessionDataVersion('previous'), 0)
   assert.equal(sessionStorage.getItem('session'), oldSelection)
   assert.equal(sessionStorage.getItem('startup'), 'ready')
+})
+
+test('a completed upload cannot change the next import, and a failed release preserves the result', async () => {
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: createMemoryStorage() })
+  setActivePinia(createPinia())
+  const { useImportStore } = await import('./import')
+  const store = useImportStore()
+  const failed = Promise.withResolvers<ImportResult>()
+  const saved = Promise.withResolvers<ImportResult>()
+  const released: string[] = []
+  let late: Parameters<ImportAdapter['importFile']>[2]
+  const writes: string[] = []
+  registerAdapter('data', { getSessions: async () => [{ id: 'saved' }] })
+  registerAdapter('import', {
+    importFile: async (_file, options, progress) => {
+      writes.push(String(options?.sourceId))
+      late = progress
+      return failed.promise
+    },
+    importPreparedChat: async (id, chat, progress) => {
+      writes.push(id + ':' + chat)
+      progress?.({ stage: 'saving', progress: 70 })
+      return saved.promise
+    },
+    releaseImportSource: async (id) => {
+      released.push(id)
+      throw Error('offline')
+    },
+  } satisfies Partial<ImportAdapter>)
+  const pending = store.importSingle({ file: new File(['{}'], 'a.json'), sourceId: 'upload', formatId: 'chatlab' })
+  assert.equal((await store.importSingle({ file: 'duplicate' })).success, false)
+  failed.resolve({ success: false, error: 'error.unrecognized_format' })
+  assert.equal((await pending).error, 'error.unrecognized_format')
+  const next = store.importSingle({ sourceId: 'archive', chatId: 'chat' })
+  late?.({ stage: 'parsing', progress: 1 })
+  assert.deepEqual(store.importProgress, { stage: 'saving', progress: 70 })
+  saved.resolve({ success: true, sessionId: 'saved' })
+  assert.equal((await next).sessionId, 'saved')
+  assert.deepEqual(writes, ['upload', 'archive:chat'])
+  assert.deepEqual(released, ['upload', 'archive'])
+  assert.equal(store.isBusy, false)
+  assert.equal(store.importProgress, null)
 })
 
 test('batch import accepts browser File objects and processes them serially', async () => {
