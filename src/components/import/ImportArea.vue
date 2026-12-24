@@ -10,6 +10,7 @@ import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import { getSessionRoute } from '@/routes/session'
 import { useI18n } from 'vue-i18n'
+import { useImportStore, type SingleImport } from '@/stores/import'
 import { useSessionStore, type BatchFileInfo, type MergeFileInfo } from '@/stores/session'
 import { useImportService, usePlatformService, type ImportOptions, type ImportResult } from '@/services'
 import { IS_ELECTRON } from '@/utils/platform'
@@ -31,9 +32,13 @@ const sessionStore = useSessionStore()
 const acceptedExtensions = computed(() =>
   props.backendFeatures ? ['.json', '.jsonl', '.txt', '.zip'] : ['.json', '.jsonl', '.txt']
 )
+const importStore = useImportStore()
+const completing = ref(false)
+const importProgress = computed<ImportProgress | null>(
+  () => importStore.importProgress ?? (completing.value ? { stage: 'done', progress: 100 } : null)
+)
+const isImporting = computed(() => !!importProgress.value)
 const {
-  isImporting,
-  importProgress,
   isBatchImporting,
   batchFiles,
   batchImportCancelled,
@@ -117,7 +122,7 @@ const router = useRouter()
 const mergeImportEnabled = ref(false)
 
 // 计算是否正在导入（单文件、批量或合并）
-const isAnyImporting = computed(() => isImporting.value || isBatchImporting.value || isMergeImporting.value)
+const isAnyImporting = computed(() => completing.value || importStore.isBusy)
 
 // 计算批量导入进度
 const batchProgress = computed(() => {
@@ -151,16 +156,18 @@ function translateError(error: string): string {
 }
 
 // 根据会话类型导航到对应页面
-async function navigateToSession(sessionId: string) {
+async function navigateToSession(sessionId: string, isCurrent = () => true) {
   const session = sessionStore.getSessionById(sessionId) ?? (await sessionStore.loadSession(sessionId))
-  if (session) await router.push(getSessionRoute(session))
+  if (session && !unmounted && isCurrent()) await router.push(getSessionRoute(session))
 }
 
 // 检查是否有导入日志 - Electron only
-async function checkImportLog() {
+async function checkImportLog(isCurrent: () => boolean) {
   if (!IS_ELECTRON) return
-  const result = await useCacheService().getLatestImportLog()
-  hasImportLog.value = result.success && !!result.path
+  const result = await useCacheService()
+    .getLatestImportLog()
+    .catch(() => null)
+  if (isCurrent()) hasImportLog.value = !!result?.success && !!result.path
 }
 
 const dropZoneRef = ref<InstanceType<typeof FileDropZone> | null>(null)
@@ -236,12 +243,14 @@ onBeforeUnmount(() => {
 
 // 处理文件选择（点击选择）
 async function handleClickImport() {
+  if (unmounted || isAnyImporting.value) return
   clearSelection()
   importError.value = null
   hasImportLog.value = false
   importDiagnostics.value = null
 
   if (IS_ELECTRON) {
+    const request = selection.start()
     const result = await usePlatformService().showOpenDialog({
       title: t('home.import.selectFiles'),
       properties: ['openFile', 'multiSelections'],
@@ -250,7 +259,7 @@ async function handleClickImport() {
         { name: t('home.import.allFiles'), extensions: ['*'] },
       ],
     })
-    if (result.canceled || result.filePaths.length === 0) return
+    if (!request.isCurrent() || isAnyImporting.value || result.canceled || result.filePaths.length === 0) return
     await processFilePaths(result.filePaths)
   } else {
     dropZoneRef.value?.openFileDialog()
@@ -259,6 +268,7 @@ async function handleClickImport() {
 
 // 处理文件拖拽/选择 - 支持 Electron 路径和 Web File 对象
 async function handleFileDrop({ files, paths }: { files: File[]; paths: string[] }) {
+  if (unmounted || isAnyImporting.value) return
   clearSelection()
   importError.value = null
   hasImportLog.value = false
@@ -319,7 +329,7 @@ async function processWebFiles(files: File[]) {
           return
         }
       }
-      await importSingleWebFile(file, { sourceId: selection.take() })
+      await runSingle({ file, sourceId: selection.take() })
     } catch (error) {
       if (!request.isCurrent()) return
       clearSelection()
@@ -334,53 +344,49 @@ async function processWebFiles(files: File[]) {
   }
 }
 
-async function importSingleWebFile(file: File, options?: ImportOptions) {
-  isImporting.value = true
-  importProgress.value = { stage: 'detecting', progress: 0, message: '' }
-
-  try {
-    const result = await useImportService().importFile(file, withSessionGapThreshold(options), (p) => {
-      if (p.stage === 'done') return
-      importProgress.value = p
-    })
-
-    if (importProgress.value) {
-      importProgress.value.progress = 100
+async function runSingle(input: SingleImport) {
+  const request = selection.start()
+  const started = Date.now()
+  const path = 'path' in input ? input.path : undefined
+  const result = await importStore.importSingle(input)
+  if (!request.isCurrent()) return
+  if (!result.success || !result.sessionId) {
+    importError.value = result.error || 'error.import_failed'
+    if (path && result.error === 'error.unrecognized_format') formatSelectorFilePath.value = path
+    if (result.diagnostics) {
+      importDiagnostics.value = result.diagnostics
+      hasImportLog.value = !!result.diagnostics.logFile
+    } else if (path) {
+      await checkImportLog(request.isCurrent)
     }
-    await new Promise((resolve) => setTimeout(resolve, 300))
-
-    if (result.success && result.sessionId) {
-      await sessionStore.refreshSessionData([result.sessionId])
-      showImportOutcome(result)
-      await navigateToSession(result.sessionId)
-    } else {
-      importError.value = result.error || 'error.import_failed'
-    }
-  } catch (error) {
-    importError.value = String(error)
-  } finally {
-    await selection.release(options?.sourceId)
-    isImporting.value = false
-    setTimeout(() => {
-      importProgress.value = null
-    }, 500)
+    return
   }
+
+  // The completion animation belongs to this view, not to the lifetime of the write.
+  completing.value = true
+  await new Promise((resolve) => setTimeout(resolve, path ? Math.max(300, 1300 - (Date.now() - started)) : 300))
+  completing.value = false
+  if (!request.isCurrent() || importStore.isBusy) return
+  showImportOutcome(result)
+  await navigateToSession(result.sessionId, request.isCurrent)
 }
 
 // 目录导入 ref
 const dirDropZoneRef = ref<InstanceType<typeof FileDropZone> | null>(null)
 
 async function handleClickImportDirectory() {
+  if (unmounted || isAnyImporting.value) return
   clearSelection()
   importError.value = null
   hasImportLog.value = false
   importDiagnostics.value = null
   if (IS_ELECTRON) {
+    const request = selection.start()
     const result = await usePlatformService().showOpenDialog({
       title: t('home.import.selectFolder'),
       properties: ['openDirectory'],
     })
-    if (result.canceled || result.filePaths.length === 0) return
+    if (!request.isCurrent() || isAnyImporting.value || result.canceled || result.filePaths.length === 0) return
     await importDirectory(result.filePaths[0])
   } else {
     dirDropZoneRef.value?.openFileDialog()
@@ -388,12 +394,14 @@ async function handleClickImportDirectory() {
 }
 
 async function handleDirectoryDrop({ files }: { files: File[]; paths: string[] }) {
+  if (unmounted || isAnyImporting.value) return
   if (files.length === 0) return
   importError.value = null
   await importDirectory(files)
 }
 
 async function handleDirectoryDropEvent({ files, dirPath }: { files: File[]; dirPath: string | null }) {
+  if (unmounted || isAnyImporting.value) return
   if (!props.backendFeatures) return
   importError.value = null
   hasImportLog.value = false
@@ -406,40 +414,11 @@ async function handleDirectoryDropEvent({ files, dirPath }: { files: File[]; dir
   }
 }
 
-async function importDirectory(source: File[] | string) {
+async function importDirectory(directory: File[] | string) {
   clearSelection()
-  isImporting.value = true
-  importProgress.value = { stage: 'detecting', progress: 0, message: '' }
-
-  try {
-    const result = await useImportService().importDirectory(source, withSessionGapThreshold(), (p) => {
-      if (p.stage === 'done') return
-      importProgress.value = p
-    })
-
-    if (importProgress.value) {
-      importProgress.value.progress = 100
-    }
-    await new Promise((resolve) => setTimeout(resolve, 300))
-
-    if (result.success && result.sessionId) {
-      await sessionStore.refreshSessionData([result.sessionId])
-      showImportOutcome(result)
-      await navigateToSession(result.sessionId)
-    } else {
-      importError.value = result.error || 'error.import_failed'
-    }
-  } catch (error) {
-    importError.value = String(error)
-  } finally {
-    isImporting.value = false
-    setTimeout(() => {
-      importProgress.value = null
-    }, 500)
-  }
+  await runSingle({ directory })
 }
 
-// 统一处理文件路径（单文件或多文件）- Electron only
 async function processFilePaths(paths: string[]) {
   if (paths.some(isArchiveFile)) {
     if (paths.length !== 1) {
@@ -453,10 +432,13 @@ async function processFilePaths(paths: string[]) {
   // 单文件 或 未启用合并导入 - 使用原有逻辑
   if (paths.length === 1 || !mergeImportEnabled.value) {
     if (paths.length === 1) {
+      const request = selection.start()
       const format = await useImportService().detectFormat(paths[0])
+      if (!request.isCurrent()) return
       if (format?.multiChat) {
         chatSelectorFilePath.value = paths[0]
         const chats = await useImportService().scanMultiChatFile(paths[0])
+        if (!request.isCurrent()) return
         if (chats.length > 0) {
           chatSelectorChats.value = chats.map(mapLegacyChat)
           chatSelectorError.value = null
@@ -467,32 +449,7 @@ async function processFilePaths(paths: string[]) {
         return
       }
 
-      // 单文件导入
-      const result = await sessionStore.importFileFromPath(paths[0])
-      if (!result.success && result.error) {
-        importError.value = result.error
-        // 格式无法识别时，记住文件路径以便手动选择格式
-        if (result.error === 'error.unrecognized_format') {
-          formatSelectorFilePath.value = paths[0]
-        }
-        // 保存诊断信息
-        if (result.diagnostics) {
-          importDiagnostics.value = {
-            logFile: result.diagnostics.logFile,
-            detectedFormat: result.diagnostics.detectedFormat,
-            messagesReceived: result.diagnostics.messagesReceived,
-            messagesWritten: result.diagnostics.messagesWritten,
-            messagesSkipped: result.diagnostics.messagesSkipped,
-          }
-          // 如果有日志文件，显示查看日志按钮
-          hasImportLog.value = !!result.diagnostics.logFile
-        } else {
-          await checkImportLog()
-        }
-      } else if (result.success && result.sessionId) {
-        showImportOutcome(result)
-        await navigateToSession(result.sessionId)
-      }
+      await runSingle({ path: paths[0] })
     } else {
       // 多文件批量导入（未启用合并）
       await sessionStore.importFiles(paths)
@@ -506,12 +463,13 @@ async function processFilePaths(paths: string[]) {
 
 // 手动格式选择后的导入处理
 async function handleFormatSelect(formatId: string) {
+  if (unmounted || isAnyImporting.value) return
   if (!IS_ELECTRON && pendingFormatFile.value) {
     const file = pendingFormatFile.value
     pendingFormatFile.value = null
     formatSelectorFilePath.value = ''
     importError.value = null
-    await importSingleWebFile(file, { formatId, sourceId: selection.take() })
+    await runSingle({ file, formatId, sourceId: selection.take() })
     return
   }
 
@@ -520,39 +478,12 @@ async function handleFormatSelect(formatId: string) {
 
   importError.value = null
   importDiagnostics.value = null
-  isImporting.value = true
-  importProgress.value = { stage: 'detecting', progress: 0, message: '' }
-
-  try {
-    const result = await useImportService().importFile(filePath, withSessionGapThreshold({ formatId }), (progress) => {
-      if (progress.stage === 'done') return
-      importProgress.value = progress
-    })
-
-    if (importProgress.value) {
-      importProgress.value.progress = 100
-    }
-    await new Promise((resolve) => setTimeout(resolve, 300))
-
-    if (result.success && result.sessionId) {
-      await sessionStore.refreshSessionData([result.sessionId])
-      showImportOutcome(result)
-      await navigateToSession(result.sessionId)
-    } else {
-      importError.value = result.error || 'error.import_failed'
-    }
-  } catch (error) {
-    importError.value = String(error)
-  } finally {
-    isImporting.value = false
-    setTimeout(() => {
-      importProgress.value = null
-    }, 500)
-  }
+  await runSingle({ file: filePath, formatId })
 }
 
 // 聊天选择后的导入处理（通用，适用于 Telegram 等多聊天格式）
 async function handleChatSelect(selectedChats: ChatInfo[]) {
+  if (unmounted || isAnyImporting.value) return
   if (selectedChats.length === 0) return
 
   const sourceId = selection.take()
@@ -567,26 +498,8 @@ async function handleChatSelect(selectedChats: ChatInfo[]) {
         : service.importPreparedChat(sourceId, chat.chatId, onProgress, withSessionGapThreshold())
 
     if (selectedChats.length === 1) {
-      isImporting.value = true
-      importProgress.value = { stage: 'detecting', progress: 0, message: '' }
-      try {
-        const result = await importSelected(selectedChats[0], (progress) => {
-          if (progress.stage !== 'done') importProgress.value = progress
-        })
-        if (result.success && result.sessionId) {
-          await sessionStore.refreshSessionData([result.sessionId])
-          showImportOutcome(result)
-          await navigateToSession(result.sessionId)
-        } else {
-          importError.value = result.error || 'error.import_failed'
-        }
-      } catch (error) {
-        importError.value = error instanceof Error ? error.message : String(error)
-      } finally {
-        await selection.release(sourceId)
-        isImporting.value = false
-        importProgress.value = null
-      }
+      const chat = selectedChats[0]
+      await runSingle(file ? { file, sourceId, chatIndex: chat.index } : { sourceId, chatId: chat.chatId })
       return
     }
 
@@ -650,10 +563,10 @@ async function handleChatSelect(selectedChats: ChatInfo[]) {
     chatSelectorChats.value = []
 
     if (selectedChats.length === 1) {
-      await importSingleWebFile(file, { chatIndex: selectedChats[0].index! })
+      await runSingle({ file, chatIndex: selectedChats[0].index })
     } else {
       for (const chat of selectedChats) {
-        await importSingleWebFile(file, { chatIndex: chat.index! })
+        await runSingle({ file, chatIndex: chat.index })
       }
     }
     return
@@ -662,39 +575,7 @@ async function handleChatSelect(selectedChats: ChatInfo[]) {
   const filePath = chatSelectorFilePath.value
 
   if (selectedChats.length === 1) {
-    isImporting.value = true
-    importProgress.value = { stage: 'detecting', progress: 0, message: '' }
-
-    try {
-      const result = await useImportService().importFile(
-        filePath,
-        withSessionGapThreshold({ chatIndex: selectedChats[0].index! }),
-        (progress) => {
-          if (progress.stage === 'done') return
-          importProgress.value = progress
-        }
-      )
-
-      if (importProgress.value) {
-        importProgress.value.progress = 100
-      }
-      await new Promise((resolve) => setTimeout(resolve, 300))
-
-      if (result.success && result.sessionId) {
-        await sessionStore.refreshSessionData([result.sessionId])
-        showImportOutcome(result)
-        await navigateToSession(result.sessionId)
-      } else {
-        importError.value = result.error || 'error.import_failed'
-      }
-    } catch (error) {
-      importError.value = String(error)
-    } finally {
-      isImporting.value = false
-      setTimeout(() => {
-        importProgress.value = null
-      }, 500)
-    }
+    await runSingle({ file: filePath, chatIndex: selectedChats[0].index })
   } else {
     isBatchImporting.value = true
     batchFiles.value = selectedChats.map((chat) => ({
@@ -1154,7 +1035,7 @@ const getMergeFileProgressText = (file: MergeFileInfo) =>
               <!-- 导入中显示进度 -->
               <p class="mb-4 text-lg font-semibold text-gray-900 dark:text-white">{{ getProgressText() }}</p>
               <div class="mx-auto w-full max-w-md">
-                <UProgress v-model="importProgress.progress" size="md" />
+                <UProgress :model-value="importProgress.progress" size="md" />
               </div>
               <p class="mt-3 text-sm text-gray-500 dark:text-gray-400">
                 {{ getProgressDetail() }}
