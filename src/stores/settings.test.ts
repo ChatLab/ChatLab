@@ -69,16 +69,10 @@ test('locale-dependent desensitize rules do not wait for telemetry delivery', as
 
 test('first-run language confirmation saves the default and reuses an in-flight or completed selection', async (t) => {
   const storage = createMemoryStorage()
-  const sent: string[] = []
   Object.defineProperties(globalThis, {
     localStorage: { configurable: true, value: storage },
     sessionStorage: { configurable: true, value: createMemoryStorage() },
-    window: {
-      configurable: true,
-      value: {
-        api: { setLocale: (value: string) => sent.push(value), setDebugMode: () => undefined },
-      },
-    },
+    window: { configurable: true, value: {} },
   })
   const { useSettingsStore } = await import('./settings')
   const { getLocale } = await import('@/i18n')
@@ -133,7 +127,6 @@ test('first-run language confirmation saves the default and reuses an in-flight 
   store.confirmLocale()
   await waitForImmediate()
   assert.equal(getLocale(), next)
-  assert.deepEqual(sent, [initial, next])
   const reopened = await open()
   assert.equal(reopened.locale, next)
   const late = useSettingsStore(createPinia())

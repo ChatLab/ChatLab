@@ -179,8 +179,14 @@ export function registerCacheRoutes(server: FastifyInstance, ctx: CacheRouteCont
       return reply.code(501).send({ success: false, error: 'Data directory changes are not supported' })
     }
 
-    const targetPath = typeof request.body?.path === 'string' ? request.body.path : null
-    const migrate = request.body?.migrate !== false
+    const { path: targetPath, migrate = true } = request.body ?? {}
+    // Only an explicit null resets the directory. Invalid input must never schedule a migration.
+    if (
+      (targetPath !== null && (typeof targetPath !== 'string' || !targetPath.trim())) ||
+      typeof migrate !== 'boolean'
+    ) {
+      return reply.code(400).send({ success: false, error: 'Invalid data directory request' })
+    }
     return ctx.setDataDir(targetPath, migrate)
   })
 

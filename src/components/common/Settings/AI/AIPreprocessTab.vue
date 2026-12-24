@@ -3,7 +3,7 @@ import { ref, computed, onMounted } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { useSettingsStore } from '@/stores/settings'
-import type { PreprocessConfig } from '@electron/preload/index'
+import type { AIPreprocessConfig } from '@openchatlab/shared-types'
 
 const { t, te } = useI18n()
 const settingsStore = useSettingsStore()
@@ -14,7 +14,7 @@ onMounted(() => settingsStore.ensureDesensitizeRules())
 const newKeyword = ref('')
 const expandedBuiltinGroups = ref<Record<string, boolean>>({})
 
-type DesensitizeRuleView = PreprocessConfig['desensitizeRules'][number]
+type DesensitizeRuleView = AIPreprocessConfig['desensitizeRules'][number]
 
 const BUILTIN_GROUP_ORDER = [
   'credentials',

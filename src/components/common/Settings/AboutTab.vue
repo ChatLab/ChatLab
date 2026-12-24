@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useDesktopService } from '@/services/desktop'
 import { ref, onMounted } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
@@ -59,7 +60,9 @@ async function toggleAnalytics(enabled: boolean) {
 async function checkUpdate() {
   isCheckingUpdate.value = true
   try {
-    const result = await usePlatformService().checkUpdate()
+    const result = IS_ELECTRON
+      ? await useDesktopService().app.checkUpdate()
+      : await usePlatformService().getUpdateInfo(appVersion.value)
     if (!result) return
 
     if (result.error) {

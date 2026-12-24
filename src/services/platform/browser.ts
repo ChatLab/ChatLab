@@ -1,12 +1,5 @@
-import type {
-  CheckUpdateResult,
-  OpenDialogOptions,
-  OpenDialogResult,
-  PerformUpdateResult,
-  PlatformAdapter,
-  RemoteConfigResult,
-} from './types'
-import type { AnalyticsEventName, DesktopCloseBehavior } from '@openchatlab/shared-types'
+import type { AnalyticsEventName } from '@openchatlab/shared-types'
+import type { PlatformAdapter, RemoteConfigResult, CheckUpdateResult } from './types'
 
 declare const __APP_VERSION__: string
 
@@ -29,34 +22,6 @@ export class BrowserPlatformAdapter implements PlatformAdapter {
     }
   }
 
-  setThemeSource(theme: 'system' | 'light' | 'dark'): void {
-    void theme
-  }
-
-  async getOpenAtLogin(): Promise<boolean> {
-    return false
-  }
-
-  async setOpenAtLogin(_enabled: boolean): Promise<{ success: boolean; error?: string }> {
-    return { success: false, error: 'Open at login is not available in Web WASM' }
-  }
-
-  async getDesktopCloseBehavior(): Promise<DesktopCloseBehavior> {
-    return 'background'
-  }
-
-  async setDesktopCloseBehavior(_behavior: DesktopCloseBehavior): Promise<{ success: boolean; error?: string }> {
-    return { success: false, error: 'Desktop close behavior is not available in Web WASM' }
-  }
-
-  async getDesktopUiScale(): Promise<number> {
-    return 1
-  }
-
-  async setDesktopUiScale(_scale: number): Promise<{ success: boolean; error?: string }> {
-    return { success: false, error: 'Desktop UI scale is not available in Web WASM' }
-  }
-
   async getAnalyticsEnabled(): Promise<boolean> {
     return false
   }
@@ -74,23 +39,11 @@ export class BrowserPlatformAdapter implements PlatformAdapter {
     void properties
   }
 
-  async showOpenDialog(_options: OpenDialogOptions): Promise<OpenDialogResult> {
-    return { canceled: true, filePaths: [] }
-  }
-
   async copyImageToClipboard(_dataUrl: string): Promise<{ success: boolean; error?: string }> {
     return { success: false, error: 'Image clipboard is not available in Web WASM yet' }
   }
 
-  async checkUpdate(): Promise<CheckUpdateResult> {
+  async getUpdateInfo(): Promise<CheckUpdateResult> {
     return { hasUpdate: false, currentVersion: this.version }
-  }
-
-  async performUpdate(): Promise<PerformUpdateResult> {
-    return { success: false, error: 'Updates are provided by the Web WASM deployment' }
-  }
-
-  async relaunch(): Promise<void> {
-    window.location.reload()
   }
 }

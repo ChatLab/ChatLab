@@ -3,9 +3,9 @@
  * 存储管理区块
  * 显示本地缓存目录信息及清理功能
  */
+import { useDesktopService } from '@/services/desktop'
 import { ref, onMounted, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { usePlatformService } from '@/services'
 import { IS_ELECTRON } from '@/utils/platform'
 import { useCacheService } from '@/services/cache/service'
 import type { CacheInfo, DataDirCleanupInfo } from '@/services/cache/types'
@@ -105,7 +105,7 @@ async function loadDataDir() {
     dataDirManagedDescription.value = info.managedDescription || 'settings.storage.dataLocation.managedDescription'
     hasLegacyDataAtDefaultDir.value = Boolean(info.hasLegacyDataAtDefaultDir)
     isCustomDataDir.value = info.isCustom
-    canSetDataDir.value = IS_ELECTRON || Boolean(info.canSetDataDir)
+    canSetDataDir.value = Boolean(info.canSetDataDir)
     pendingCleanups.value = info.pendingCleanups ?? []
     updateMigrateHintIgnored()
   } catch (error) {
@@ -187,7 +187,7 @@ async function confirmCleanupDelete() {
 async function selectDataDir() {
   dataDirError.value = null
   try {
-    const result = await window.cacheApi.selectDataDir()
+    const result = await useDesktopService().cache.selectDataDir()
     if (!result.success || !result.path) {
       if (result.error === 'INSTALL_DIR_FORBIDDEN') {
         dataDirError.value = t('settings.storage.dataLocation.installDirForbidden')
@@ -258,9 +258,7 @@ function cancelDataDirChange() {
 async function applyDataDirChange(newDir: string | null, migrate: boolean) {
   isUpdatingDataDir.value = true
   try {
-    const result = IS_ELECTRON
-      ? await window.cacheApi.setDataDir(newDir, migrate)
-      : await useCacheService().setDataDir(newDir, migrate)
+    const result = await useCacheService().setDataDir(newDir, migrate)
     if (!result.success) {
       dataDirError.value =
         result.error === 'DATA_DIR_DATABASE_CONFLICT'
@@ -294,7 +292,7 @@ async function applyDataDirChange(newDir: string | null, migrate: boolean) {
 // 重启应用
 async function relaunchApp() {
   if (IS_ELECTRON) {
-    await usePlatformService().relaunch()
+    await useDesktopService().app.relaunch()
     return
   }
   showRelaunchModal.value = false
@@ -499,7 +497,7 @@ defineExpose({
         <div class="mt-3 flex items-center gap-2">
           <UInput v-model="dataDirInput" :readonly="IS_ELECTRON || !canSetDataDir" size="sm" class="min-w-0 flex-1" />
           <UButton
-            v-if="IS_ELECTRON"
+            v-if="IS_ELECTRON && canSetDataDir"
             size="sm"
             variant="soft"
             :loading="isUpdatingDataDir"
@@ -518,7 +516,13 @@ defineExpose({
           >
             {{ t('settings.storage.dataLocation.applyPath') }}
           </UButton>
-          <UButton v-if="isCustomDataDir" size="sm" variant="ghost" :disabled="isUpdatingDataDir" @click="resetDataDir">
+          <UButton
+            v-if="isCustomDataDir && canSetDataDir"
+            size="sm"
+            variant="ghost"
+            :disabled="isUpdatingDataDir"
+            @click="resetDataDir"
+          >
             {{ t('settings.storage.dataLocation.reset') }}
           </UButton>
         </div>

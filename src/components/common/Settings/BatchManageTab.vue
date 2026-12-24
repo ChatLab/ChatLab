@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch, nextTick } from 'vue'
+import { IS_WEB_WASM } from '@/utils/platform'
+import { useMergeService } from '@/services'
 import { useRouter } from 'vue-router'
 import { deleteSessionAndLeave } from '@/routes/session'
 import { useI18n } from 'vue-i18n'
@@ -418,73 +420,42 @@ async function handleMerge() {
 
 // 执行合并
 async function executeMerge() {
-  if (!canMerge.value) return
+  if (!canMerge.value || isMerging.value) return
 
   isMerging.value = true
   mergeProgress.value = t('tools.batchManage.mergeSteps.exporting')
 
   const selectedSessionIds = Array.from(selectedIds.value)
-  let tempFiles: string[] = []
-
+  const deleteOriginals = deleteOriginalsAfterMerge.value
+  const service = useMergeService()
+  let handles: string[] = []
+  let awaitingImport = false
   try {
-    // 1. 导出选中的会话为临时文件
-    const exportResult = await window.mergeApi.exportSessionsToTempFiles(selectedSessionIds)
-    if (!exportResult.success) {
-      throw new Error(exportResult.error || '导出失败')
-    }
-    tempFiles = exportResult.tempFiles
-
-    // 2. 解析临时文件获取信息
-    mergeProgress.value = t('tools.batchManage.mergeSteps.parsing')
-    for (const filePath of tempFiles) {
-      await window.mergeApi.parseFileInfo(filePath)
-    }
-
-    // 3. 检测冲突
+    handles = await service.exportSessions(selectedSessionIds)
     mergeProgress.value = t('tools.batchManage.mergeSteps.checking')
-    const conflictResult = await window.mergeApi.checkConflicts(tempFiles)
-
-    if (conflictResult.conflicts.length > 0) {
-      // 有冲突，暂时跳过（后续可以添加冲突解决 UI）
-      // 默认使用第一个文件的版本
-      console.log(`[BatchDelete] 检测到 ${conflictResult.conflicts.length} 个冲突，使用默认解决方案`)
-    }
-
-    // 4. 执行合并
+    await service.checkConflicts(handles)
     mergeProgress.value = t('tools.batchManage.mergeSteps.merging')
-    const firstSession = sessions.value.find((s) => selectedIds.value.has(s.id))
+    const firstSession = sessions.value.find((s) => selectedSessionIds.includes(s.id))
     const baseName = firstSession?.name || '聊天记录'
     const mergedName = `${baseName}（${t('tools.batchManage.mergedSuffix')}）`
-    const mergeResult = await window.mergeApi.mergeFiles({
-      filePaths: tempFiles,
-      outputName: mergedName,
-      outputFormat: 'json',
-      conflictResolutions: conflictResult.conflicts.map((c) => ({
-        id: c.id,
-        resolution: 'keep1' as const,
-      })),
-      andAnalyze: true, // 直接导入分析
-      sessionGapThreshold: getSessionGapThreshold(),
-    })
-
-    if (!mergeResult.success || !mergeResult.sessionId || selectedSessionIds.includes(mergeResult.sessionId)) {
-      throw new Error(mergeResult.error || '合并失败')
-    }
-
-    // 5. 根据用户选择决定是否删除原会话
-    if (deleteOriginalsAfterMerge.value) {
+    awaitingImport = true
+    const mergedId = await service.execute(
+      {
+        handles,
+        outputName: mergedName,
+        sessionGapThreshold: getSessionGapThreshold(),
+      },
+      selectedSessionIds
+    )
+    handles = []
+    awaitingImport = false
+    await sessionStore.refreshSessionData([mergedId])
+    if (deleteOriginals) {
       mergeProgress.value = t('tools.batchManage.mergeSteps.cleaning')
       for (const sessionId of selectedSessionIds) {
         await deleteSessionAndLeave(router, sessionId, sessionStore.deleteSession)
       }
     }
-
-    // 6. 清理临时文件
-    await window.mergeApi.cleanupTempExportFiles(tempFiles)
-
-    // 7. 刷新会话列表
-    await sessionStore.refreshSessionData([mergeResult.sessionId])
-
     // 清空选择
     clearSessionSelection()
     showMergeModal.value = false
@@ -495,10 +466,8 @@ async function executeMerge() {
     console.error('[BatchDelete] 合并失败:', error)
     toast.fail(t('tools.batchManage.mergeError', { error: String(error) }))
 
-    // 清理临时文件
-    if (tempFiles.length > 0) {
-      await window.mergeApi.cleanupTempExportFiles(tempFiles)
-    }
+    if (handles.length) await service.release(handles)
+    if (awaitingImport) await sessionStore.refreshSessionData(null)
   } finally {
     isMerging.value = false
     mergeProgress.value = ''
@@ -595,7 +564,7 @@ onMounted(() => {
 
       <div class="flex gap-2">
         <!-- 合并按钮 -->
-        <UTooltip :text="canMerge ? '' : t('tools.batchManage.mergeHint')">
+        <UTooltip v-if="!IS_WEB_WASM" :text="canMerge ? '' : t('tools.batchManage.mergeHint')">
           <UButton color="primary" :disabled="!canMerge" icon="i-heroicons-document-duplicate" @click="handleMerge">
             {{ t('tools.batchManage.merge') }}
           </UButton>

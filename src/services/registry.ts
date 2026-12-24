@@ -7,7 +7,6 @@
  */
 
 import { IS_ELECTRON, IS_WEB_WASM } from '@/utils/platform'
-import { fetchWithAuth } from './utils/http'
 
 export type Platform = 'electron' | 'cli-web' | 'web-wasm'
 
@@ -83,7 +82,9 @@ export async function initializeWebWasmServices(initialize: InitServicesOptions[
 async function initElectronAdapters(): Promise<void> {
   const [
     { FetchDataAdapter },
+    { FetchMergeAdapter },
     { ElectronPlatformAdapter },
+    { getDesktopBridge },
     { ElectronImportAdapter },
     { TelemetryImportAdapter },
     { FetchSessionIndexAdapter },
@@ -98,7 +99,9 @@ async function initElectronAdapters(): Promise<void> {
     { FetchNavigationLayoutAdapter },
   ] = await Promise.all([
     import('./data/fetch'),
+    import('./merge/fetch'),
     import('./platform/electron'),
+    import('./desktop'),
     import('./import/electron'),
     import('./import/telemetry'),
     import('./session-index/fetch'),
@@ -115,7 +118,10 @@ async function initElectronAdapters(): Promise<void> {
 
   registerAdapter('data', new FetchDataAdapter())
 
-  const platformAdapter = new ElectronPlatformAdapter()
+  const desktop = getDesktopBridge()
+  if (!desktop) throw new Error('[services] Desktop bridge is unavailable')
+  registerAdapter('desktop', desktop)
+  const platformAdapter = new ElectronPlatformAdapter(desktop.window)
   registerAdapter('platform', platformAdapter)
 
   registerAdapter('import', new TelemetryImportAdapter(new ElectronImportAdapter(), platformAdapter))
@@ -130,12 +136,13 @@ async function initElectronAdapters(): Promise<void> {
   registerAdapter('cache', new FetchCacheAdapter())
   registerAdapter('navigation-layout', new FetchNavigationLayoutAdapter())
 
-  installMergeShims('electron')
+  registerAdapter('merge', new FetchMergeAdapter('electron'))
 }
 
 async function initCliWebAdapters(): Promise<void> {
   const [
     { FetchDataAdapter },
+    { FetchMergeAdapter },
     { CliWebPlatformAdapter },
     { FetchImportAdapter },
     { TelemetryImportAdapter },
@@ -151,6 +158,7 @@ async function initCliWebAdapters(): Promise<void> {
     { FetchNavigationLayoutAdapter },
   ] = await Promise.all([
     import('./data/fetch'),
+    import('./merge/fetch'),
     import('./platform/cli-web'),
     import('./import/fetch'),
     import('./import/telemetry'),
@@ -183,153 +191,5 @@ async function initCliWebAdapters(): Promise<void> {
   registerAdapter('cache', new FetchCacheAdapter())
   registerAdapter('navigation-layout', new FetchNavigationLayoutAdapter())
 
-  await installCliWebShims()
-}
-
-/**
- * Install remaining window shims for CLI Web.
- * AI streaming shims have been removed — the service layer now
- * uses fetchSSE directly via useAgentStreamService/useLlmStreamService.
- */
-async function installCliWebShims(): Promise<void> {
-  installMergeShims('cli-web')
-}
-
-/**
- * Install merge-related window shims.
- *
- * Both Electron and CLI Web use the same HTTP merge routes. The shim
- * maintains a filePath→handle Map so that existing frontend code
- * (session.ts, BatchManageTab.vue) can continue calling with filePaths
- * while the HTTP layer operates with UUID handles.
- */
-function installMergeShims(platform: 'electron' | 'cli-web'): void {
-  const pathToHandle = new Map<string, string>()
-
-  const isHandle = (v: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)
-
-  const resolveHandle = (filePathOrHandle: string) => pathToHandle.get(filePathOrHandle) ?? filePathOrHandle
-
-  async function ensureOk(resp: Response, context: string): Promise<void> {
-    if (!resp.ok) {
-      const body = await resp.text().catch(() => '')
-      throw new Error(`[mergeApi] ${context} failed (${resp.status}): ${body}`)
-    }
-  }
-
-  ;(window as any).mergeApi = {
-    exportSessionsToTempFiles: async (sessionIds: string[]) => {
-      try {
-        const resp = await fetchWithAuth('/_web/sessions/export-for-merge', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ sessionIds }),
-        })
-        await ensureOk(resp, 'exportSessionsToTempFiles')
-        const result = await resp.json()
-        if (!result.success) return { success: false, tempFiles: [], error: result.error }
-        const tempFiles = result.handles.map((h: { handle: string }) => h.handle)
-        return { success: true, tempFiles }
-      } catch (error) {
-        return { success: false, tempFiles: [], error: error instanceof Error ? error.message : String(error) }
-      }
-    },
-
-    cleanupTempExportFiles: async (filePaths: string[]) => {
-      try {
-        for (const fp of filePaths) {
-          const handle = resolveHandle(fp)
-          await fetchWithAuth('/_web/merge/clear', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ handle }),
-          })
-          pathToHandle.delete(fp)
-        }
-        return { success: true }
-      } catch (error) {
-        return { success: false, error: error instanceof Error ? error.message : String(error) }
-      }
-    },
-
-    parseFileInfo: async (filePath: string) => {
-      if (isHandle(filePath) || pathToHandle.has(filePath)) {
-        return { name: '', format: '', platform: '', messageCount: 0, memberCount: 0, fileSize: 0 }
-      }
-
-      if (platform === 'electron') {
-        const resp = await fetchWithAuth('/_web/merge/parse', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ filePath }),
-        })
-        await ensureOk(resp, 'parseFileInfo')
-        const result = await resp.json()
-        if (!result.handle) throw new Error('Parse succeeded but no handle returned')
-        pathToHandle.set(filePath, result.handle)
-        return result
-      }
-
-      return { name: '', format: '', platform: '', messageCount: 0, memberCount: 0, fileSize: 0 }
-    },
-
-    checkConflicts: async (filePaths: string[]) => {
-      const handles = filePaths.map(resolveHandle)
-      const resp = await fetchWithAuth('/_web/merge/conflicts', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ handles }),
-      })
-      await ensureOk(resp, 'checkConflicts')
-      return await resp.json()
-    },
-
-    mergeFiles: async (params: {
-      filePaths: string[]
-      outputName: string
-      outputFormat?: string
-      andAnalyze?: boolean
-      sessionGapThreshold?: number
-    }) => {
-      try {
-        const handles = params.filePaths.map(resolveHandle)
-        const resp = await fetchWithAuth('/_web/merge/execute', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            handles,
-            outputName: params.outputName,
-            format: params.outputFormat || 'json',
-            andImport: params.andAnalyze ?? false,
-            sessionGapThreshold: params.sessionGapThreshold,
-          }),
-        })
-        await ensureOk(resp, 'mergeFiles')
-        const result = await resp.json()
-        for (const fp of params.filePaths) pathToHandle.delete(fp)
-        return result
-      } catch (error) {
-        return { success: false, error: error instanceof Error ? error.message : String(error) }
-      }
-    },
-
-    clearCache: async (filePath?: string) => {
-      try {
-        const handle = filePath ? resolveHandle(filePath) : undefined
-        await fetchWithAuth('/_web/merge/clear', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ handle }),
-        })
-        if (filePath) {
-          pathToHandle.delete(filePath)
-        } else {
-          pathToHandle.clear()
-        }
-        return true
-      } catch {
-        return false
-      }
-    },
-  }
+  registerAdapter('merge', new FetchMergeAdapter('cli-web'))
 }

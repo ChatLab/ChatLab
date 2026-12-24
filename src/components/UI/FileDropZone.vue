@@ -4,6 +4,7 @@
  * 不提供默认样式，通过插槽完全自定义 UI
  */
 
+import { getDesktopBridge } from '@/services/desktop'
 import { ref, computed } from 'vue'
 
 interface Props {
@@ -129,7 +130,7 @@ async function handleDirectoryDrop(dirEntry: FileSystemDirectoryEntry, fileList:
   // Electron: derive directory path from the native file path
   if (fileList.length > 0) {
     try {
-      const filePath: string | undefined = window.api?.getPathForFile(fileList[0])
+      const filePath: string | undefined = getDesktopBridge()?.window.getPathForFile(fileList[0])
       if (filePath) {
         // fileList[0] may be the directory itself or a file inside it;
         // locate the dropped directory name as a path segment to get the correct root
@@ -192,7 +193,7 @@ function processFiles(files: File[]) {
   // 尝试获取文件路径（Electron 环境）
   for (const file of files) {
     try {
-      const path = window.api?.getPathForFile(file)
+      const path = getDesktopBridge()?.window.getPathForFile(file)
       if (path) {
         paths.push(path)
       }

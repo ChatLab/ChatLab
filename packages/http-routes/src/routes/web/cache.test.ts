@@ -240,6 +240,27 @@ describe('registerCacheRoutes data directory routes', () => {
     await appWithDb.close()
   })
 
+  it('resets storage only on an explicit null path and preserves the restart decision', async (t) => {
+    const app = Fastify()
+    t.after(() => app.close())
+    const pending: Array<string | null> = []
+    registerCacheRoutes(app, {
+      pathProvider: createPathProvider(),
+      setDataDir: (dir) => {
+        pending.push(dir)
+        return { success: true, requiresRelaunch: dir !== testUserDataDir }
+      },
+    })
+    const change = (payload: Record<string, unknown>) =>
+      app.inject({ method: 'POST', url: '/_web/cache/data-dir', payload })
+    for (const payload of [{}, { path: false }, { path: ' ' }, { path: null, migrate: 'false' }]) {
+      assert.equal((await change(payload)).statusCode, 400)
+    }
+    assert.equal((await change({ path: testUserDataDir })).json().requiresRelaunch, false)
+    assert.equal((await change({ path: null, migrate: false })).json().requiresRelaunch, true)
+    assert.deepEqual(pending, [testUserDataDir, null])
+  })
+
   it('delegates data directory changes to context callback', async () => {
     const app = Fastify()
     const calls: Array<{ path: string | null; migrate?: boolean }> = []

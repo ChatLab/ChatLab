@@ -6,30 +6,14 @@
  */
 
 import type { Message as PiMessage } from '@earendil-works/pi-ai'
-import type { ToolProgress } from '@openchatlab/shared-types'
+import type { ToolProgress, TokenUsage, AgentRuntimeStatus } from '@openchatlab/shared-types'
 import type { AgentCoreEvent } from './types'
 import type { PlanContentBlock } from './planning-types'
 import type { RouteDecision } from './routing-types'
 
 // ==================== Shared types ====================
 
-export interface TokenUsage {
-  promptTokens: number
-  completionTokens: number
-  totalTokens: number
-  cacheReadTokens: number
-  cacheWriteTokens: number
-}
-
-export interface AgentRuntimeStatus {
-  phase: 'compressing' | 'preparing' | 'thinking' | 'tool_running' | 'responding' | 'completed' | 'aborted' | 'error'
-  round: number
-  toolsUsed: number
-  currentTool?: string
-  contextTokens: number
-  totalUsage: TokenUsage
-  updatedAt: number
-}
+export type { TokenUsage, AgentRuntimeStatus } from '@openchatlab/shared-types'
 
 export interface AgentStreamChunk {
   type:

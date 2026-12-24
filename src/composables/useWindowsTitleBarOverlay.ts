@@ -1,3 +1,4 @@
+import { getDesktopBridge } from '@/services/desktop'
 import { nextTick, onMounted, onUnmounted, watch, type WatchSource } from 'vue'
 import { IS_ELECTRON } from '@/utils/platform'
 
@@ -27,7 +28,7 @@ export function useWindowsTitleBarOverlay(triggers: WatchSource<unknown>[]): voi
     if (!color || color === lastColor) return
 
     lastColor = color
-    window.api?.setTitleBarOverlayColor(color)
+    getDesktopBridge()?.window.setTitleBarOverlayColor(color)
   }
 
   const scheduleSync = (durationMs = 0) => {

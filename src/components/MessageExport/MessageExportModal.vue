@@ -1,9 +1,10 @@
 <script setup lang="ts">
+import { useDesktopService } from '@/services/desktop'
 import { ref, computed, watch, toRaw } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useToast } from '@/composables/useToast'
 import type { AnalysisSession } from '@/types/base'
-import { usePlatformService, useAIService } from '@/services'
+import { useAIService } from '@/services'
 import { IS_ELECTRON } from '@/utils/platform'
 import type { ExportFormat } from '@/services/ai/types'
 import ConditionPanel from './ConditionPanel.vue'
@@ -37,7 +38,7 @@ async function handleExport() {
 
   let outputDir = ''
   if (IS_ELECTRON) {
-    const dialogResult = await usePlatformService().showOpenDialog({
+    const dialogResult = await useDesktopService().dialog.showOpenDialog({
       title: t('analysis.messageExport.selectOutputDir'),
       properties: ['openDirectory', 'createDirectory'],
     })

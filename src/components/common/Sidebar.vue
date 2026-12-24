@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useDesktopService } from '@/services/desktop'
 import { storeToRefs } from 'pinia'
 import { ref, computed, onMounted, nextTick } from 'vue'
 import { useVirtualizer } from '@tanstack/vue-virtual'
@@ -48,7 +49,6 @@ const props = withDefaults(
 
 const { t } = useI18n()
 const { translate } = useHostLocale()
-const LATEST_VERSION_URL = 'https://chatlab.fun/latest-version'
 const UPDATE_CHECK_CACHE_KEY = 'chatlab:latest-version-check:v2'
 const hasMacTitlebarInset =
   IS_ELECTRON && typeof navigator !== 'undefined' && navigator.platform.toLowerCase().includes('mac')
@@ -234,25 +234,9 @@ function setUpdateNoticeState(state: UpdateNoticeState | null) {
   hasUpdate.value = state?.hasUpdate ?? false
 }
 
-function parseLatestVersionPayload(data: unknown): string | null {
-  if (!data || typeof data !== 'object') return null
-  const versionValue = (data as { version?: unknown }).version
-  return typeof versionValue === 'string' ? versionValue : null
-}
-
 async function fetchUpdateNoticeState(): Promise<UpdateNoticeState | null> {
-  const platformService = usePlatformService()
-  if (IS_ELECTRON) {
-    const result = await platformService.fetchRemoteConfig(LATEST_VERSION_URL)
-    if (!result.success) return null
-    return buildUpdateNoticeState({
-      latestVersion: parseLatestVersionPayload(result.data),
-      currentVersion: version.value,
-    })
-  }
-
-  const result = await platformService.checkUpdate()
-  if (!result || result.error) return null
+  const result = await usePlatformService().getUpdateInfo(version.value)
+  if (result.error) return null
   return buildUpdateNoticeState({
     latestVersion: result.latestVersion,
     currentVersion: result.currentVersion,
@@ -298,7 +282,7 @@ async function confirmUpdate() {
 
   isStartingUpdate.value = true
   try {
-    await usePlatformService().checkUpdate()
+    await useDesktopService().app.checkUpdate()
     showUpdateModal.value = false
   } finally {
     setTimeout(() => {

@@ -4,7 +4,7 @@
  */
 
 import type { AgentCompletionInfo, PiApi, PiModel } from '@openchatlab/node-runtime'
-import type { SerializedErrorInfo } from '../../shared/types'
+import type { SerializedErrorInfo } from '@openchatlab/shared-types'
 
 function safeString(val: unknown): string | null {
   if (val === undefined || val === null) return null

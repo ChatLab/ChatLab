@@ -2,10 +2,11 @@
  * ChatLab API 服务状态 Store (hierarchical data source model)
  *
  * Supports dual transport:
- * - Electron: window.apiServerApi (IPC)
+ * - Desktop: native API management and internal HTTP sync
  * - CLI Web: HTTP fetch to /_web/automation/* endpoints
  */
 
+import { useDesktopService } from '@/services/desktop'
 import { ref, computed, shallowReactive, onScopeDispose } from 'vue'
 import { defineStore } from 'pinia'
 import { IS_ELECTRON } from '@/utils/platform'
@@ -110,30 +111,6 @@ interface ApiTransport {
     token?: string,
     query?: { keyword?: string; limit?: number; cursor?: string }
   ): Promise<RemoteSessionDiscoveryResult>
-}
-
-function createElectronTransport(): ApiTransport {
-  const api = window.apiServerApi
-  const http = createWebTransport()
-  return {
-    getConfig: () => api.getConfig(),
-    getStatus: () => api.getStatus(),
-    setEnabled: (enabled) => api.setEnabled(enabled),
-    setPort: (port) => api.setPort(port),
-    regenerateToken: () => api.regenerateToken(),
-    onStartupError: (cb) => api.onStartupError(cb),
-    getDataSources: () => http.getDataSources(),
-    addDataSource: (partial) => http.addDataSource(partial),
-    updateDataSource: (id, updates) => http.updateDataSource(id, updates),
-    deleteDataSource: (id) => http.deleteDataSource(id),
-    addImportSessions: (sourceId, sessions) => http.addImportSessions(sourceId, sessions),
-    removeImportSession: (sourceId, sessionId, deleteData?) =>
-      http.removeImportSession(sourceId, sessionId, deleteData),
-    triggerPull: (sourceId, sessionId?) => http.triggerPull(sourceId, sessionId),
-    triggerPullAll: (sourceId) => http.triggerPullAll(sourceId),
-    onPullResult: (cb) => http.onPullResult(cb),
-    fetchRemoteSessions: (baseUrl, token?, query?) => http.fetchRemoteSessions(baseUrl, token, query),
-  }
 }
 
 function createWebTransport(): ApiTransport {
@@ -251,17 +228,16 @@ function createWebTransport(): ApiTransport {
   }
 }
 
-function getTransport(): ApiTransport {
-  if (IS_ELECTRON && typeof window !== 'undefined' && window.apiServerApi) {
-    return createElectronTransport()
-  }
-  return createWebTransport()
-}
-
 // ==================== Store ====================
 
 export const useApiServerStore = defineStore('apiServer', () => {
-  const transport = getTransport()
+  // The store is created by the shell before initServices().
+  let transport: ApiTransport | undefined
+  function getTransport(): ApiTransport {
+    return (transport ??= IS_ELECTRON
+      ? { ...createWebTransport(), ...useDesktopService().apiServer }
+      : createWebTransport())
+  }
 
   const config = ref<ApiServerConfig>({
     enabled: false,
@@ -291,7 +267,7 @@ export const useApiServerStore = defineStore('apiServer', () => {
 
   async function fetchConfig() {
     try {
-      config.value = await transport.getConfig()
+      config.value = await getTransport().getConfig()
     } catch (err) {
       console.error('[ApiServerStore] Failed to fetch config:', err)
     }
@@ -299,7 +275,7 @@ export const useApiServerStore = defineStore('apiServer', () => {
 
   async function fetchStatus() {
     try {
-      status.value = await transport.getStatus()
+      status.value = await getTransport().getStatus()
     } catch (err) {
       console.error('[ApiServerStore] Failed to fetch status:', err)
     }
@@ -312,7 +288,7 @@ export const useApiServerStore = defineStore('apiServer', () => {
   async function setEnabled(enabled: boolean) {
     loading.value = true
     try {
-      status.value = await transport.setEnabled(enabled)
+      status.value = await getTransport().setEnabled(enabled)
       await fetchConfig()
     } catch (err) {
       console.error('[ApiServerStore] Failed to set enabled:', err)
@@ -324,7 +300,7 @@ export const useApiServerStore = defineStore('apiServer', () => {
   async function setPort(port: number) {
     loading.value = true
     try {
-      status.value = await transport.setPort(port)
+      status.value = await getTransport().setPort(port)
       await fetchConfig()
     } catch (err) {
       console.error('[ApiServerStore] Failed to set port:', err)
@@ -335,14 +311,14 @@ export const useApiServerStore = defineStore('apiServer', () => {
 
   async function regenerateToken() {
     try {
-      config.value = await transport.regenerateToken()
+      config.value = await getTransport().regenerateToken()
     } catch (err) {
       console.error('[ApiServerStore] Failed to regenerate token:', err)
     }
   }
 
   function listenStartupError() {
-    return transport.onStartupError((data) => {
+    return getTransport().onStartupError((data) => {
       status.value.error = data.error
       status.value.running = false
     })
@@ -354,7 +330,7 @@ export const useApiServerStore = defineStore('apiServer', () => {
   async function fetchDataSources() {
     const request = ++sourceRequest
     try {
-      const sources = await transport.getDataSources()
+      const sources = await getTransport().getDataSources()
       if (request === sourceRequest) dataSources.value = sources
       return sources
     } catch (err) {
@@ -371,7 +347,7 @@ export const useApiServerStore = defineStore('apiServer', () => {
     pullLimit?: number
   }) {
     try {
-      const ds = await transport.addDataSource(partial)
+      const ds = await getTransport().addDataSource(partial)
       dataSources.value.push(ds)
       return ds
     } catch (err) {
@@ -385,7 +361,7 @@ export const useApiServerStore = defineStore('apiServer', () => {
     updates: Partial<Pick<DataSource, 'name' | 'baseUrl' | 'token' | 'intervalMinutes' | 'pullLimit' | 'enabled'>>
   ) {
     try {
-      const ds = await transport.updateDataSource(id, updates)
+      const ds = await getTransport().updateDataSource(id, updates)
       if (ds) {
         const idx = dataSources.value.findIndex((s) => s.id === id)
         if (idx !== -1) dataSources.value[idx] = ds
@@ -401,7 +377,7 @@ export const useApiServerStore = defineStore('apiServer', () => {
 
   async function deleteDataSource(id: string): Promise<RemovalResult> {
     try {
-      const ok = await transport.deleteDataSource(id)
+      const ok = await getTransport().deleteDataSource(id)
       if (ok) {
         dataSources.value = dataSources.value.filter((s) => s.id !== id)
       }
@@ -418,7 +394,7 @@ export const useApiServerStore = defineStore('apiServer', () => {
   async function addImportSessions(sourceId: string, sessions: Array<{ name: string; remoteSessionId: string }>) {
     try {
       await preparePull(sourceId)
-      const added = await transport.addImportSessions(sourceId, sessions)
+      const added = await getTransport().addImportSessions(sourceId, sessions)
       await fetchDataSources()
       if (added.length > 0) {
         pollDataSourceUpdates(
@@ -506,7 +482,7 @@ export const useApiServerStore = defineStore('apiServer', () => {
   ): Promise<RemovalResult> {
     let result: RemovalResult = 'success'
     try {
-      if (!(await transport.removeImportSession(sourceId, sessionId, deleteData))) return 'failed'
+      if (!(await getTransport().removeImportSession(sourceId, sessionId, deleteData))) return 'failed'
     } catch (err) {
       const response = err as { status?: number; partial?: boolean }
       if (response.status === 409) return 'busy'
@@ -554,16 +530,23 @@ export const useApiServerStore = defineStore('apiServer', () => {
   }
 
   function triggerPull(sourceId: string, sessionId?: string) {
-    return runPull(sourceId, sessionId, () => transport.triggerPull(sourceId, sessionId))
+    return runPull(sourceId, sessionId, () => getTransport().triggerPull(sourceId, sessionId))
   }
 
   function triggerPullAll(sourceId: string) {
-    return runPull(sourceId, undefined, () => transport.triggerPullAll(sourceId))
+    return runPull(sourceId, undefined, () => getTransport().triggerPullAll(sourceId))
   }
 
+  let stopListening: (() => void) | undefined
   function listenPullResult() {
-    resultPoller?.stop()
-    const listener = transport.onPullResult(async (changes) => {
+    stopListening?.()
+    const stopImports = IS_ELECTRON
+      ? useDesktopService().apiServer.onImportCompleted((source) => {
+          if (source === 'pull') void checkPullResults()
+          else void useSessionStore().refreshSessionData(null)
+        })
+      : undefined
+    const listener = getTransport().onPullResult(async (changes) => {
       const connectors = useConnectorStore()
       const { targets, unknownTarget } = getSyncWrites(changes)
       const refreshSources = Promise.all([
@@ -597,15 +580,18 @@ export const useApiServerStore = defineStore('apiServer', () => {
       await refreshSources
     })
     resultPoller = listener
-    return () => {
+    stopListening = () => {
+      if (resultPoller !== listener) return
+      stopImports?.()
       listener.stop()
-      if (resultPoller === listener) resultPoller = undefined
+      resultPoller = undefined
+      stopListening = undefined
     }
+    return stopListening
   }
 
   onScopeDispose(() => {
-    resultPoller?.stop()
-    resultPoller = undefined
+    stopListening?.()
     clearInterval(progressTimer)
     for (const timer of subscriptionTimers) clearInterval(timer)
     subscriptionTimers.clear()
@@ -618,7 +604,7 @@ export const useApiServerStore = defineStore('apiServer', () => {
     token?: string,
     query?: { keyword?: string; limit?: number; cursor?: string }
   ): Promise<RemoteSessionDiscoveryResult> {
-    return transport.fetchRemoteSessions(baseUrl, token, query)
+    return getTransport().fetchRemoteSessions(baseUrl, token, query)
   }
 
   return {

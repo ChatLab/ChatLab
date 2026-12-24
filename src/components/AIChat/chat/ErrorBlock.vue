@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { SerializedErrorInfo } from '@electron/shared/types'
+import type { SerializedErrorInfo } from '@openchatlab/shared-types'
 import ErrorDetailModal from './ErrorDetailModal.vue'
 
 const { t } = useI18n()

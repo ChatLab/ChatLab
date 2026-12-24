@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { getDesktopBridge } from '@/services/desktop'
 import { ref, onMounted, onUnmounted } from 'vue'
 
 // 当前平台
@@ -15,22 +16,22 @@ onMounted(() => {
   isWindows.value = navigator.platform.toLowerCase().includes('win')
 
   // 监听窗口状态变化
-  stop = window.api?.onWindowState((maximized) => {
+  stop = getDesktopBridge()?.window.onWindowState((maximized) => {
     isMaximized.value = maximized
   })
 })
 
 // 窗口控制
 function minimize() {
-  window.api?.minimize()
+  getDesktopBridge()?.window.minimize()
 }
 
 function maximize() {
-  window.api?.toggleMaximize()
+  getDesktopBridge()?.window.toggleMaximize()
 }
 
 function close() {
-  window.api?.closeWindow()
+  getDesktopBridge()?.window.closeWindow()
 }
 </script>
 

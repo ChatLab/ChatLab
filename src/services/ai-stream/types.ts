@@ -1,5 +1,12 @@
 import type { PlanContentBlock } from '@/services/ai/planBlocks'
-import type { AIEntityRef, ChartAutoMode, ToolProgress } from '@openchatlab/shared-types'
+import type {
+  AIEntityRef,
+  ChartAutoMode,
+  ToolProgress,
+  TokenUsage,
+  AgentRuntimeStatus,
+  SerializedErrorInfo,
+} from '@openchatlab/shared-types'
 
 export interface LlmStreamChunk {
   content: string
@@ -69,31 +76,7 @@ export interface RouteDecision {
   }
 }
 
-export interface TokenUsage {
-  promptTokens: number
-  completionTokens: number
-  totalTokens: number
-  cacheReadTokens: number
-  cacheWriteTokens: number
-}
-
-export interface AgentRuntimeStatus {
-  phase: 'compressing' | 'preparing' | 'thinking' | 'tool_running' | 'responding' | 'completed' | 'aborted' | 'error'
-  round: number
-  toolsUsed: number
-  currentTool?: string
-  contextTokens: number
-  totalUsage: TokenUsage
-  updatedAt: number
-}
-
-export interface SerializedErrorInfo {
-  name: string | null
-  message: string | null
-  stack?: string | null
-  friendlyMessage?: string | null
-  url?: string | null
-}
+export type { TokenUsage, AgentRuntimeStatus, SerializedErrorInfo } from '@openchatlab/shared-types'
 
 export interface AgentStreamResult {
   success: boolean

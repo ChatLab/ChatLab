@@ -72,10 +72,6 @@ export interface Requests extends LockRequests {
   'network:saveProxyConfig': (config: ProxyConfig) => Result
   'network:testProxyConnection': (url: string) => Result
   'cache:selectDataDir': () => Result & { path?: string }
-  'cache:setDataDir': (payload: {
-    path: string | null
-    migrate: boolean
-  }) => Result & { from?: string; to?: string; requiresRelaunch?: boolean }
   'api:getConfig': () => ApiServerConfig
   'api:getStatus': () => ApiServerStatus
   'api:setEnabled': (enabled: boolean) => ApiServerStatus

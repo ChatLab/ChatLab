@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useDesktopService } from '@/services/desktop'
 import { FileDropZone } from '@/components/UI'
 import FileListItem from './FileListItem.vue'
 import ChatSelector, { type ChatInfo } from './ChatSelector.vue'
@@ -12,7 +13,7 @@ import { getSessionRoute } from '@/routes/session'
 import { useI18n } from 'vue-i18n'
 import { useImportStore, type SingleImport, type BatchFileInfo, type MergeFileInfo } from '@/stores/import'
 import { useSessionStore } from '@/stores/session'
-import { useImportService, usePlatformService, type ImportResult } from '@/services'
+import { useImportService, type ImportResult } from '@/services'
 import { IS_ELECTRON } from '@/utils/platform'
 import { useCacheService } from '@/services/cache/service'
 import { useToast } from '@/composables/useToast'
@@ -268,7 +269,7 @@ async function handleClickImport() {
 
   if (IS_ELECTRON) {
     const request = selection.start()
-    const result = await usePlatformService().showOpenDialog({
+    const result = await useDesktopService().dialog.showOpenDialog({
       title: t('home.import.selectFiles'),
       properties: ['openFile', 'multiSelections'],
       filters: [
@@ -399,7 +400,7 @@ async function handleClickImportDirectory() {
   importDiagnostics.value = null
   if (IS_ELECTRON) {
     const request = selection.start()
-    const result = await usePlatformService().showOpenDialog({
+    const result = await useDesktopService().dialog.showOpenDialog({
       title: t('home.import.selectFolder'),
       properties: ['openDirectory'],
     })

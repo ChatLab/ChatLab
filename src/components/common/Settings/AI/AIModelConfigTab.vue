@@ -4,7 +4,7 @@ import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { useLLMStore, type AIServiceConfigDisplay } from '@/stores/llm'
 import { useLLMService } from '@/services'
-import type { ProviderDefinition } from '@electron/preload/index'
+import type { ProviderDefinition } from '@openchatlab/core'
 import AIModelEditModal from './AIModelEditModal.vue'
 import AlertTips from './AlertTips.vue'
 

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { getDesktopBridge } from '@/services/desktop'
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, provide, readonly, ref, watch } from 'vue'
 import { useColorMode } from '@vueuse/core'
 import { useRoute, useRouter } from 'vue-router'
@@ -163,20 +164,6 @@ async function redirectFromHiddenInsightPageSafely(): Promise<void> {
   }
 }
 
-function listenForPullResults() {
-  const stopPulls = apiServerStore.listenPullResult()
-  if (!IS_ELECTRON) return stopPulls
-  const stopImports = window.apiServerApi.onImportCompleted((source) => {
-    // A pull wakes the shared result poller. External API writes do not identify the target.
-    if (source === 'pull') void apiServerStore.checkPullResults()
-    else void sessionStore.refreshSessionData(null)
-  })
-  return () => {
-    stopImports()
-    stopPulls()
-  }
-}
-
 async function initializeApp() {
   if (initInProgress || isRuntimeReady.value) return
   initInProgress = true
@@ -184,7 +171,9 @@ async function initializeApp() {
   presentationWarning.value = false
   try {
     if (IS_ELECTRON) {
-      const ep = await window.internalApi?.getEndpoint().catch(() => null)
+      const ep = await getDesktopBridge()
+        ?.internal.getEndpoint()
+        .catch(() => null)
       if (!ep?.baseUrl || !ep.token) throw new Error(t('common.desktopApiUnavailable'))
       configureHttpClient({ baseUrl: ep.baseUrl + '/_web', token: ep.token })
     }
@@ -250,7 +239,7 @@ async function initializeApp() {
             },
           },
         ],
-        listenForPullResults,
+        listenForPullResults: apiServerStore.listenPullResult,
       })
       // 401 会先切换到登录页；不要把这次未认证尝试标记为就绪，登录后由 route watcher 完整重试。
       if (result.deferred) return
@@ -290,7 +279,7 @@ async function initializeApp() {
         await sessionStore.loadSessions()
         markStartupPhase('sessions-settled')
       },
-      listenForPullResults,
+      listenForPullResults: apiServerStore.listenPullResult,
     })
     unlistenPullResult ??= result.stopListeningForPullResults
     markStartupPhase('runtime-ready')
@@ -365,7 +354,7 @@ watch(
   (val) => {
     if (!IS_ELECTRON) return
     const mode = val === 'auto' ? 'system' : (val as 'light' | 'dark')
-    window.api?.setThemeSource(mode)
+    getDesktopBridge()?.window.setThemeSource(mode)
   },
   { immediate: true }
 )
@@ -390,7 +379,7 @@ if (IS_ELECTRON) {
   watch(
     () => isStartupCoverHidden.value && isApplicationInteractive.value,
     (ready) => {
-      window.internalApi?.setInteractive(ready)
+      getDesktopBridge()?.internal.setInteractive(ready)
     }
   )
 }
@@ -410,7 +399,7 @@ onMounted(async () => {
   }
 
   if (IS_ELECTRON) {
-    stopExitListener = window.internalApi?.onPrepareExit(async () => {
+    stopExitListener = getDesktopBridge()?.internal.onPrepareExit(async () => {
       const saved = await Promise.all([flushBackendPreferences(), settingsStore.flushPresentationSaves()])
       return saved.every(Boolean)
     })

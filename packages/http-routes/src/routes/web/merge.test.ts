@@ -145,6 +145,21 @@ test('parses raw exports for merge and releases their previews after execution',
     assert.equal(messageCount, 1)
     assert.equal(memberCount, 1)
     const handles = [handle]
+    if (name === 'chat.json') {
+      const other = await app.inject({ method: 'POST', url: '/_web/merge/parse', payload: { filePath } })
+      const otherHandle = other.json().handle
+      assert.ok(otherHandle && otherHandle !== handle)
+      const rejected = await app.inject({
+        method: 'POST',
+        url: '/_web/merge/conflicts',
+        payload: { handles: [otherHandle, 'missing'] },
+      })
+      assert.equal(rejected.statusCode, 404)
+      const clear = (payload: { handle?: string }) => app.inject({ method: 'POST', url: '/_web/merge/clear', payload })
+      assert.equal((await clear({})).statusCode, 400)
+      assert.equal((await clear({ handle: otherHandle })).statusCode, 200)
+      assert.equal(mergeSessionCache.openReader(otherHandle), null)
+    }
     const conflicts = await app.inject({ method: 'POST', url: '/_web/merge/conflicts', payload: { handles } })
     assert.equal(conflicts.statusCode, 200, conflicts.body)
     assert.equal(conflicts.json().totalMessages, 1)
