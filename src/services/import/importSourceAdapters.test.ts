@@ -495,3 +495,51 @@ it('uploads once, sends only selected options and preserves SSE events across ne
   assert.match(JSON.stringify(events), /telegram/)
   assert.doesNotMatch(JSON.stringify(events), /private/)
 })
+
+it('shares one upload between incremental preview and confirmation without replaying expired files', async () => {
+  const requests: unknown[] = []
+  const events: unknown[] = []
+  const file = new File(['private content'], 'private.json')
+  const adapter = new TelemetryImportAdapter(new FetchImportAdapter(), {
+    trackAnalyticsEvent: async (name, properties) => {
+      events.push({ name, properties })
+    },
+  })
+  const sourceId = 'private-source'
+  const url = '/_web/sessions/target/import/incremental'
+  let expired = false
+  globalThis.fetch = async (input, init) => {
+    if (init?.body instanceof FormData) {
+      requests.push('upload')
+      return Response.json({ success: true, source: { kind: 'file', sourceId, format: null, chats: [] } })
+    }
+    if (init?.method === 'DELETE') {
+      requests.push('release')
+      return new Response()
+    }
+    requests.push([String(input), JSON.parse(String(init?.body))])
+    if (expired) return Response.json({ success: false, error: 'error.import_source_expired' }, { status: 400 })
+    if (String(input).endsWith('/analyze'))
+      return Response.json({ newMessageCount: 2, duplicateCount: 0, totalInFile: 2, platform: 'qq' })
+    return new Response('event: done\ndata: {"success":true,"newMessageCount":1}\n\n')
+  }
+  const source = await adapter.prepareFileSource!(file)
+  const preview = await adapter.analyzeIncrementalImport('target', file, source.sourceId)
+  assert.equal(preview.newMessageCount, 2)
+  const result = await adapter.incrementalImport('target', file, undefined, source.sourceId)
+  assert.equal(result.newMessageCount, 1)
+  await adapter.releaseImportSource(source.sourceId)
+  assert.deepEqual(requests, ['upload', [url + '/analyze', { sourceId }], [url, { sourceId }], 'release'])
+  assert.deepEqual(events, [{ name: 'incremental_import_used', properties: undefined }])
+  expired = true
+  requests.length = 0
+  assert.equal((await adapter.analyzeIncrementalImport('target', file, sourceId)).error, 'error.import_source_expired')
+  assert.equal(
+    (await adapter.incrementalImport('target', file, undefined, sourceId)).error,
+    'error.import_source_expired'
+  )
+  assert.deepEqual(requests, [
+    [url + '/analyze', { sourceId }],
+    [url, { sourceId }],
+  ])
+})

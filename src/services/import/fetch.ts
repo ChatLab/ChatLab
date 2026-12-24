@@ -27,7 +27,20 @@ import { get, fetchWithAuth, getBaseUrl } from '../utils/http'
 
 async function uploadError(response: Response): Promise<string> {
   if (response.status === 413) return 'error.upload_limit_exceeded'
+  if (response.status === 400 && response.headers.get('content-type')?.includes('application/json')) {
+    const data = await response.json().catch(() => null)
+    return typeof data?.error === 'string' && data.error.startsWith('error.') ? data.error : 'error.import_failed'
+  }
   return `HTTP ${response.status}: ${await response.text()}`
+}
+
+function incrementalRequest(file: File, sourceId?: string): RequestInit {
+  if (sourceId !== undefined) {
+    return { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sourceId }) }
+  }
+  const form = new FormData()
+  form.append('file', file)
+  return { method: 'POST', body: form }
 }
 
 async function consumeSseStream<T>(res: Response, fallback: T, onProgress?: (p: ImportProgress) => void): Promise<T> {
@@ -341,18 +354,19 @@ export class FetchImportAdapter implements ImportAdapter {
     })
   }
 
-  async analyzeIncrementalImport(sessionId: string, file: File | string): Promise<IncrementalAnalysis> {
+  async analyzeIncrementalImport(
+    sessionId: string,
+    file: File | string,
+    sourceId?: string
+  ): Promise<IncrementalAnalysis> {
     if (typeof file === 'string') {
       return { newMessageCount: 0, duplicateCount: 0, totalInFile: 0, error: 'File path not supported in Web mode' }
     }
 
-    const form = new FormData()
-    form.append('file', file)
-
-    const res = await fetchWithAuth(`${getBaseUrl()}/sessions/${sessionId}/import/incremental/analyze`, {
-      method: 'POST',
-      body: form,
-    })
+    const res = await fetchWithAuth(
+      `${getBaseUrl()}/sessions/${encodeURIComponent(sessionId)}/import/incremental/analyze`,
+      incrementalRequest(file, sourceId)
+    )
 
     if (!res.ok) {
       return { newMessageCount: 0, duplicateCount: 0, totalInFile: 0, error: await uploadError(res) }
@@ -364,19 +378,17 @@ export class FetchImportAdapter implements ImportAdapter {
   async incrementalImport(
     sessionId: string,
     file: File | string,
-    onProgress?: (p: ImportProgress) => void
+    onProgress?: (p: ImportProgress) => void,
+    sourceId?: string
   ): Promise<IncrementalImportResult> {
     if (typeof file === 'string') {
       return { success: false, newMessageCount: 0, error: 'File path not supported in Web mode' }
     }
 
-    const form = new FormData()
-    form.append('file', file)
-
-    const res = await fetchWithAuth(`${getBaseUrl()}/sessions/${sessionId}/import/incremental`, {
-      method: 'POST',
-      body: form,
-    })
+    const res = await fetchWithAuth(
+      `${getBaseUrl()}/sessions/${encodeURIComponent(sessionId)}/import/incremental`,
+      incrementalRequest(file, sourceId)
+    )
 
     if (!res.ok) {
       return { success: false, newMessageCount: 0, error: await uploadError(res) }
