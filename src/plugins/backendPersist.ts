@@ -1,26 +1,11 @@
-/**
- * Pinia Backend Persist Plugin
- *
- * Declarative configuration for syncing store fields to preferences.json.
- * Stores use `backendPersist: { pick: [...] }` to opt-in.
- *
- * Usage in store:
- *   backendPersist: { pick: ['field1', 'field2'] }
- *   backendPersist: { pick: ['schemes', 'defaultSchemeId'], key: 'wordFilter' }
- *
- * The `key` option nests all picked fields under that key in preferences.json.
- */
-
-import type { PiniaPlugin } from 'pinia'
+import type { PiniaPlugin, StoreGeneric } from 'pinia'
 import { watch } from 'vue'
-import type { Preferences } from '@openchatlab/shared-types'
+import type { Preferences, PreferencesPatch } from '@openchatlab/shared-types'
+import type { PreferencesAdapter } from '@/services/preferences/types'
 
 export interface BackendPersistConfig {
-  /** Store fields to persist */
   pick: string[]
-  /** Nest picked fields under this key in preferences.json */
   key?: string
-  /** Serialize store state before saving to preferences.json */
   serialize?: (store: Record<string, unknown>) => Partial<Preferences>
 }
 
@@ -30,143 +15,155 @@ declare module 'pinia' {
   }
 }
 
-type SaveFn = (partial: Partial<Preferences>) => Promise<unknown>
+type Fields = Record<string, unknown>
+interface Registration {
+  store: StoreGeneric
+  config: BackendPersistConfig
+  // Changed fields, plus the specific keys edited inside object preferences.
+  dirty: Map<string, Set<string>>
+}
 
-const stores: Map<string, { store: ReturnType<any>; config: BackendPersistConfig }> = new Map()
-const dirtyFieldsByStore = new Map<string, Set<string>>()
-let saveFn: SaveFn | null = null
-let saveTimer: ReturnType<typeof setTimeout> | null = null
-let pendingSave: Record<string, unknown> = {}
-let hydrationSettled = false
-let applyingHydration = false
-let hydratedPreferences: Preferences | null = null
+const stores = new Map<string, Registration>()
+let service: Pick<PreferencesAdapter, 'getPreferences' | 'savePreferences'> | undefined
+let onUnsaved: ((retry: () => void) => void) | undefined
+let hydrated: Preferences | undefined
+let reading = false
+let applying = false
+let timer: ReturnType<typeof setTimeout> | undefined
 
-function flushSave() {
-  saveTimer = null
-  if (!saveFn || !hydrationSettled || Object.keys(pendingSave).length === 0) return
-  const toSave = { ...pendingSave }
-  pendingSave = {}
-  saveFn(toSave as Partial<Preferences>).catch((err) => {
+function isRecord(value: unknown): value is Fields {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+
+// Collections start empty. Before the first successful read, absence cannot mean deletion.
+function mergeEarlyEdit(remote: unknown, local: unknown): unknown {
+  if (Array.isArray(remote) && Array.isArray(local)) {
+    const byId = new Map()
+    for (const item of [...remote, ...local]) byId.set(typeof item === 'string' ? item : item.id, item)
+    return [...byId.values()]
+  }
+  if (isRecord(remote) && isRecord(local)) return { ...remote, ...local }
+  return local
+}
+
+function hydrate({ store, config, dirty }: Registration, prefs: Preferences) {
+  const source = config.key ? (prefs as unknown as Fields)[config.key] : prefs
+  if (!isRecord(source)) return
+  store.$patch((state) => {
+    for (const field of config.pick) {
+      const remote = source[field]
+      if (remote === undefined) continue
+      const keys = dirty.get(field)
+      const local = state[field]
+      if (isRecord(local) && isRecord(remote)) {
+        const merged = { ...local, ...remote }
+        for (const key of keys ?? []) merged[key] = mergeEarlyEdit(remote[key], local[key])
+        state[field] = merged
+      } else {
+        state[field] = keys ? mergeEarlyEdit(remote, local) : remote
+      }
+    }
+  })
+}
+
+function snapshot({ store, config }: Registration, field: string) {
+  const values = config.serialize?.(store.$state) ?? store.$state
+  return JSON.stringify((values as Fields)[field])
+}
+
+function collectChanges(): PreferencesPatch {
+  const patch: Fields = {}
+  for (const entry of stores.values()) {
+    const { dirty, config } = entry
+    if (!dirty.size) continue
+    const fields: Fields = {}
+    for (const [field, keys] of dirty) {
+      const value = JSON.parse(snapshot(entry, field))
+      fields[field] =
+        field === 'thinkingLevels' || field === 'aiGlobalSettings'
+          ? Object.fromEntries([...keys].map((key) => [key, value[key]]))
+          : value
+    }
+    if (config.key) patch[config.key] = fields
+    else Object.assign(patch, fields)
+    dirty.clear()
+  }
+  return patch as PreferencesPatch
+}
+
+function hasChanges() {
+  return [...stores.values()].some(({ dirty }) => dirty.size > 0)
+}
+
+async function readPreferences() {
+  if (!service || reading) return
+  reading = true
+  try {
+    const prefs = await service.getPreferences()
+    applying = true
+    for (const entry of stores.values()) hydrate(entry, prefs)
+    hydrated = prefs
+  } catch {
+    console.warn('[BackendPersist] Preferences unavailable, keeping local edits')
+  } finally {
+    applying = false
+    reading = false
+  }
+}
+
+async function flushSave() {
+  if (!service || reading || !hasChanges()) return
+  if (!hydrated) await readPreferences()
+  if (!hydrated) {
+    onUnsaved?.(flushSave)
+    return
+  }
+  await service.savePreferences(collectChanges()).catch((err) => {
     console.warn('[BackendPersist] Save failed:', err)
   })
 }
 
 function scheduleSave() {
-  if (saveTimer) clearTimeout(saveTimer)
-  saveTimer = setTimeout(flushSave, 500)
+  if (!service || reading) return
+  clearTimeout(timer)
+  timer = setTimeout(flushSave, 500)
 }
 
-function collectAndQueue(store: Record<string, unknown>, config: BackendPersistConfig) {
-  if (config.serialize) {
-    Object.assign(pendingSave, config.serialize(store))
-    scheduleSave()
-    return
-  }
-
-  const data: Record<string, unknown> = {}
-  for (const field of config.pick) {
-    data[field] = JSON.parse(JSON.stringify(store[field]))
-  }
-  if (config.key) {
-    pendingSave[config.key] = data
-  } else {
-    Object.assign(pendingSave, data)
-  }
-  scheduleSave()
-}
-
-/**
- * Call once after services are initialized to enable write-back.
- */
-export function initBackendPersist(fn: SaveFn): void {
-  saveFn = fn
-  if (hydrationSettled && Object.keys(pendingSave).length > 0) scheduleSave()
-}
-
-function applyStoreHydration(
-  storeId: string,
-  store: ReturnType<any>,
-  config: BackendPersistConfig,
-  prefs: Preferences
-): void {
-  const source = config.key
-    ? (prefs as unknown as Record<string, unknown>)[config.key]
-    : (prefs as unknown as Record<string, unknown>)
-  if (!source || typeof source !== 'object') return
-
-  const dirtyFields = dirtyFieldsByStore.get(storeId)
-  const patch: Record<string, unknown> = {}
-  for (const field of config.pick) {
-    if (dirtyFields?.has(field)) continue
-    const val = (source as Record<string, unknown>)[field]
-    if (val !== undefined) patch[field] = val
-  }
-  if (Object.keys(patch).length > 0) {
-    store.$patch(patch)
-  }
-}
-
-function settleHydration(): void {
-  if (saveTimer) clearTimeout(saveTimer)
-  saveTimer = null
-  pendingSave = {}
-  hydrationSettled = true
-
-  // Rebuild queued writes from the merged store state so a pre-hydration edit
-  // cannot save default values over unrelated fields loaded from the backend.
-  for (const storeId of dirtyFieldsByStore.keys()) {
-    const registered = stores.get(storeId)
-    if (registered) collectAndQueue(registered.store.$state, registered.config)
-  }
-  dirtyFieldsByStore.clear()
-}
-
-/**
- * Hydrate all registered stores from backend preferences data.
- * Fields changed locally while the request was pending keep their local value.
- */
-export function hydrateAllStores(prefs: Preferences): void {
-  hydratedPreferences = prefs
-  applyingHydration = true
-  try {
-    for (const [storeId, { store, config }] of stores) {
-      applyStoreHydration(storeId, store, config, prefs)
-    }
-  } finally {
-    applyingHydration = false
-  }
-  settleHydration()
-}
-
-/** Mark hydration as complete when backend preferences could not be loaded. */
-export function completeBackendPersistHydration(): void {
-  settleHydration()
+export async function initBackendPersist(
+  adapter: Pick<PreferencesAdapter, 'getPreferences' | 'savePreferences'>,
+  notifyUnsaved?: (retry: () => void) => void
+) {
+  service = adapter
+  onUnsaved = notifyUnsaved
+  await readPreferences()
+  if (hasChanges()) scheduleSave()
 }
 
 export const backendPersistPlugin: PiniaPlugin = ({ store, options }) => {
   const config = options.backendPersist
   if (!config) return
-
-  stores.set(store.$id, { store, config })
-
-  // Stores created lazily after startup still need the already-loaded backend state.
-  if (hydrationSettled && hydratedPreferences) {
-    applyStoreHydration(store.$id, store, config, hydratedPreferences)
-  }
+  const entry: Registration = { store, config, dirty: new Map() }
+  stores.set(store.$id, entry)
+  if (hydrated) hydrate(entry, hydrated)
 
   for (const field of config.pick) {
+    // Observe the persisted representation. Runtime-only built-in rule changes are invisible here.
     watch(
-      () => store.$state[field],
-      () => {
-        if (applyingHydration) return
-        if (!hydrationSettled) {
-          const dirtyFields = dirtyFieldsByStore.get(store.$id) ?? new Set<string>()
-          dirtyFields.add(field)
-          dirtyFieldsByStore.set(store.$id, dirtyFields)
+      () => snapshot(entry, field),
+      (next, previous) => {
+        if (applying) return
+        const keys = entry.dirty.get(field) ?? new Set<string>()
+        const current = JSON.parse(next)
+        if (isRecord(current)) {
+          const before = JSON.parse(previous)
+          for (const key of new Set([...Object.keys(before), ...Object.keys(current)])) {
+            if (JSON.stringify(current[key]) !== JSON.stringify(before[key])) keys.add(key)
+          }
         }
-        collectAndQueue(store.$state, config)
+        entry.dirty.set(field, keys)
+        scheduleSave()
       },
-      { deep: true, flush: 'sync' }
+      { flush: 'sync' }
     )
   }
 }

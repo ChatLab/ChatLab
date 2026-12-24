@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { setImmediate as waitForImmediate } from 'node:timers/promises'
 import test from 'node:test'
-import { effectScope } from 'vue'
+import { backendPersistPlugin } from '@/plugins/backendPersist'
+import { usePromptStore } from '@/stores/prompt'
+import { createApp, effectScope } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import type { Preferences, PreferencesAdapter, PresentationPreferences, UiConfig } from '@/services'
 import { registerAdapter } from '@/services/registry'
@@ -33,7 +35,7 @@ function createMemoryStorage(): Storage {
   }
 }
 
-test('hydrates delayed behavioral config without overwriting or losing early user edits', async () => {
+test('keeps early UI edits and retries unreadable preferences before saving model choices', async (t) => {
   Object.defineProperties(globalThis, {
     localStorage: { configurable: true, value: createMemoryStorage() },
     sessionStorage: { configurable: true, value: createMemoryStorage() },
@@ -41,6 +43,9 @@ test('hydrates delayed behavioral config without overwriting or losing early use
   })
 
   const preferences = createDeferred<Preferences>()
+  let readable = false
+  const saved: unknown[] = []
+  let retry: (() => void) | undefined
   const presentation = createDeferred<PresentationPreferences>()
   const savedUiConfig: Array<Partial<UiConfig>> = []
   const savedLocales: string[] = []
@@ -49,8 +54,14 @@ test('hydrates delayed behavioral config without overwriting or losing early use
     getPresentationPreferences: async () => {
       throw new Error('the existing bootstrap request should be reused')
     },
-    getPreferences: () => preferences.promise,
-    savePreferences: async () => ({ success: true }),
+    getPreferences: async () => {
+      if (!readable) throw new Error('read failed')
+      return preferences.promise
+    },
+    savePreferences: async (patch) => {
+      saved.push(patch)
+      return { success: true }
+    },
     getUiConfig: async () => ({
       default_session_tab: 'insights',
       session_gap_threshold: 1800,
@@ -67,7 +78,9 @@ test('hydrates delayed behavioral config without overwriting or losing early use
     },
   } satisfies PreferencesAdapter)
 
-  setActivePinia(createPinia())
+  const pinia = createPinia().use(backendPersistPlugin)
+  createApp({}).use(pinia)
+  setActivePinia(pinia)
   const { initPreferencesSync } = await import('./usePreferencesSync')
   const { getUiConfig, patchUiConfig } = await import('./useUiConfig')
   const { useSettingsStore } = await import('@/stores/settings')
@@ -77,6 +90,9 @@ test('hydrates delayed behavioral config without overwriting or losing early use
   let initialization!: Promise<void>
   scope.run(() => {
     initialization = initPreferencesSync({
+      onUnsaved: (action) => {
+        retry = action
+      },
       presentationPromise: presentation.promise,
       hydratePresentationLocale: false,
     })
@@ -115,7 +131,22 @@ test('hydrates delayed behavioral config without overwriting or losing early use
     { summary_strategy: 'standard' },
   ])
 
-  preferences.resolve({} as Preferences)
   await initialization
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const prompt = usePromptStore()
+  prompt.setThinkingLevel('model', 'one', 'low')
+  t.mock.timers.tick(500)
+  await waitForImmediate()
+  assert.deepEqual(saved, [])
+  assert.ok(retry)
+  readable = true
+  retry()
+  prompt.setThinkingLevel('model', 'two', 'high')
+  preferences.resolve({
+    customKeywordTemplates: [{ id: 'old', name: 'prior', keywords: [] }],
+  } as unknown as Preferences)
+  await waitForImmediate()
+  assert.equal(prompt.customKeywordTemplates[0].id, 'old')
+  assert.deepEqual(saved, [{ thinkingLevels: { 'model:one': 'low', 'model:two': 'high' } }])
   scope.stop()
 })

@@ -10,6 +10,38 @@ function createMemoryStorage(): Pick<Storage, 'getItem' | 'setItem'> {
   }
 }
 
+test('only a missing preference key permits a fresh write', async () => {
+  const storage = createMemoryStorage()
+  const adapter = new BrowserPreferencesAdapter(storage)
+  const key = 'chatlab:web-wasm:preferences'
+  storage.setItem(key, '{invalid')
+  await assert.rejects(adapter.getPreferences())
+  assert.equal((await adapter.savePreferences({ pinnedSessionIds: ['p'] })).success, false)
+  assert.equal(storage.getItem(key), '{invalid')
+  storage.setItem(key, JSON.stringify({ pinnedSessionIds: ['old'] }))
+  assert.deepEqual((await adapter.getPreferences()).pinnedSessionIds, ['old'])
+})
+
+test('browser preference patches retain sibling settings and model selections', async () => {
+  const adapter = new BrowserPreferencesAdapter(createMemoryStorage())
+  const schemes = [{ id: 'a', name: 'A', words: ['test'], createdAt: 1 }]
+  await adapter.savePreferences({
+    wordFilter: { schemes, defaultSchemeId: 'a', sessionSchemeOverrides: { x: null } },
+    aiGlobalSettings: { enableAutoSkill: false },
+    thinkingLevels: { first: 'low' },
+  })
+  await adapter.savePreferences({
+    wordFilter: { defaultSchemeId: null },
+    aiGlobalSettings: { maxMessagesPerRequest: 500 },
+    thinkingLevels: { second: 'high' },
+  })
+  const saved = await adapter.getPreferences()
+  assert.deepEqual(saved.wordFilter, { schemes, defaultSchemeId: null, sessionSchemeOverrides: { x: null } })
+  assert.deepEqual(saved.thinkingLevels, { first: 'low', second: 'high' })
+  assert.equal(saved.aiGlobalSettings.enableAutoSkill, false)
+  assert.equal(saved.aiGlobalSettings.maxMessagesPerRequest, 500)
+})
+
 test('persists the Web WASM locale in browser-local storage', async () => {
   const adapter = new BrowserPreferencesAdapter(createMemoryStorage())
 

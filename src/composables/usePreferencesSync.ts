@@ -1,23 +1,16 @@
-/**
- * Preferences Sync — load backend data on startup, wire up persistence.
- *
- * Hydration and reactive watchers for preferences.json are handled by
- * the backendPersist Pinia plugin. This module only orchestrates:
- * 1. Loading preferences.json / config.toml / locale from backend
- * 2. Feeding data to hydrateAllStores() and uiConfig/locale state
- * 3. Activating the plugin's save pipeline
- */
+/** Load presentation settings independently of the preference plugin's read/write cycle. */
 
 import { watch } from 'vue'
 import { usePreferencesService } from '@/services'
 import { useSettingsStore } from '@/stores/settings'
 import { getUiConfig, patchUiConfig, setUiConfig } from '@/composables/useUiConfig'
-import { completeBackendPersistHydration, hydrateAllStores, initBackendPersist } from '@/plugins/backendPersist'
+import { initBackendPersist } from '@/plugins/backendPersist'
 import type { PresentationPreferences, UiConfig } from '@/services/preferences/types'
 
 type ConfigField = keyof UiConfig | 'locale'
 
 export interface InitPreferencesSyncOptions {
+  onUnsaved?: (retry: () => void) => void
   presentationInitialized?: boolean
   presentationPromise?: Promise<PresentationPreferences>
   hydratePresentationLocale?: boolean
@@ -100,23 +93,7 @@ export async function initPreferencesSync(options: InitPreferencesSyncOptions = 
           settleConfigHydration()
         })
 
-  const preferencesTask = svc
-    .getPreferences()
-    .then((prefs) => {
-      // preferences.json fields — plugin handles field-level hydration
-      hydrateAllStores(prefs)
-    })
-    .catch((err) => {
-      console.warn('[PreferencesSync] Failed to load preferences, keeping current state:', err)
-      completeBackendPersistHydration()
-    })
-
-  await preferencesTask
-
-  // Activate write-back for preferences.json
-  initBackendPersist((partial) => svc.savePreferences(partial))
-
-  await presentationTask
+  await Promise.all([initBackendPersist(svc, options.onUnsaved), presentationTask])
 }
 
 function setupConfigWatchers(svc: ReturnType<typeof usePreferencesService>): void {

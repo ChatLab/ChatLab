@@ -2,6 +2,7 @@
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, provide, readonly, ref, watch } from 'vue'
 import { useColorMode } from '@vueuse/core'
 import { useRoute, useRouter } from 'vue-router'
+import { useToast } from '@/composables/useToast'
 import { useI18n } from 'vue-i18n'
 import TitleBar from '@/components/common/TitleBar.vue'
 import Sidebar from '@/components/common/Sidebar.vue'
@@ -50,6 +51,12 @@ const GlobalTaskBar = defineAsyncComponent(loadGlobalTaskBar)
 const DebugToolsPanel = defineAsyncComponent(loadDebugToolsPanel)
 
 const { t } = useI18n()
+const toast = useToast()
+const onUnsaved = (retry: () => void) =>
+  toast.fail(t('common.saveFailed'), {
+    actions: [{ label: t('common.retry'), onClick: retry }],
+    duration: 6000,
+  })
 
 const sessionStore = useSessionStore()
 const layoutStore = useLayoutStore()
@@ -196,6 +203,7 @@ async function initializeApp() {
             run: async () => {
               try {
                 await initPreferencesSync({
+                  onUnsaved,
                   presentationInitialized,
                   presentationPromise,
                   hydratePresentationLocale: false,
@@ -251,7 +259,7 @@ async function initializeApp() {
         markStartupPhase('services-ready')
       },
       initializePreferences: async () => {
-        await initPreferencesSync()
+        await initPreferencesSync({ onUnsaved })
         markStartupPhase('preferences-settled')
       },
       initializeLocale: async () => {
