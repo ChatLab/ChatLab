@@ -186,6 +186,7 @@ async function loadInitialMessages(anchorId?: number) {
   const query = toRaw(props.query)
   const { filter, senderId, keywords } = buildFilterParams(query)
   const targetId = anchorId ?? query.scrollToMessageId
+  let anchored = false
   try {
     const service = useMessageService()
     if (targetId) {
@@ -195,17 +196,22 @@ async function loadInitialMessages(anchorId?: number) {
         service.getMessageContext(sessionId, targetId, 0),
       ])
       if (!queryVersion.isCurrent(version)) return
-      messages.value = mapMessages([...before.messages, ...target, ...after.messages])
-      hasMoreBefore.value = before.hasMore
-      hasMoreAfter.value = after.hasMore
-    } else if (keywords?.length || senderId != null) {
+      // A member deletion can remove the visible message. Resume the original query in that case.
+      if (target.length) {
+        anchored = true
+        messages.value = mapMessages([...before.messages, ...target, ...after.messages])
+        hasMoreBefore.value = before.hasMore
+        hasMoreAfter.value = after.hasMore
+      }
+    }
+    if (!anchored && (keywords?.length || senderId != null)) {
       const result = await service.searchMessages(sessionId, keywords ?? [], filter, 100, 0, senderId)
       if (!queryVersion.isCurrent(version)) return
       isSearchMode.value = true
       messages.value = mapMessages(result.messages)
       searchOffset.value = result.messages.length
       hasMoreAfter.value = searchOffset.value < result.total
-    } else {
+    } else if (!anchored) {
       const result = await service.getAllRecentMessages(sessionId, filter, 100)
       if (!queryVersion.isCurrent(version)) return
       messages.value = mapMessages(result.messages)
@@ -222,7 +228,7 @@ async function loadInitialMessages(anchorId?: number) {
   // Wait until the loading placeholder has given way to the virtual scroller.
   await nextTick()
   if (!queryVersion.isCurrent(version)) return
-  if (targetId) {
+  if (anchored && targetId) {
     positionTimer = setTimeout(() => {
       if (queryVersion.isCurrent(version)) scrollToMessage(targetId)
     }, 100)
