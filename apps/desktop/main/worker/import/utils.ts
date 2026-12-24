@@ -6,7 +6,10 @@ import type Database from 'better-sqlite3'
 import * as fs from 'fs'
 import * as path from 'path'
 import { parentPort } from 'worker_threads'
-import { getDbDir, openRawDatabase } from '../core'
+import { getDbDir, getCacheDir, openRawDatabase } from '../core/dbCore'
+import { computeAndSetOverviewCache, deleteSessionCache } from '@openchatlab/node-runtime/src/cache/session-cache'
+import { appLogger } from '@openchatlab/node-runtime/src/logging/app-logger'
+import type { DatabaseAdapter } from '@openchatlab/core'
 import { CHAT_DB_TABLES, CHAT_DB_INDEXES } from '@openchatlab/core'
 import type { ParseProgress } from '@openchatlab/parser'
 
@@ -41,12 +44,27 @@ export function createDatabaseWithoutIndexes(sessionId: string): Database.Databa
   const dbPath = getDbPath(sessionId)
   const db = openRawDatabase(dbPath)
 
-  db.pragma('synchronous = NORMAL')
-  db.pragma('cache_size = -64000') // 64MB cache for write performance
+  try {
+    db.pragma('synchronous = NORMAL')
+    db.pragma('cache_size = -64000') // 64MB cache for write performance
 
-  db.exec(CHAT_DB_TABLES)
+    db.exec(CHAT_DB_TABLES)
 
-  return db
+    return db
+  } catch (error) {
+    db.close()
+    throw error
+  }
+}
+
+export function refreshImportCaches(db: DatabaseAdapter, sessionId: string) {
+  const cacheDir = getCacheDir()
+  try {
+    computeAndSetOverviewCache(db, sessionId, cacheDir)
+  } catch (error) {
+    appLogger.warn('import', 'Failed to refresh overview cache', error)
+  }
+  if (cacheDir) deleteSessionCache(sessionId, path.join(cacheDir, 'query'))
 }
 
 /**

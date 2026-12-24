@@ -14,7 +14,14 @@ import {
   sessionService,
   withDataDirImportLock,
 } from '@openchatlab/node-runtime'
-import { analyzeAutoImport, autoImport, autoImportBatch, incrementalImport, streamImport } from './stream-import'
+import {
+  analyzeIncrementalImport,
+  analyzeAutoImport,
+  autoImport,
+  autoImportBatch,
+  incrementalImport,
+  streamImport,
+} from './stream-import'
 
 const nativeBinding = path.resolve('apps/cli/native/better_sqlite3.node')
 
@@ -565,7 +572,7 @@ test('auto import keeps the selected JSONL occurrence policy in previews, creati
   }
 })
 
-test('analyzeAutoImport does not migrate legacy session databases', async (t) => {
+test('only writing to a selected legacy session migrates it, previews and other imports leave it alone', async (t) => {
   const root = makeTempDir()
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   const dbDir = path.join(root, 'data', 'databases')
@@ -618,6 +625,21 @@ test('analyzeAutoImport does not migrate legacy session databases', async (t) =>
     false
   )
   assert.equal(readDataDirCompatibilityMeta(path.join(root, 'data')), null)
+  const file = writeTempChatFile(root)
+  const created = await autoImport(manager, file)
+  assert.equal(created.importMode, 'created')
+  const untouched = manager.openRawSessionDatabase('legacy', { readonly: true })
+  assert.deepEqual(untouched.prepare('SELECT schema_version FROM meta').get(), { schema_version: 4 })
+  untouched.close()
+  const target = manager.openRawSessionDatabase(created.sessionId!)
+  target.exec('ALTER TABLE segment DROP COLUMN summary_message_count; UPDATE meta SET schema_version = 9')
+  target.close()
+  const append = await autoImport(manager, file, { sessionId: created.sessionId })
+  assert.equal(append.success, true, append.error)
+  assert.equal(append.duplicateCount, 1)
+  const migrated = manager.openRawSessionDatabase(created.sessionId!, { readonly: true })
+  assert.equal(migrated.prepare('SELECT summary_message_count FROM segment').all().length, 1)
+  migrated.close()
 })
 
 test('autoImport reports the same exact-message deduplication on create and incremental paths', async (t) => {
@@ -713,4 +735,36 @@ test('autoImport rejects a concurrent writer before opening a session database',
 
   assert.deepEqual(result, { success: false, error: IMPORT_IN_PROGRESS_ERROR_KEY })
   assert.equal(fs.readdirSync(path.join(root, 'data', 'databases')).length, 0)
+})
+
+test('append compatibility follows the target schema and a preview does not repair a missing marker', async (t) => {
+  const root = makeTempDir()
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const provider = createPathProvider(root)
+  const manager = new DatabaseManager(provider, { nativeBinding, runtime: { kind: 'cli', version: '0.25.1' } })
+  const file = writeTempChatFile(root)
+  const db = manager.openRawSessionDatabase('existing', { create: true, initializeChatTables: true })
+  db.prepare('INSERT INTO meta(name,platform,type,imported_at,schema_version) VALUES (?,?,?,?,?)').run(
+    'Older',
+    'qq',
+    'group',
+    1000,
+    5
+  )
+  db.close()
+  assert.equal((await incrementalImport(manager, 'existing', file)).newMessageCount, 1)
+  assert.equal(readDataDirCompatibilityMeta(provider.getUserDataDir()), null)
+  const existing = manager.openRawSessionDatabase('existing')
+  existing.exec("UPDATE meta SET schema_version=10; UPDATE member SET account_name='Old name'")
+  existing.close()
+  const preview = await analyzeIncrementalImport(manager, 'existing', file)
+  assert.equal(preview.duplicateCount, 1)
+  const noop = await incrementalImport(manager, 'existing', file, { metaUpdateMode: 'none', memberUpdateMode: 'none' })
+  assert.equal(noop.newMessageCount, 0)
+  assert.equal(noop.success, true)
+  assert.equal(readDataDirCompatibilityMeta(provider.getUserDataDir()), null)
+  const updated = await incrementalImport(manager, 'existing', file, { metaUpdateMode: 'none' })
+  assert.equal(updated.newMessageCount, 0)
+  assert.equal(updated.updates?.membersUpdated, 1)
+  assert.equal(readDataDirCompatibilityMeta(provider.getUserDataDir())?.minRuntimeVersion, '0.25.1')
 })

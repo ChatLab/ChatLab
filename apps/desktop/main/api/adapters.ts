@@ -134,8 +134,8 @@ export class WorkerImporter implements DataImporter {
       this.logger.info(`[Pull] Incremental OK: +${result.newMessageCount} messages`)
       return { success: true, newMessageCount: result.newMessageCount, sessionId }
     }
-    if (result.error === 'error.session_not_found' || result.error?.includes('no such table')) {
-      this.logger.warn(`[Pull] Session ${sessionId} not found or schema invalid, need full resync`)
+    if (!result.failure && result.error === 'error.session_not_found' && !this.sessionExists(sessionId)) {
+      this.logger.warn(`[Pull] Session ${sessionId} not found, need full resync`)
       return { success: false, newMessageCount: 0, sessionId, needFullResync: true }
     }
     if (result.error === IMPORT_IN_PROGRESS_ERROR_KEY) {
@@ -143,7 +143,7 @@ export class WorkerImporter implements DataImporter {
       return { success: false, newMessageCount: 0, sessionId, error: result.error, retryable: true }
     }
     this.logger.error(`[Pull] Incremental import failed: ${result.error}`)
-    return { success: false, newMessageCount: 0, sessionId, error: result.error }
+    return { success: false, newMessageCount: result.newMessageCount, sessionId, error: result.error }
   }
 
   private async fullImportFile(

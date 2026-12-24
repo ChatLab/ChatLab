@@ -31,8 +31,13 @@ export const CHAT_DB_COMPATIBILITY_RAISES: ChatDbCompatibilityRaise[] = [
 // Migration 9 intentionally does not raise the data-directory gate. ChatLab 0.34.2 already treats the
 // derived FTS table as optional: searches fall back to LIKE and incremental writers skip missing tables.
 
-export function raiseChatDbCompatibilityGate(pathProvider: PathProvider, runtime: RuntimeIdentity): void {
+export function raiseChatDbCompatibilityGate(
+  pathProvider: PathProvider,
+  runtime: RuntimeIdentity,
+  schemaVersion?: number
+): void {
   for (const compatibilityRaise of CHAT_DB_COMPATIBILITY_RAISES) {
+    if (schemaVersion !== undefined && compatibilityRaise.migrationVersion > schemaVersion) continue
     raiseDataDirMinRuntimeVersion(pathProvider, {
       minRuntimeVersion: compatibilityRaise.minRuntimeVersion,
       dataCompatibilityVersion: compatibilityRaise.dataCompatibilityVersion,

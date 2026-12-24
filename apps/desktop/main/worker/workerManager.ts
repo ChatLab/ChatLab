@@ -6,7 +6,6 @@
 import { Worker } from 'worker_threads'
 import { app } from 'electron'
 import * as path from 'path'
-import { failPushCompatibility } from '@openchatlab/node-runtime/src/services/push-importer'
 import type { ParseProgress } from '@openchatlab/parser'
 import type { AutoImportResult, StreamImportResult } from './import'
 
@@ -17,14 +16,15 @@ import { getPathProvider } from '../paths/provider'
 import {
   DatabaseManager,
   IMPORT_IN_PROGRESS_ERROR_KEY,
-  ImportInProgressError,
+  runImportWrite,
   raiseChatDbCompatibilityGate,
-  removeFailedImport,
   resolveDefaultBatchConcurrency,
-  withDataDirImportLock,
 } from '@openchatlab/node-runtime'
 import type {
   AutoImportBatchItemResult,
+  ImportWriteHost,
+  IncrementalImportResult,
+  ImportOptions,
   PushImportAnalysisOutcome,
   PushImportOutcome,
   PushImportPayload,
@@ -530,46 +530,25 @@ export async function streamParseFileInfo(
   return sendToWorkerWithProgress('streamParseFileInfo', { filePath }, onProgress)
 }
 
+const desktopImportHost: ImportWriteHost = {
+  getUserDataDir: () => getPathProvider().getUserDataDir(),
+  assertCompatible: assertDataDirCompatibleNow,
+  raiseCurrentChatDbCompatibilityGate(schemaVersion) {
+    raiseChatDbCompatibilityGate(
+      getPathProvider(),
+      createDesktopRuntimeIdentity(getDesktopAppVersion(app.getVersion())),
+      schemaVersion
+    )
+  },
+  deleteSessionDatabaseFiles: deleteImportedSession,
+}
+
 /**
  * 流式导入聊天记录
  * @param filePath 文件路径
  * @param onProgress 进度回调
  * @param formatOptions 格式特定选项（如 Telegram 的 chatIndex）
  */
-async function streamImportUnlocked(
-  filePath: string,
-  onProgress?: (progress: ParseProgress) => void,
-  formatOptions?: Record<string, unknown>,
-  externalSessionId?: string,
-  sessionGapThreshold?: number
-): Promise<StreamImportResult> {
-  assertDataDirCompatibleNow()
-
-  const result = await sendToWorkerWithProgress<StreamImportResult>(
-    'streamImport',
-    { filePath, formatOptions, externalSessionId, sessionGapThreshold },
-    onProgress
-  )
-  if (!result.success || !result.sessionId) return result
-
-  try {
-    raiseChatDbCompatibilityGate(getPathProvider(), {
-      version: getDesktopAppVersion(app.getVersion()),
-      kind: 'desktop',
-    })
-  } catch (error) {
-    const failure = await removeFailedImport(result.sessionId, 'compatibility', deleteImportedSession)
-    return {
-      failure,
-      success: false,
-      error: error instanceof Error ? error.message : String(error),
-      diagnostics: result.diagnostics,
-    }
-  }
-
-  return result
-}
-
 export async function streamImport(
   filePath: string,
   onProgress?: (progress: ParseProgress) => void,
@@ -577,16 +556,16 @@ export async function streamImport(
   externalSessionId?: string,
   sessionGapThreshold?: number
 ): Promise<StreamImportResult> {
-  try {
-    return await withDataDirImportLock(getPathProvider().getUserDataDir(), () =>
-      streamImportUnlocked(filePath, onProgress, formatOptions, externalSessionId, sessionGapThreshold)
-    )
-  } catch (error) {
-    if (error instanceof ImportInProgressError) {
-      return { success: false, error: IMPORT_IN_PROGRESS_ERROR_KEY }
-    }
-    throw error
-  }
+  return runImportWrite<StreamImportResult>(
+    desktopImportHost,
+    () =>
+      sendToWorkerWithProgress<StreamImportResult>(
+        'streamImport',
+        { filePath, formatOptions, externalSessionId, sessionGapThreshold },
+        onProgress
+      ),
+    () => ({ success: false, error: IMPORT_IN_PROGRESS_ERROR_KEY })
+  )
 }
 
 export async function autoImport(
@@ -596,40 +575,16 @@ export async function autoImport(
   explicitSessionId?: string,
   sessionGapThreshold?: number
 ): Promise<AutoImportResult> {
-  try {
-    return await withDataDirImportLock(getPathProvider().getUserDataDir(), async () => {
-      assertDataDirCompatibleNow()
-
-      const result = await sendToWorkerWithProgress<AutoImportResult>(
+  return runImportWrite<AutoImportResult>(
+    desktopImportHost,
+    () =>
+      sendToWorkerWithProgress<AutoImportResult>(
         'autoImport',
         { filePath, formatOptions, explicitSessionId, sessionGapThreshold },
         onProgress
-      )
-      if (!result.success || !result.sessionId || result.importMode !== 'created') return result
-
-      try {
-        raiseChatDbCompatibilityGate(getPathProvider(), {
-          version: getDesktopAppVersion(app.getVersion()),
-          kind: 'desktop',
-        })
-      } catch (error) {
-        const failure = await removeFailedImport(result.sessionId, 'compatibility', deleteImportedSession)
-        return {
-          failure,
-          success: false,
-          error: error instanceof Error ? error.message : String(error),
-          diagnostics: result.diagnostics,
-        }
-      }
-
-      return result
-    })
-  } catch (error) {
-    if (error instanceof ImportInProgressError) {
-      return { success: false, error: IMPORT_IN_PROGRESS_ERROR_KEY }
-    }
-    throw error
-  }
+      ),
+    () => ({ success: false, error: IMPORT_IN_PROGRESS_ERROR_KEY })
+  )
 }
 
 export interface DesktopAutoImportBatchItem {
@@ -651,10 +606,10 @@ export async function autoImportBatch(
   onProgress?: (progress: DesktopAutoImportBatchProgress) => void,
   options?: { concurrency?: number; sessionGapThreshold?: number }
 ): Promise<AutoImportBatchItemResult[]> {
-  try {
-    return await withDataDirImportLock(getPathProvider().getUserDataDir(), async () => {
-      assertDataDirCompatibleNow()
-      const results = await sendToWorkerWithProgress<AutoImportBatchItemResult[]>(
+  return runImportWrite<AutoImportBatchItemResult[]>(
+    desktopImportHost,
+    () =>
+      sendToWorkerWithProgress<AutoImportBatchItemResult[]>(
         'autoImportBatch',
         {
           batchId,
@@ -664,44 +619,10 @@ export async function autoImportBatch(
         },
         onProgress as (progress: ParseProgress) => void,
         null
-      )
-      if (!results.some((result) => result.status === 'success')) return results
+      ),
 
-      try {
-        raiseChatDbCompatibilityGate(getPathProvider(), {
-          version: getDesktopAppVersion(app.getVersion()),
-          kind: 'desktop',
-        })
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
-        for (const result of results) {
-          if (result.status === 'success' && result.result.importMode === 'created' && result.result.sessionId) {
-            deleteImportedSession(result.result.sessionId)
-          }
-        }
-        return results.map((result) =>
-          result.status === 'success'
-            ? {
-                id: result.id,
-                status: 'failed' as const,
-                error: message,
-                result: { ...result.result, success: false, error: message },
-              }
-            : result
-        )
-      }
-      return results
-    })
-  } catch (error) {
-    if (error instanceof ImportInProgressError) {
-      return items.map((item) => ({
-        id: item.id,
-        status: 'failed',
-        error: IMPORT_IN_PROGRESS_ERROR_KEY,
-      }))
-    }
-    throw error
-  }
+    () => items.map((item) => ({ id: item.id, status: 'failed', error: IMPORT_IN_PROGRESS_ERROR_KEY }))
+  )
 }
 
 export async function cancelAutoImportBatch(batchId: string): Promise<void> {
@@ -713,32 +634,11 @@ export async function cancelAutoImportBatch(batchId: string): Promise<void> {
  * 并在 worker 成功后完成数据目录兼容门禁更新。
  */
 export async function pushImport(sessionId: string, payload: PushImportPayload): Promise<PushImportOutcome> {
-  try {
-    return await withDataDirImportLock(getPathProvider().getUserDataDir(), async () => {
-      assertDataDirCompatibleNow()
-      const outcome = await sendToWorker<PushImportOutcome>('pushImport', { sessionId, payload })
-      if (!outcome.ok) return outcome
-
-      try {
-        raiseChatDbCompatibilityGate(getPathProvider(), {
-          version: getDesktopAppVersion(app.getVersion()),
-          kind: 'desktop',
-        })
-      } catch (error) {
-        return failPushCompatibility(outcome.result, error, deleteImportedSession)
-      }
-      return outcome
-    })
-  } catch (error) {
-    if (error instanceof ImportInProgressError) {
-      return {
-        ok: false,
-        reason: 'import_in_progress',
-        message: 'Another import is already in progress',
-      }
-    }
-    throw error
-  }
+  return runImportWrite<PushImportOutcome>(
+    desktopImportHost,
+    () => sendToWorker<PushImportOutcome>('pushImport', { sessionId, payload }),
+    () => ({ ok: false, reason: 'import_in_progress', message: 'Another import is already in progress' })
+  )
 }
 
 /**
@@ -752,7 +652,8 @@ export async function analyzePushImport(
   return sendToWorker<PushImportAnalysisOutcome>('analyzePushImport', { sessionId, payload })
 }
 
-export function deleteImportedSession(sessionId: string): void {
+export async function deleteImportedSession(sessionId: string): Promise<void> {
+  await closeDatabase(sessionId)
   const runtime = createDesktopRuntimeIdentity(getDesktopAppVersion(app.getVersion()))
   new DatabaseManager(getPathProvider(), { runtime }).deleteSessionDatabaseFiles(sessionId)
 }
@@ -1101,42 +1002,7 @@ export async function analyzeIncrementalImport(sessionId: string, filePath: stri
   return sendToWorker('analyzeIncrementalImport', { sessionId, filePath })
 }
 
-/**
- * 导入选项（控制 meta/members 更新行为）
- */
-export interface ImportOptions {
-  preserveFallbackMultiplicity?: boolean
-  metaUpdateMode?: 'patch' | 'none'
-  memberUpdateMode?: 'upsert' | 'none'
-}
-
-/**
- * 增量导入结果
- */
-export interface IncrementalImportResult {
-  success: boolean
-  newMessageCount: number
-  error?: string
-  batch?: {
-    receivedCount: number
-    writtenCount: number
-    duplicateCount: number
-    errorCount: number
-    errorReasonCounts: Record<string, number>
-    errorSample: Array<{ index: number; reason: string; detail: string }>
-  }
-  session?: {
-    totalCount: number
-    memberCount: number
-    firstTimestamp: number
-    lastTimestamp: number
-  }
-  updates?: {
-    metaUpdated: boolean
-    membersAdded: number
-    membersUpdated: number
-  }
-}
+export type { ImportOptions, IncrementalImportResult }
 
 /**
  * 执行增量导入
@@ -1147,17 +1013,16 @@ export async function incrementalImport(
   onProgress?: (progress: ParseProgress) => void,
   options?: ImportOptions
 ): Promise<IncrementalImportResult> {
-  try {
-    return await withDataDirImportLock(getPathProvider().getUserDataDir(), async () => {
-      assertDataDirCompatibleNow()
-      return sendToWorkerWithProgress('incrementalImport', { sessionId, filePath, options }, onProgress)
-    })
-  } catch (error) {
-    if (error instanceof ImportInProgressError) {
-      return { success: false, newMessageCount: 0, error: IMPORT_IN_PROGRESS_ERROR_KEY }
-    }
-    throw error
-  }
+  return runImportWrite<IncrementalImportResult>(
+    desktopImportHost,
+    () =>
+      sendToWorkerWithProgress<IncrementalImportResult>(
+        'incrementalImport',
+        { sessionId, filePath, options },
+        onProgress
+      ),
+    () => ({ success: false, newMessageCount: 0, error: IMPORT_IN_PROGRESS_ERROR_KEY })
+  )
 }
 
 /**

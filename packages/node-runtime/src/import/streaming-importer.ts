@@ -12,6 +12,7 @@
 import type { DatabaseAdapter } from '@openchatlab/core'
 import {
   CHAT_DB_INDEXES,
+  CURRENT_SCHEMA_VERSION,
   createMessageDedupState,
   normalizeImportContent,
   registerMessageAndCheckDuplicate,
@@ -35,7 +36,7 @@ import {
 } from '@openchatlab/parser'
 import * as fs from 'fs'
 import { performance } from 'node:perf_hooks'
-import { removeFailedImport, type ImportWriteFailure } from './write-failure'
+import { removeFailedImport, type ImportCommit, type ImportWriteFailure } from './write-outcome'
 import { TempDbWriter } from '../merger/temp-db'
 import { MessageBatchInserter, type MessageInsertRow } from './message-batch-inserter'
 import { normalizeSystemMemberName, shouldPreserveFallbackMultiplicity } from './file-import-policy'
@@ -88,6 +89,7 @@ export interface ImportPerformanceDiagnostics {
 }
 
 export interface StreamImportResult {
+  commit?: ImportCommit
   failure?: ImportWriteFailure
   success: boolean
   sessionId?: string
@@ -928,7 +930,13 @@ async function streamImportSingle(
   if (importError !== null) {
     return { success: false, platform: importedPlatform, error: importError, diagnostics, failure }
   }
-  return { success: true, sessionId, platform: importedPlatform, diagnostics }
+  return {
+    success: true,
+    sessionId,
+    platform: importedPlatform,
+    diagnostics,
+    commit: { sessionId, created: true, schemaVersion: CURRENT_SCHEMA_VERSION },
+  }
 }
 
 // ==================== Dry-run analysis ====================

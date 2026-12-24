@@ -149,7 +149,14 @@ export async function autoImportBatch(
       onTaskComplete: ({ item, itemIndex }, _plannedIndex, taskResult) => {
         const mapped = mapTaskResult(item, taskResult)
         finalResults[itemIndex] = mapped
-        options.onItemComplete?.(item, itemIndex, mapped)
+        if (options.onItemComplete) {
+          // Progress can cross IPC or SSE before the host evaluates the batch.
+          if (mapped.status !== 'cancelled' && mapped.result?.commit) {
+            const result = { ...mapped.result }
+            delete result.commit
+            options.onItemComplete(item, itemIndex, { ...mapped, result })
+          } else options.onItemComplete(item, itemIndex, mapped)
+        }
       },
       run: async ({ item, itemIndex, plan }) => {
         const targetSessionId = plan.coalesceCreate ? targetSessionByKey.get(plan.concurrencyKey) : undefined
