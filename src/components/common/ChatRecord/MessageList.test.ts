@@ -47,6 +47,7 @@ function setup(t: test.TestContext, service: object) {
     '@tanstack/vue-virtual': {
       useVirtualizer: () =>
         Vue.ref({
+          getVirtualItems: () => [{ index: 0 }],
           scrollToIndex: (index: number) => positions.push(['index', index]),
           scrollToOffset: (offset: number) => positions.push(['offset', offset]),
         }),
@@ -66,6 +67,7 @@ function setup(t: test.TestContext, service: object) {
     messages: Vue.Ref<ChatRecordMessage[]>
     isLoading: Vue.Ref<boolean>
     isLoadingMore: Vue.Ref<boolean>
+    updateVisibleMessage: () => void
     loadMoreBefore: () => Promise<void>
     loadMoreAfter: () => Promise<void>
   }
@@ -282,6 +284,26 @@ test('a write refreshes an unchanged record filter and keeps explicit context po
   t.mock.timers.tick(150)
   assert.deepEqual(ids(), [2, 3, 4])
   assert.deepEqual(positions, [['index', 1]])
+})
+
+test('deleting the visible anchor restores the filtered results and pagination', async (t) => {
+  let deleted = false
+  const { view, props, ids } = setup(t, {
+    searchMessages: async (_id: string, terms: string[], _filter: unknown, _limit: number, offset: number) =>
+      terms[0] === 'first' ? page((deleted ? 8 : 7) + offset, 2) : page(0),
+    getMessageContext: async () => [],
+    getMessagesBefore: async () => ({ messages: [], hasMore: false }),
+    getMessagesAfter: async () => ({ messages: [], hasMore: false }),
+  })
+  await settle()
+  assert.deepEqual(ids(), [7])
+  view.updateVisibleMessage()
+  deleted = true
+  props.dataVersion = 1
+  await settle()
+  assert.deepEqual(ids(), [8])
+  await view.loadMoreAfter()
+  assert.deepEqual(ids(), [8, 9])
 })
 
 test('an old context page cannot prepend to a new target or reposition it', async (t) => {
