@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n'
 import MarkdownIt from 'markdown-it'
 import { useSkillStore, type SkillSummary } from '@/stores/skill'
 
-const { t, te } = useI18n()
+const { t, te, locale } = useI18n()
 const skillStore = useSkillStore()
 
 const props = defineProps<{
@@ -74,7 +74,7 @@ watch(
     }
 
     previewLoading.value = true
-    const config = await skillStore.getSkillConfig(skillId)
+    const config = await skillStore.getSkillConfig(skillId, locale.value)
     const prompt = config?.prompt?.trim() || ''
     previewPromptCache.value = {
       ...previewPromptCache.value,

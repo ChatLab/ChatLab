@@ -13,7 +13,7 @@ const { activeTask } = storeToRefs(aiChatStore)
 const activeTaskState = computed(() => aiChatStore.getActiveTaskState())
 
 const shouldShowFloatingBar = computed(() => {
-  if (!activeTask.value) return false
+  if (!activeTask.value || activeTask.value.aborted) return false
 
   if (activeTask.value.kind === 'global') {
     return route.name !== 'global-ai' || activeTaskState.value?.currentAIChatId !== activeTask.value.aiChatId

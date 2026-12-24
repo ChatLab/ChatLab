@@ -3,7 +3,7 @@
  * 现在仅负责把指定会话绑定到全局运行时 Store，避免页面切换时丢失进行中的任务。
  */
 
-import { computed, toRef } from 'vue'
+import { computed, toRef, toValue, watch, type MaybeRefOrGetter } from 'vue'
 import { useAIChatStore } from '@/stores/aiChat'
 import type {
   ChatMessage,
@@ -35,29 +35,25 @@ export function useAIChat(
   sessionName: string,
   timeFilter?: { startTs: number; endTs: number },
   chatType: 'group' | 'private' = 'group',
-  locale: string = 'zh-CN',
+  locale: MaybeRefOrGetter<string> = 'zh-CN',
   initialAIChatId?: string | null
 ) {
   const aiChatStore = useAIChatStore()
-  const { chatKey, state } = aiChatStore.ensureSessionState({
-    sessionId,
-    sessionName,
-    timeFilter,
-    chatType,
-    locale,
-  })
+  const params = { sessionId, sessionName, timeFilter, chatType }
+  const { chatKey, state } = aiChatStore.ensureSessionState({ ...params, locale: toValue(locale) })
+  watch(
+    () => toValue(locale),
+    (next) => aiChatStore.ensureSessionState({ ...params, locale: next })
+  )
 
-  // 每次进入 AI Tab 时确保默认选中助手（从浮动任务条返回时除外）
   const initialization = aiChatStore.resetToSelectorOnEnter(chatKey, initialAIChatId)
-
-  // 当前可见的 AI 页应恢复自己的助手上下文，避免不同会话之间串助手选择。
-  aiChatStore.applySessionAssistantSelection(chatKey)
 
   return {
     initialization,
+    inputDraft: toRef(state, 'inputDraft'),
     messages: toRef(state, 'messages'),
     isAIThinking: computed(() => aiChatStore.isDisplayedChatGenerating(chatKey)),
-    scopeBusy: toRef(state, 'isAIThinking'),
+    scopeBusy: computed(() => aiChatStore.isScopeBusy(chatKey)),
     editNotice: toRef(state, 'editNotice'),
     currentAIChatId: toRef(state, 'currentAIChatId'),
     currentToolStatus: toRef(state, 'currentToolStatus'),
@@ -66,11 +62,10 @@ export function useAIChat(
     agentStatus: toRef(state, 'agentStatus'),
     selectedAssistantId: toRef(state, 'selectedAssistantId'),
     sendMessage: (content: string, options?: SendMessageOptions) => aiChatStore.sendMessage(chatKey, content, options),
-    editMessageAndRegenerate: (messageId: string, content: string) =>
-      aiChatStore.editMessageAndRegenerate(chatKey, messageId, content),
+    editMessageAndRegenerate: (messageId: string, content: string, options?: SendMessageOptions) =>
+      aiChatStore.editMessageAndRegenerate(chatKey, messageId, content, options),
     loadAIChat: (aiChatId: string) => aiChatStore.loadAIChat(chatKey, aiChatId),
-    startNewAIChat: (welcomeMessage?: string) => aiChatStore.startNewAIChat(chatKey, welcomeMessage),
+    startNewAIChat: (assistantId?: string) => aiChatStore.startNewAIChat(chatKey, { assistantId }),
     stopGeneration: () => aiChatStore.stopGeneration(chatKey),
-    selectAssistantForSession: (assistantId: string) => aiChatStore.selectAssistantForSession(chatKey, assistantId),
   }
 }

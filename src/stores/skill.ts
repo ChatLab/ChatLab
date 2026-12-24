@@ -1,11 +1,10 @@
 /**
  * 技能管理 Store
- * 管理技能列表缓存、当前激活技能、配置 CRUD、云端市场
+ * 管理技能列表缓存、配置 CRUD、云端市场
  */
 
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import { useAssistantStore } from './assistant'
 import { usePlatformService, useSkillService } from '@/services'
 import { CHART_CAPABILITY_SKILL_ID } from '@openchatlab/core'
 
@@ -50,7 +49,6 @@ export interface CloudSkillItem {
 
 export const useSkillStore = defineStore('skill', () => {
   const skills = ref<SkillSummary[]>([])
-  const activeSkillId = ref<string | null>(null)
   const isLoaded = ref(false)
 
   /** @deprecated 本地内置目录已清空，保留兼容 */
@@ -60,12 +58,10 @@ export const useSkillStore = defineStore('skill', () => {
   const cloudCatalog = ref<CloudSkillItem[]>([])
   const cloudLoading = ref(false)
   const cloudError = ref<string | null>(null)
+  let catalogRequest = 0
 
-  const currentChatType = ref<'group' | 'private'>('group')
-  const currentLocale = ref<string>('zh-CN')
-
-  function getChartCapabilitySkillSummary(): SkillSummary {
-    const isZh = currentLocale.value.startsWith('zh')
+  function getChartCapabilitySkillSummary(locale: string): SkillSummary {
+    const isZh = locale.startsWith('zh')
     return {
       id: CHART_CAPABILITY_SKILL_ID,
       name: isZh ? '绘图助手' : 'Chart Assistant',
@@ -77,41 +73,12 @@ export const useSkillStore = defineStore('skill', () => {
     }
   }
 
-  const activeSkill = computed(() => {
-    if (!activeSkillId.value) return null
-    if (activeSkillId.value === CHART_CAPABILITY_SKILL_ID) {
-      return getChartCapabilitySkillSummary()
-    }
-    return skills.value.find((s) => s.id === activeSkillId.value) ?? null
-  })
-
-  const chartCapabilitySkill = computed(() => getChartCapabilitySkillSummary())
-
-  const scopedSkills = computed(() => {
-    return skills.value.filter((s) => s.chatScope === 'all' || s.chatScope === currentChatType.value)
-  })
-
-  const compatibleSkills = computed(() => {
-    const assistantStore = useAssistantStore()
-    const config = assistantStore.selectedAssistant
-    const baseSkills = [chartCapabilitySkill.value, ...scopedSkills.value]
-    if (!config) return baseSkills
-
-    return baseSkills.filter((s) => {
-      if (!s.tools.length) return true
-      return true
-    })
-  })
-
-  const groupedSkills = computed(() => {
-    const groups: Record<string, SkillSummary[]> = {}
-    for (const skill of compatibleSkills.value) {
-      const tag = skill.tags[0] || 'other'
-      if (!groups[tag]) groups[tag] = []
-      groups[tag].push(skill)
-    }
-    return groups
-  })
+  function getAvailableSkills(chatType: 'group' | 'private', locale: string) {
+    return [
+      getChartCapabilitySkillSummary(locale),
+      ...skills.value.filter((skill) => skill.chatScope === 'all' || skill.chatScope === chatType),
+    ]
+  }
 
   /** 云端目录中标注导入状态 */
   const cloudCatalogWithStatus = computed(() => {
@@ -121,11 +88,6 @@ export const useSkillStore = defineStore('skill', () => {
       imported: localIds.has(item.id),
     }))
   })
-
-  function setFilterContext(chatType: 'group' | 'private', locale?: string): void {
-    currentChatType.value = chatType
-    if (locale) currentLocale.value = locale
-  }
 
   async function loadSkills(): Promise<void> {
     try {
@@ -147,8 +109,9 @@ export const useSkillStore = defineStore('skill', () => {
 
   // ==================== 云端市场 ====================
 
-  async function fetchCloudCatalog(): Promise<void> {
-    const langPath = LOCALE_PATH_MAP[currentLocale.value] ?? 'en'
+  async function fetchCloudCatalog(locale: string): Promise<void> {
+    const request = ++catalogRequest
+    const langPath = LOCALE_PATH_MAP[locale] ?? 'en'
     const url = `${CLOUD_MARKET_BASE_URL}/${langPath}/skill.json`
 
     cloudLoading.value = true
@@ -156,6 +119,7 @@ export const useSkillStore = defineStore('skill', () => {
 
     try {
       const result = await usePlatformService().fetchRemoteConfig(url)
+      if (request !== catalogRequest) return
       if (!result.success || !result.data) {
         cloudError.value = result.error || 'Failed to fetch cloud catalog'
         cloudCatalog.value = []
@@ -171,10 +135,11 @@ export const useSkillStore = defineStore('skill', () => {
 
       cloudCatalog.value = data.filter((item) => item.id && item.name && item.path)
     } catch (error) {
+      if (request !== catalogRequest) return
       cloudError.value = String(error)
       cloudCatalog.value = []
     } finally {
-      cloudLoading.value = false
+      if (request === catalogRequest) cloudLoading.value = false
     }
   }
 
@@ -203,13 +168,9 @@ export const useSkillStore = defineStore('skill', () => {
 
   // ==================== 基础 CRUD ====================
 
-  function activateSkill(id: string | null): void {
-    activeSkillId.value = id
-  }
-
-  async function getSkillConfig(id: string): Promise<SkillConfigFull | null> {
+  async function getSkillConfig(id: string, locale: string): Promise<SkillConfigFull | null> {
     if (id === CHART_CAPABILITY_SKILL_ID) {
-      const skill = getChartCapabilitySkillSummary()
+      const skill = getChartCapabilitySkillSummary(locale)
       return {
         ...skill,
         prompt: '',
@@ -247,10 +208,7 @@ export const useSkillStore = defineStore('skill', () => {
   async function deleteSkill(id: string): Promise<{ success: boolean; error?: string }> {
     try {
       const result = await useSkillService().delete(id)
-      if (result.success) {
-        if (activeSkillId.value === id) activeSkillId.value = null
-        await loadSkills()
-      }
+      if (result.success) await loadSkills()
       return result
     } catch (error) {
       return { success: false, error: String(error) }
@@ -285,26 +243,18 @@ export const useSkillStore = defineStore('skill', () => {
 
   return {
     skills,
-    activeSkillId,
     builtinCatalog,
     isLoaded,
-    currentChatType,
-    currentLocale,
-    activeSkill,
-    scopedSkills,
-    compatibleSkills,
-    groupedSkills,
+    getAvailableSkills,
     cloudCatalog,
     cloudLoading,
     cloudError,
     cloudCatalogWithStatus,
-    setFilterContext,
     loadSkills,
     loadBuiltinCatalog,
     fetchCloudCatalog,
     importFromCloud,
     isCloudItemImported,
-    activateSkill,
     getSkillConfig,
     updateSkill,
     createSkill,

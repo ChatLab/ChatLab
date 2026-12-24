@@ -4,7 +4,6 @@ import { basename, dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import test from 'node:test'
 import { createPinia, setActivePinia } from 'pinia'
-import { ref } from 'vue'
 import { AIChatManager } from '../../packages/node-runtime/src/ai/chats'
 import type { AgentStreamChunk, AgentStreamParams, AgentStreamResult } from '@/services/ai-stream/types'
 
@@ -54,19 +53,6 @@ test('stopped turns survive reload and continuation without saving cancelled edi
     await Promise.all([
       t.mock.module('@/stores/session', { namedExports: { useSessionStore: () => ({ getSessionById: () => null }) } }),
       t.mock.module('@/stores/settings', { namedExports: { useSettingsStore: () => settings } }),
-      t.mock.module('@/stores/assistant', {
-        namedExports: {
-          useAssistantStore: () => ({
-            isLoaded: true,
-            loadAssistants: async () => undefined,
-            selectAssistant: () => undefined,
-            clearSelection: () => undefined,
-          }),
-        },
-      }),
-      t.mock.module('@/stores/skill', {
-        namedExports: { useSkillStore: () => ({ activeSkillId: null, activeSkill: ref(null) }) },
-      }),
       t.mock.module('@/stores/llm', { namedExports: { useLLMStore: () => ({}) } }),
       t.mock.module('@/services', {
         namedExports: {
@@ -108,7 +94,6 @@ test('stopped turns survive reload and continuation without saving cancelled edi
     const { useAIChatStore } = await import('./aiChat')
     const store = useAIChatStore()
     const { chatKey, state } = store.ensureGlobalState('en-US')
-    store.selectAssistantForSession(chatKey, 'general_en')
     const pending = store.sendMessage(chatKey, 'Explain the Project Cedar schedule')
     await started.promise
     const runningChatId = store.activeTask!.aiChatId!

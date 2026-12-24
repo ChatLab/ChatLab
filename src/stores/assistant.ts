@@ -1,6 +1,6 @@
 /**
  * 助手管理 Store
- * 管理助手列表缓存、当前选中助手、配置 CRUD、云端市场
+ * 管理助手列表缓存、配置 CRUD、云端市场
  */
 
 import { defineStore } from 'pinia'
@@ -32,7 +32,6 @@ export interface CloudAssistantItem {
 
 export const useAssistantStore = defineStore('assistant', () => {
   const assistants = ref<AssistantSummary[]>([])
-  const selectedAssistantId = ref<string | null>(null)
   const isLoaded = ref(false)
   const checkedUpgradeAssistantIds = new Set<string>()
   let assistantUpgradeSkippedVersions: Record<string, number> | null = null
@@ -44,32 +43,19 @@ export const useAssistantStore = defineStore('assistant', () => {
   const cloudCatalog = ref<CloudAssistantItem[]>([])
   const cloudLoading = ref(false)
   const cloudError = ref<string | null>(null)
+  let catalogRequest = 0
 
-  /** 当前过滤条件 */
-  const currentChatType = ref<'group' | 'private'>('group')
-  const currentLocale = ref<string>('zh-CN')
-
-  const selectedAssistant = computed(() => {
-    if (!selectedAssistantId.value) return null
-    return assistants.value.find((a) => a.id === selectedAssistantId.value) ?? null
-  })
-
-  const filteredAssistants = computed(() => {
-    return assistants.value.filter((a) => {
-      const typeMatch = !a.applicableChatTypes?.length || a.applicableChatTypes.includes(currentChatType.value)
-      const localeMatch =
-        !a.supportedLocales?.length || a.supportedLocales.some((l) => currentLocale.value.startsWith(l))
-      return typeMatch && localeMatch
-    })
-  })
-
-  const defaultVisibleCount = 4
-
-  const defaultAssistants = computed(() => filteredAssistants.value.slice(0, defaultVisibleCount))
-
-  const moreAssistants = computed(() => filteredAssistants.value.slice(defaultVisibleCount))
-
-  const hasMoreAssistants = computed(() => filteredAssistants.value.length > defaultVisibleCount)
+  function getAvailableAssistants(chatType: 'group' | 'private', locale: string) {
+    const preferredId = getDefaultGeneralAssistantId(locale)
+    return assistants.value
+      .filter((assistant) => {
+        const typeMatch = !assistant.applicableChatTypes?.length || assistant.applicableChatTypes.includes(chatType)
+        const localeMatch =
+          !assistant.supportedLocales?.length || assistant.supportedLocales.some((lang) => locale.startsWith(lang))
+        return typeMatch && localeMatch
+      })
+      .sort((a, b) => Number(b.id === preferredId) - Number(a.id === preferredId))
+  }
 
   /** 云端目录中标注导入状态 */
   const cloudCatalogWithStatus = computed(() => {
@@ -79,11 +65,6 @@ export const useAssistantStore = defineStore('assistant', () => {
       imported: localIds.has(item.id),
     }))
   })
-
-  function setFilterContext(chatType: 'group' | 'private', locale: string): void {
-    currentChatType.value = chatType
-    currentLocale.value = locale
-  }
 
   async function loadAssistants(): Promise<void> {
     try {
@@ -105,9 +86,9 @@ export const useAssistantStore = defineStore('assistant', () => {
 
   // ==================== 云端市场 ====================
 
-  async function fetchCloudCatalog(localeOverride?: string): Promise<void> {
-    // 助手市场请求只依赖 locale，不应该反向修改选择页的筛选上下文。
-    const langPath = LOCALE_PATH_MAP[localeOverride || currentLocale.value] ?? 'en'
+  async function fetchCloudCatalog(locale: string): Promise<void> {
+    const request = ++catalogRequest
+    const langPath = LOCALE_PATH_MAP[locale] ?? 'en'
     const url = `${CLOUD_MARKET_BASE_URL}/${langPath}/assistant.json`
 
     cloudLoading.value = true
@@ -115,6 +96,7 @@ export const useAssistantStore = defineStore('assistant', () => {
 
     try {
       const result = await usePlatformService().fetchRemoteConfig(url)
+      if (request !== catalogRequest) return
       if (!result.success || !result.data) {
         cloudError.value = result.error || 'Failed to fetch cloud catalog'
         cloudCatalog.value = []
@@ -130,10 +112,11 @@ export const useAssistantStore = defineStore('assistant', () => {
 
       cloudCatalog.value = data.filter((item) => item.id && item.name && item.path)
     } catch (error) {
+      if (request !== catalogRequest) return
       cloudError.value = String(error)
       cloudCatalog.value = []
     } finally {
-      cloudLoading.value = false
+      if (request === catalogRequest) cloudLoading.value = false
     }
   }
 
@@ -161,14 +144,6 @@ export const useAssistantStore = defineStore('assistant', () => {
   }
 
   // ==================== 基础 CRUD ====================
-
-  function selectAssistant(id: string): void {
-    selectedAssistantId.value = id
-  }
-
-  function clearSelection(): void {
-    selectedAssistantId.value = null
-  }
 
   async function getAssistantConfig(id: string): Promise<AssistantConfigFull | null> {
     try {
@@ -311,28 +286,18 @@ export const useAssistantStore = defineStore('assistant', () => {
 
   return {
     assistants,
-    selectedAssistantId,
-    selectedAssistant,
     isLoaded,
     builtinToolCatalog,
     cloudCatalog,
     cloudLoading,
     cloudError,
     cloudCatalogWithStatus,
-    currentChatType,
-    currentLocale,
-    filteredAssistants,
-    defaultAssistants,
-    moreAssistants,
-    hasMoreAssistants,
+    getAvailableAssistants,
     loadAssistants,
     loadBuiltinToolCatalog,
     fetchCloudCatalog,
     importFromCloud,
     isCloudItemImported,
-    selectAssistant,
-    clearSelection,
-    setFilterContext,
     getAssistantConfig,
     updateAssistant,
     createAssistant,

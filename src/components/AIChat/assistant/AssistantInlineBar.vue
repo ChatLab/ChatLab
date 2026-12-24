@@ -1,7 +1,5 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch, nextTick } from 'vue'
-import { storeToRefs } from 'pinia'
-import { getDefaultGeneralAssistantId } from '@openchatlab/shared-types'
 import { useAssistantStore, type AssistantSummary } from '@/stores/assistant'
 
 const props = defineProps<{
@@ -40,16 +38,8 @@ function handleDocumentMouseDown(event: MouseEvent) {
 }
 
 const assistantStore = useAssistantStore()
-const { filteredAssistants, isLoaded } = storeToRefs(assistantStore)
 
-const sortedAssistants = computed<AssistantSummary[]>(() => {
-  const preferredGeneralId = getDefaultGeneralAssistantId(props.locale)
-  return [...filteredAssistants.value].sort((a, b) => {
-    if (a.id === preferredGeneralId) return -1
-    if (b.id === preferredGeneralId) return 1
-    return 0
-  })
-})
+const sortedAssistants = computed(() => assistantStore.getAvailableAssistants(props.chatType, props.locale))
 
 const VISIBLE_COUNT = 4
 
@@ -70,14 +60,6 @@ const overflowAssistants = computed<AssistantSummary[]>(() => {
   const displayedIds = new Set(displayedAssistants.value.map((a) => a.id))
   return sortedAssistants.value.filter((a) => !displayedIds.has(a.id))
 })
-
-watch(
-  () => [props.chatType, props.locale],
-  ([chatType, locale]) => {
-    assistantStore.setFilterContext(chatType as 'group' | 'private', locale as string)
-  },
-  { immediate: true }
-)
 
 // ---------- 滑动胶囊环逻辑 ----------
 const buttonRefs = ref<HTMLElement[]>([])
@@ -115,10 +97,7 @@ watch(
   { deep: true }
 )
 
-onMounted(async () => {
-  if (!isLoaded.value) {
-    await assistantStore.loadAssistants()
-  }
+onMounted(() => {
   updateRing()
   document.addEventListener('mousedown', handleDocumentMouseDown)
 

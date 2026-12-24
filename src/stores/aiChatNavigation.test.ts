@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { AgentStreamChunk, AgentStreamResult } from '@/services/ai-stream/types'
 import { createPinia, setActivePinia } from 'pinia'
-import { ref } from 'vue'
 
 test('restores the latest valid AI chat without leaking stale navigation state', async (t) => {
   let hasLLMConfig = false
@@ -84,12 +83,6 @@ test('restores the latest valid AI chat without leaking stale navigation state',
       },
     }),
   }
-  const assistantStore = {
-    isLoaded: true,
-    loadAssistants: async () => undefined,
-    selectAssistant: () => undefined,
-    clearSelection: () => undefined,
-  }
 
   await Promise.all([
     t.mock.module('@/stores/session', {
@@ -110,12 +103,6 @@ test('restores the latest valid AI chat without leaking stale navigation state',
           },
         }),
       },
-    }),
-    t.mock.module('@/stores/assistant', {
-      namedExports: { useAssistantStore: () => assistantStore },
-    }),
-    t.mock.module('@/stores/skill', {
-      namedExports: { useSkillStore: () => ({ activeSkill: ref(null) }) },
     }),
     t.mock.module('@/stores/llm', {
       namedExports: { useLLMStore: () => ({}) },
@@ -153,6 +140,17 @@ test('restores the latest valid AI chat without leaking stale navigation state',
 
   assert.equal(first.state.currentAIChatId, 'chat-one')
   assert.equal(first.state.messages[0]?.content, 'Saved answer for chat-one')
+
+  first.state.inputDraft.text = 'Unsent question'
+  first.state.inputDraft.skillId = 'chart'
+  store.startNewAIChat(first.chatKey, { assistantId: 'new-assistant' })
+  assert.equal(first.state.inputDraft.text, '')
+  assert.equal(first.state.inputDraft.skillId, null)
+  assert.equal(first.state.selectedAssistantId, 'new-assistant')
+  assert.ok(store.focusAIChat(first.chatKey, 'chat-one'))
+  assert.equal(first.state.selectedAssistantId, 'assistant-one')
+  assert.equal(first.state.inputDraft.text, 'Unsent question')
+  assert.equal(first.state.inputDraft.skillId, 'chart')
 
   const second = store.ensureSessionState({
     sessionId: 'session-two',
@@ -206,7 +204,7 @@ test('restores the latest valid AI chat without leaking stale navigation state',
     chatType: 'private',
     locale: 'zh-CN',
   })
-  store.selectAssistantForSession(fifth.chatKey, 'assistant-one')
+  store.startNewAIChat(fifth.chatKey, { assistantId: 'assistant-one' })
   let acceptedCount = 0
   const onAccepted = () => acceptedCount++
 
@@ -214,9 +212,11 @@ test('restores the latest valid AI chat without leaking stale navigation state',
   assert.equal(noConfigResult.reason, 'no_config')
   assert.equal(acceptedCount, 0)
 
-  fifth.state.isAIThinking = true
+  const checking = store.sendMessage(second.chatKey, 'Another question')
+  assert.equal(store.isScopeBusy(second.chatKey), true)
   const busyResult = await store.sendMessage(fifth.chatKey, 'Keep this draft', { onAccepted })
-  fifth.state.isAIThinking = false
+  await checking
+  assert.equal(store.isScopeBusy(second.chatKey), false)
   assert.equal(busyResult.reason, 'busy')
   assert.equal(acceptedCount, 0)
 
@@ -315,10 +315,10 @@ test('restores the latest valid AI chat without leaking stale navigation state',
     await store.loadAIChat(first.chatKey, 'chat-one')
     assert.equal(store.isDisplayedChatGenerating(first.chatKey), false)
     assert.equal(store.startNewAIChat(first.chatKey), false)
-    assert.equal(store.startNewAIChat(second.chatKey, 'Other draft'), true)
+    assert.equal(store.startNewAIChat(second.chatKey, { welcomeMessage: 'Other draft' }), true)
     if (stop) {
       assert.equal(await store.stopActiveTask(), true)
-      assert.equal(store.startNewAIChat(first.chatKey, 'New after stop'), true)
+      assert.equal(store.startNewAIChat(first.chatKey, { welcomeMessage: 'New after stop' }), true)
     }
     created.resolve(makeConversation('chat-created'))
     const outcome = await sending

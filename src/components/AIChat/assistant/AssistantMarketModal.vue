@@ -39,7 +39,7 @@ const sortedCatalog = computed(() => {
 const importingIds = ref(new Set<string>())
 
 watch(
-  () => [props.open, activeTab.value] as const,
+  () => [props.open, activeTab.value, locale.value] as const,
   ([open, tab]) => {
     if (open && tab === 'market') {
       assistantStore.fetchCloudCatalog(locale.value)

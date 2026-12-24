@@ -1,8 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { storeToRefs } from 'pinia'
-import { getDefaultGeneralAssistantId } from '@openchatlab/shared-types'
 import { useAssistantStore } from '@/stores/assistant'
 import AssistantCard from './AssistantCard.vue'
 
@@ -20,25 +19,10 @@ const emit = defineEmits<{
 }>()
 
 const assistantStore = useAssistantStore()
-const { filteredAssistants, isLoaded } = storeToRefs(assistantStore)
+const { isLoaded } = storeToRefs(assistantStore)
 const rememberSelection = ref(true)
 
-const sortedVisibleAssistants = computed(() => {
-  const preferredGeneralId = getDefaultGeneralAssistantId(props.locale)
-  return [...filteredAssistants.value].sort((a, b) => {
-    if (a.id === preferredGeneralId) return -1
-    if (b.id === preferredGeneralId) return 1
-    return 0
-  })
-})
-
-watch(
-  () => [props.chatType, props.locale],
-  ([chatType, locale]) => {
-    assistantStore.setFilterContext(chatType as 'group' | 'private', locale as string)
-  },
-  { immediate: true }
-)
+const sortedVisibleAssistants = computed(() => assistantStore.getAvailableAssistants(props.chatType, props.locale))
 
 onMounted(async () => {
   if (!isLoaded.value) {
