@@ -3,7 +3,7 @@
  * 现在仅负责把指定会话绑定到全局运行时 Store，避免页面切换时丢失进行中的任务。
  */
 
-import { toRef } from 'vue'
+import { computed, toRef } from 'vue'
 import { useAIChatStore } from '@/stores/aiChat'
 import type {
   ChatMessage,
@@ -56,7 +56,9 @@ export function useAIChat(
   return {
     initialization,
     messages: toRef(state, 'messages'),
-    isAIThinking: toRef(state, 'isAIThinking'),
+    isAIThinking: computed(() => aiChatStore.isDisplayedChatGenerating(chatKey)),
+    scopeBusy: toRef(state, 'isAIThinking'),
+    editNotice: toRef(state, 'editNotice'),
     currentAIChatId: toRef(state, 'currentAIChatId'),
     currentToolStatus: toRef(state, 'currentToolStatus'),
     toolsUsedInCurrentRound: toRef(state, 'toolsUsedInCurrentRound'),

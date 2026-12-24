@@ -16,7 +16,7 @@ const shouldShowFloatingBar = computed(() => {
   if (!activeTask.value) return false
 
   if (activeTask.value.kind === 'global') {
-    return route.name !== 'global-ai' || route.query.aiChatId !== activeTask.value.aiChatId
+    return route.name !== 'global-ai' || activeTaskState.value?.currentAIChatId !== activeTask.value.aiChatId
   }
 
   const expectedRouteName = activeTask.value.chatType === 'group' ? 'group-chat' : 'private-chat'

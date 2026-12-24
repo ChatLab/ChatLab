@@ -31,7 +31,7 @@ const aiChatStore = useAIChatStore()
 const aiService = useAIService()
 const { chatKey, state } = aiChatStore.ensureGlobalState(locale.value)
 const messages = toRef(state, 'messages')
-const isAIThinking = toRef(state, 'isAIThinking')
+const isAIThinking = computed(() => aiChatStore.isDisplayedChatGenerating(chatKey))
 const currentAIChatId = toRef(state, 'currentAIChatId')
 const conversations = ref<AIChat[]>([])
 const conversationsLoading = ref(false)
@@ -171,12 +171,13 @@ async function handleSend(payload: {
   entityRefs: AIEntityRef[]
   onAccepted: () => void
 }): Promise<void> {
+  const targetMessages = messages.value
   const result = await aiChatStore.sendMessage(chatKey, payload.content, {
     entityRefs: payload.entityRefs,
     onAccepted: payload.onAccepted,
   })
   if (result.success) {
-    scrollToBottom(true)
+    if (messages.value === targetMessages) scrollToBottom(true)
     await loadConversations()
     return
   }
@@ -225,7 +226,7 @@ watch(
   () => route.query.aiChatId,
   (value) => {
     const aiChatId = typeof value === 'string' ? value : null
-    if (initializing.value || isAIThinking.value) return
+    if (initializing.value || state.isAIThinking) return
     if (!aiChatId) {
       if (currentAIChatId.value) aiChatStore.startNewAIChat(chatKey)
       return
@@ -241,7 +242,7 @@ onMounted(async () => {
 
   const currentSelectionRequest = ++conversationSelectionRequestId
   const preferredAIChatId = typeof route.query.aiChatId === 'string' ? route.query.aiChatId : null
-  let restored = preferredAIChatId ? await aiChatStore.loadAIChat(chatKey, preferredAIChatId) : false
+  let restored = preferredAIChatId ? await aiChatStore.loadAIChat(chatKey, preferredAIChatId) : isAIThinking.value
   if (currentSelectionRequest !== conversationSelectionRequestId || !isGlobalPageActive()) return
 
   const latestAIChatId = conversations.value[0]?.id
@@ -305,7 +306,7 @@ onUnmounted(() => {
           :active-id="currentAIChatId"
           :conversations="conversations"
           :loading="conversationsLoading"
-          :disabled="isAIThinking"
+          :disabled="state.isAIThinking"
           @select="selectConversation"
           @create="startNewConversation"
           @rename="renameConversation"
@@ -409,7 +410,7 @@ onUnmounted(() => {
               <AIChatInput
                 ref="chatInputRef"
                 embedded
-                :disabled="isAIThinking"
+                :disabled="state.isAIThinking"
                 :status="isAIThinking ? 'streaming' : 'ready'"
                 mention-scope="global"
                 :skills-enabled="false"

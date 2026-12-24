@@ -8,11 +8,12 @@ import { ref } from 'vue'
 import { AIChatManager } from '../../packages/node-runtime/src/ai/chats'
 import type { AgentStreamChunk } from '@/services/ai-stream/types'
 
-test('edited turns retain truncated output and usage for reload and continuation, but roll back real failures', async (t) => {
+test('generated turns keep the correct history, usage and save outcome', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'chatlab-truncated-edit-'))
   const manager = new AIChatManager(dir, { nativeBinding: process.env.CHATLAB_TEST_SQLITE_NATIVE_BINDING })
   const usage = { promptTokens: 100, completionTokens: 25, totalTokens: 125, cacheReadTokens: 0, cacheWriteTokens: 0 }
   let events: AgentStreamChunk[] = []
+  let onStream: ((id: string) => Promise<void>) | undefined
   let nextHistory: ReturnType<AIChatManager['getHistoryForAgent']> = []
   const aiService = {
     getAIChat: async (id: string) => manager.getAIChat(id),
@@ -69,6 +70,7 @@ test('edited turns retain truncated output and usage for reload and continuation
           body: { aiChatId: string }
           onEvent: (event: { event: string; data: string }) => void
         }) => {
+          await onStream?.(options.body.aiChatId)
           nextHistory = manager.getHistoryForAgent(options.body.aiChatId)
           for (const event of events) options.onEvent({ event: event.type, data: JSON.stringify(event) })
         },
@@ -76,6 +78,124 @@ test('edited turns retain truncated output and usage for reload and continuation
     })
 
     const { useAIChatStore } = await import('./aiChat')
+    function openFixture() {
+      setActivePinia(createPinia())
+      const store = useAIChatStore()
+      const { chatKey, state } = store.ensureSessionState({
+        sessionId: 'session-1',
+        sessionName: 'Fixture',
+        chatType: 'private',
+        locale: 'zh-CN',
+      })
+      const a = manager.createAIChat('session-1', 'A', 'general_cn')
+      const original = manager.addMessagePair(a.id, { content: 'Original' }, { content: 'Before' })
+      events = [
+        { type: 'content', content: 'Answer' },
+        { type: 'done', isFinished: true, usage: { ...usage, promptTokens: 5, completionTokens: 2, totalTokens: 7 } },
+      ]
+      return { store, state, chatKey, a, original }
+    }
+
+    for (const action of ['send', 'edit']) {
+      await t.test(action + ' continues in A while reading B', async () => {
+        const { store, state, chatKey, a, original } = openFixture()
+        const b = manager.createAIChat('session-1', 'B', 'general_en')
+        manager.addMessagePair(
+          b.id,
+          { content: 'Other' },
+          { content: 'Reading', tokenUsage: { ...usage, promptTokens: 12, completionTokens: 8, totalTokens: 20 } }
+        )
+        await store.loadAIChat(chatKey, a.id)
+        const started = Promise.withResolvers<string>()
+        const finish = Promise.withResolvers<void>()
+        onStream = async (id) => {
+          started.resolve(id)
+          await finish.promise
+        }
+        const pending =
+          action === 'edit'
+            ? store.editMessageAndRegenerate(chatKey, original.userMessage.id, 'Edited')
+            : store.sendMessage(chatKey, 'Next')
+        assert.equal(await started.promise, a.id)
+        await store.loadAIChat(chatKey, b.id)
+        assert.equal(store.startNewAIChat(chatKey), false)
+        assert.equal(store.isDisplayedChatGenerating(chatKey), false)
+        assert.equal(store.focusActiveTaskAIChat(), true)
+        assert.equal(store.isDisplayedChatGenerating(chatKey), true)
+        assert.equal(state.currentAIChatId, a.id)
+        await store.loadAIChat(chatKey, b.id)
+        finish.resolve()
+        const result = await pending
+        onStream = undefined
+        assert.equal(result.success, true)
+        assert.equal(state.currentAIChatId, b.id)
+        assert.equal(state.sessionTokenUsage.totalTokens, 20)
+        assert.equal(state.agentStatus, null)
+        assert.equal(state.selectedAssistantId, 'general_en')
+        assert.deepEqual(
+          state.messages.map((m) => m.content),
+          ['Other', 'Reading']
+        )
+        assert.equal(manager.getAIChatTokenUsage(b.id).totalTokens, 20)
+        assert.equal(manager.getAIChatTokenUsage(a.id).totalTokens, 7)
+        await store.loadAIChat(chatKey, a.id)
+        assert.equal(state.sessionTokenUsage.totalTokens, 7)
+        assert.deepEqual(
+          manager.getMessages(a.id).map((m) => m.content),
+          action === 'send' ? ['Original', 'Before', 'Next', 'Answer'] : ['Edited', 'Answer']
+        )
+      })
+    }
+
+    for (const failure of ['rejected', 'lost response', 'usage', 'unconfirmed']) {
+      await t.test('edit with ' + failure, async (t) => {
+        const { store, state, chatKey, a, original } = openFixture()
+        await store.loadAIChat(chatKey, a.id)
+        const fail = async () => {
+          throw new Error('unavailable')
+        }
+        if (failure === 'usage') t.mock.method(aiService, 'getAIChatTokenUsage', fail, { times: 1 })
+        else {
+          t.mock.method(
+            aiService,
+            'replaceLatestMessageRound',
+            async (...args: Parameters<AIChatManager['replaceLatestMessageRound']>) => {
+              if (failure !== 'rejected') manager.replaceLatestMessageRound(...args)
+              return fail()
+            }
+          )
+          if (failure === 'unconfirmed') t.mock.method(aiService, 'getMessages', fail, { times: 1 })
+        }
+        const result = await store.editMessageAndRegenerate(chatKey, original.userMessage.id, 'Edited')
+        assert.equal(result.success, failure === 'usage' || failure === 'lost response')
+        const expected = failure === 'rejected' ? ['Original', 'Before'] : ['Edited', 'Answer']
+        assert.deepEqual(
+          manager.getMessages(a.id).map((m) => m.content),
+          expected
+        )
+        assert.deepEqual(
+          state.messages.map((m) => m.content),
+          expected
+        )
+        assert.equal(
+          state.editNotice,
+          failure === 'rejected'
+            ? 'failed'
+            : failure === 'usage'
+              ? 'usagePending'
+              : failure === 'unconfirmed'
+                ? 'saveUnknown'
+                : null
+        )
+        await store.loadAIChat(chatKey, a.id)
+        assert.deepEqual(
+          state.messages.map((m) => m.content),
+          expected
+        )
+        assert.equal(state.sessionTokenUsage.totalTokens, failure === 'rejected' ? 0 : 7)
+      })
+    }
+
     for (const scenario of [
       { name: 'partial answer', text: 'Partial answer about Project Cedar', errorName: 'OutputLimitError' },
       { name: 'thinking only', text: '', errorName: 'OutputLimitError' },

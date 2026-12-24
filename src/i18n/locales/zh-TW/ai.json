@@ -64,6 +64,9 @@
         "displayTruncated": "此歷史結果只保存了截斷版本；原本那一輪 AI 可能看到了更完整的內容。"
       },
       "edit": {
+        "failed": "重新產生失敗，請重試。",
+        "saveUnknown": "暫時無法確認編輯是否已儲存，請重新載入對話後繼續。",
+        "usagePending": "編輯已儲存，Token 用量尚未更新。",
         "tooltip": "編輯並重新生成",
         "submit": "送出"
       },

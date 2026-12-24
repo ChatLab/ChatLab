@@ -52,6 +52,8 @@ const initialAIChatId = typeof route.query.aiChatId === 'string' ? route.query.a
 const {
   initialization,
   messages,
+  scopeBusy,
+  editNotice,
   isAIThinking,
   currentAIChatId,
   currentToolStatus,
@@ -160,18 +162,20 @@ const estimatedContextTokens = ref(0)
 
 watch(
   () => currentAIChatId.value,
-  async (convId) => {
-    if (!convId) {
-      estimatedContextTokens.value = 0
-      return
-    }
+  async (convId, _, onCleanup) => {
+    let current = true
+    onCleanup(() => {
+      current = false
+    })
+    estimatedContextTokens.value = 0
+    if (!convId) return
     try {
       const result = await useAIService().estimateContextTokens(convId)
-      if (result.success) {
+      if (current && result.success) {
         estimatedContextTokens.value = result.tokens
       }
     } catch {
-      estimatedContextTokens.value = 0
+      // Keep the empty estimate for this conversation.
     }
   },
   { immediate: true }
@@ -281,6 +285,7 @@ function handleSwitchAssistant(id: string) {
 }
 
 async function handlePresetQuestion(question: string) {
+  const targetMessages = messages.value
   const result = await sendMessage(question)
   if (!result.success) {
     if (result.reason === 'error') conversationListRef.value?.refresh()
@@ -289,7 +294,7 @@ async function handlePresetQuestion(question: string) {
     }
     return
   }
-  scrollToBottom(true)
+  if (messages.value === targetMessages) scrollToBottom(true)
   conversationListRef.value?.refresh()
 }
 
@@ -374,6 +379,7 @@ async function handleSend(payload: {
   mentionedMembers: MentionedMemberContext[]
   onAccepted: () => void
 }) {
+  const targetMessages = messages.value
   const result = await sendMessage(payload.content, {
     mentionedMembers: payload.mentionedMembers,
     onAccepted: payload.onAccepted,
@@ -385,11 +391,12 @@ async function handleSend(payload: {
     }
     return
   }
-  scrollToBottom(true)
+  if (messages.value === targetMessages) scrollToBottom(true)
   conversationListRef.value?.refresh()
 }
 
 async function handleEditMessage(payload: { messageId: string; content: string }) {
+  const targetMessages = messages.value
   const result = await editMessageAndRegenerate(payload.messageId, payload.content)
   if (!result.success) {
     if (result.reason === 'busy') {
@@ -397,7 +404,7 @@ async function handleEditMessage(payload: { messageId: string; content: string }
     }
     return
   }
-  scrollToBottom(true)
+  if (messages.value === targetMessages) scrollToBottom(true)
   conversationListRef.value?.refresh()
 }
 
@@ -422,7 +429,7 @@ async function handleSelectAIChat(convId: string) {
 
 // 创建新对话
 function handleCreateAIChat() {
-  if (isAIThinking.value) {
+  if (scopeBusy.value) {
     showLockedActionToast()
     return
   }
@@ -468,7 +475,7 @@ watch(
       ref="conversationListRef"
       :session-id="sessionId"
       :active-id="currentAIChatId"
-      :disabled="isAIThinking"
+      :disabled="scopeBusy"
       @select="handleSelectAIChat"
       @create="handleCreateAIChat"
       @delete="handleDeleteAIChat"
@@ -483,8 +490,8 @@ watch(
             <div class="flex items-center justify-end gap-1 px-3 py-1.5">
               <button
                 class="flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-200"
-                :disabled="isAIThinking || !assistantStore.selectedAssistant?.id"
-                :class="{ 'cursor-not-allowed opacity-50': isAIThinking || !assistantStore.selectedAssistant?.id }"
+                :disabled="scopeBusy || !assistantStore.selectedAssistant?.id"
+                :class="{ 'cursor-not-allowed opacity-50': scopeBusy || !assistantStore.selectedAssistant?.id }"
                 @click="handleConfigureAssistant(assistantStore.selectedAssistant!.id)"
               >
                 <UIcon name="i-heroicons-sparkles" class="h-3.5 w-3.5" />
@@ -590,7 +597,9 @@ watch(
                     :timestamp="pair.user.timestamp"
                     :is-streaming="pair.user.isStreaming"
                     :content-blocks="pair.user.contentBlocks"
-                    :editable="!isAIThinking && pair.user.id === latestEditableUserMessageId"
+                    :editable="
+                      !scopeBusy && editNotice !== 'saveUnknown' && pair.user.id === latestEditableUserMessageId
+                    "
                     @edit="handleEditMessage"
                   />
                   <!-- AI 回复 -->
@@ -649,13 +658,24 @@ watch(
           <!-- 输入框区域 -->
           <div class="px-4 pb-3">
             <div class="mx-auto max-w-3xl">
+              <p v-if="editNotice" role="status" class="mb-2 text-sm text-amber-600 dark:text-amber-400">
+                {{ t(`ai.chat.message.edit.${editNotice}`) }}
+                <button
+                  v-if="editNotice !== 'failed' && currentAIChatId"
+                  type="button"
+                  class="ml-2 underline"
+                  @click="loadAIChat(currentAIChatId)"
+                >
+                  {{ t('common.retry') }}
+                </button>
+              </p>
               <div
                 class="relative overflow-visible rounded-2xl bg-white shadow-[0_2px_14px_rgba(0,0,0,0.04)] ring-1 ring-gray-200/60 transition-all focus-within:ring-primary-500/40 focus-within:shadow-[0_4px_20px_rgba(0,0,0,0.08)] dark:bg-page-dark dark:ring-white/5 dark:focus-within:ring-primary-500/40"
               >
                 <AIChatInput
                   ref="chatInputRef"
                   :session-id="sessionId"
-                  :disabled="isAIThinking"
+                  :disabled="scopeBusy || editNotice === 'saveUnknown'"
                   :status="isAIThinking ? 'streaming' : 'ready'"
                   :chat-type="currentChatType"
                   embedded
