@@ -15,7 +15,6 @@ import {
 
 const OFFICIAL_RELEASES_URL = 'https://github.com/ChatLab/ChatLab/releases'
 
-let isFirstShow = true
 let isManualCheck = false
 
 // quitAndInstall returns void. Keep listening while the native updater fetches
@@ -220,18 +219,10 @@ export function registerUpdater(options: {
     pending = { kind: 'available', version: info.version }
     showPending()
   })
-  autoUpdater.on('download-progress', (progress) => {
-    if (!stopped) options.getWindow()?.webContents.send('update-download-progress', progress.percent)
-  })
   autoUpdater.on('update-downloaded', (info) => {
     if (stopped || pending?.kind === 'install') return
     pending = { kind: 'install', version: info.version }
     showPending()
-  })
-  autoUpdater.on('update-not-available', () => {
-    if (stopped) return
-    if (isFirstShow) isFirstShow = false
-    else options.getWindow()?.webContents.send('show-message', { type: 'success', message: t('update.upToDate') })
   })
   autoUpdater.on('error', handleUpdateError)
   return {
@@ -259,29 +250,23 @@ export function registerUpdater(options: {
   }
 }
 
-export function manualCheckForUpdates(): void {
+export async function manualCheckForUpdates() {
   configureUpdateProxy()
   isManualCheck = true
-  isFirstShow = false
   resetToDefaultSource()
-
-  autoUpdater.checkForUpdates().catch((error) => {
-    console.log('[Update] Manual update check failed:', error)
-    logger.error(`[Update] Manual update check failed: ${error}`)
-  })
-}
-
-export function simulateUpdateDialog(win: BrowserWindow): void {
-  void dialog.showMessageBox(win, {
-    title: t('update.newVersionTitle', { version: '9.9.9' }),
-    message: t('update.newVersionMessage', { version: '9.9.9' }),
-    detail: t('update.newVersionDetail'),
-    buttons: [t('update.downloadNow'), t('update.cancel')],
-    defaultId: 0,
-    cancelId: 1,
-    type: 'question',
-    noLink: true,
-  })
+  try {
+    const result = await autoUpdater.checkForUpdates()
+    // Available updates already have a native prompt.
+    if (!result || result.isUpdateAvailable) return
+    return { hasUpdate: false as const, currentVersion: app.getVersion() }
+  } catch (error) {
+    logger.error('[Update] Manual update check failed', error)
+    return {
+      hasUpdate: false as const,
+      currentVersion: app.getVersion(),
+      error: error instanceof Error ? error.message : String(error),
+    }
+  }
 }
 
 function isPreReleaseVersion(version: string): boolean {

@@ -1,5 +1,6 @@
+import { notify, type DesktopIpc } from '../ipc/bridge'
 import { randomUUID } from 'node:crypto'
-import type { BrowserWindow, IpcMain, IpcMainEvent, WebFrameMain } from 'electron'
+import type { BrowserWindow, IpcMainEvent, WebFrameMain } from 'electron'
 
 export type ExitReason = 'quit' | 'restart' | 'install'
 
@@ -51,7 +52,7 @@ export function createLifecycle(actions: ExitActions) {
 
 // Only the page that registered the preference listener can acknowledge this exit.
 export function registerExitIpc(
-  ipc: IpcMain,
+  ipc: DesktopIpc,
   getWindow: () => BrowserWindow | null,
   interactive: (ready: boolean) => void
 ) {
@@ -77,7 +78,7 @@ export function registerExitIpc(
     return new Promise<boolean>((resolve) => {
       const finish = (saved = false) => {
         clearTimeout(timer)
-        ipc.off('app:preferencesFlushed', ack)
+        unsubscribe()
         win.off('closed', cancel)
         resolve(saved)
       }
@@ -87,10 +88,10 @@ export function registerExitIpc(
           finish(saved === true)
       }
       const timer = setTimeout(cancel, 1500)
-      ipc.on('app:preferencesFlushed', ack)
+      const unsubscribe = ipc.on('app:preferencesFlushed', ack)
       win.once('closed', cancel)
       try {
-        frame.send('app:prepareExit', id)
+        notify(frame, 'app:prepareExit', id)
       } catch {
         cancel()
       }

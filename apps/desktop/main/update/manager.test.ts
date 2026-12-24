@@ -83,6 +83,7 @@ async function loadUpdaterModule() {
       autoUpdater: nativeUpdater,
       app: Object.assign(app, {
         isPackaged: true,
+        getVersion: () => '0.36.0',
         quit() {
           quitCalls++
         },
@@ -155,7 +156,7 @@ async function loadUpdaterModule() {
     installUpdate: mod.installUpdate,
     app,
     nativeUpdater,
-    manualCheckForUpdates: mod.manualCheckForUpdates as () => void,
+    manualCheckForUpdates: mod.manualCheckForUpdates,
     recoverRequiredDesktopUpdate: mod.recoverRequiredDesktopUpdate as (requirement: {
       currentVersion: string
       minRuntimeVersion: string
@@ -271,7 +272,7 @@ test('desktop updater workflows', async (t) => {
     assert.equal(installs, 0)
     assert.equal(harness.dialogCalls.at(-1)?.parent, current)
 
-    harness.manualCheckForUpdates()
+    assert.deepEqual(await harness.manualCheckForUpdates(), { hasUpdate: false, currentVersion: '0.36.0' })
     harness.autoUpdater.emit('update-available', { version: '0.36.2' })
     await new Promise<void>((resolve) => setImmediate(resolve))
 

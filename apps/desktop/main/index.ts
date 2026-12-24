@@ -1,6 +1,6 @@
 import { app, ipcMain, dialog } from 'electron'
 import { join } from 'path'
-import { optimizer, platform } from '@electron-toolkit/utils'
+import { is, optimizer, platform } from '@electron-toolkit/utils'
 import { registerUpdater, installUpdate } from './update/manager'
 import mainIpcMain from './ipc'
 import { registerInternalApiIpc } from './internal-api/server'
@@ -15,6 +15,7 @@ import { initLockManager, cleanupLockManager, getLockState } from './security/lo
 
 import { createLifecycle, registerExitIpc } from './app/lifecycle'
 import { t } from './i18n'
+import { createDesktopIpc, notify } from './ipc/bridge'
 
 async function start() {
   const isTestMode = process.env.TEST_MODE === 'true'
@@ -53,7 +54,6 @@ async function start() {
     finish(reason) {
       if (reason === 'install') {
         const win = getMainWindow()
-        win?.webContents.send('begin-install')
         win?.hide()
         installUpdate()
         return
@@ -75,13 +75,14 @@ async function start() {
     canPrompt: () => !lifecycle.isClosing() && getLockState() === 'unlocked',
     install: () => lifecycle.request('install'),
   })
-  const flush = registerExitIpc(ipcMain, getMainWindow, updater.setInteractive)
+
   const quit = () => {
     void lifecycle.request('quit')
   }
   const options: MainWindowOptions = {
     preloadPath: join(__dirname, '../preload/index.js'),
     rendererHtmlPath: join(__dirname, '../../out/renderer/index.html'),
+    devUrl: is.dev ? process.env.ELECTRON_RENDERER_URL : undefined,
     isClosing: lifecycle.isClosing,
     canClose: lifecycle.canClose,
     onCreate: updater.bind,
@@ -89,6 +90,8 @@ async function start() {
     wake,
     quit,
   }
+  const ipc = createDesktopIpc(ipcMain, getMainWindow, options)
+  const flush = registerExitIpc(ipc, getMainWindow, updater.setInteractive)
   function wake() {
     if (runtime) void openMainWindow(options).catch(fail)
   }
@@ -119,8 +122,8 @@ async function start() {
     })
     runtime = await creating
     if (lifecycle.isClosing()) return
-    registerInternalApiIpc(runtime.endpoint)
-    mainIpcMain(runtime, lifecycle.request)
+    registerInternalApiIpc(ipc, runtime.endpoint)
+    mainIpcMain(ipc, runtime, lifecycle.request)
     initLockManager(getMainWindow)
     await openMainWindow(options)
   } catch (error) {
@@ -131,7 +134,8 @@ async function start() {
   void runtime
     .startBackground()
     .then((error) => {
-      if (error && !lifecycle.isClosing()) getMainWindow()?.webContents.send('api:startupError', { error })
+      const win = getMainWindow()
+      if (win && error && !lifecycle.isClosing()) notify(win.webContents, 'api:startupError', { error })
     })
     .catch((error) => logger.error('Failed to start background services', error))
   try {

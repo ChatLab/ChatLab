@@ -1,3 +1,4 @@
+import { notify } from '../ipc/bridge'
 import { powerMonitor, type BrowserWindow } from 'electron'
 import * as fs from 'node:fs'
 import { join } from 'node:path'
@@ -197,7 +198,7 @@ function isEnabled(): boolean {
 function notifyLockState(): void {
   const mainWindowRef = getMainWindow?.()
   if (mainWindowRef && !mainWindowRef.isDestroyed()) {
-    mainWindowRef.webContents.send('app-lock-state-changed', lockState === 'locked')
+    notify(mainWindowRef.webContents, 'app-lock-state-changed', lockState === 'locked')
   }
 }
 

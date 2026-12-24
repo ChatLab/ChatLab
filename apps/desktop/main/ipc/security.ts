@@ -1,4 +1,3 @@
-import { ipcMain } from 'electron'
 import type { IpcContext } from './types'
 import {
   changePassword,
@@ -11,15 +10,15 @@ import {
   updateLockConfig,
 } from '../security/lock-manager'
 
-export function registerSecurityHandlers(_ctx: IpcContext): void {
-  ipcMain.handle('app-lock:getConfig', getLockConfig)
-  ipcMain.handle('app-lock:getState', getLockState)
-  ipcMain.handle('app-lock:lock', lockApp)
-  ipcMain.handle('app-lock:unlock', (_event, password: unknown) => unlockApp(password))
-  ipcMain.handle('app-lock:setPassword', (_event, password: unknown) => setPassword(password))
-  ipcMain.handle('app-lock:changePassword', (_event, oldPassword: unknown, newPassword: unknown) =>
+export function registerSecurityHandlers(ctx: IpcContext): void {
+  ctx.handle('app-lock:getConfig', getLockConfig)
+  ctx.handle('app-lock:getState', getLockState)
+  ctx.handle('app-lock:lock', lockApp)
+  ctx.handle('app-lock:unlock', (_event, password: unknown) => unlockApp(password))
+  ctx.handle('app-lock:setPassword', (_event, password: unknown) => setPassword(password))
+  ctx.handle('app-lock:changePassword', (_event, oldPassword: unknown, newPassword: unknown) =>
     changePassword(oldPassword, newPassword)
   )
-  ipcMain.handle('app-lock:resetPassword', resetAppLockPassword)
-  ipcMain.handle('app-lock:updateConfig', (_event, updates: unknown) => updateLockConfig(updates))
+  ctx.handle('app-lock:resetPassword', resetAppLockPassword)
+  ctx.handle('app-lock:updateConfig', (_event, updates: unknown) => updateLockConfig(updates))
 }

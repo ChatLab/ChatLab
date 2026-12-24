@@ -1,9 +1,9 @@
-import { ipcMain } from 'electron'
+import type { DesktopIpc } from '../ipc/bridge'
 import type { ExternalApi } from '../api'
 
-export function registerApiHandlers(apiServer: ExternalApi): void {
+export function registerApiHandlers(ctx: DesktopIpc, apiServer: ExternalApi): void {
   const { configManager } = apiServer
-  ipcMain.handle('api:getConfig', () => {
+  ctx.handle('api:getConfig', () => {
     const config = configManager.load()
     return {
       enabled: config.enabled,
@@ -13,23 +13,21 @@ export function registerApiHandlers(apiServer: ExternalApi): void {
     }
   })
 
-  ipcMain.handle('api:getStatus', () => {
+  ctx.handle('api:getStatus', () => {
     return apiServer.getStatus()
   })
 
-  ipcMain.handle('api:setEnabled', async (_event, enabled: boolean) => {
+  ctx.handle('api:setEnabled', async (_event, enabled: boolean) => {
+    if (typeof enabled !== 'boolean') throw new TypeError('Invalid enabled setting')
     return apiServer.setEnabled(enabled)
   })
 
-  ipcMain.handle('api:setPort', async (_event, port: number) => {
+  ctx.handle('api:setPort', async (_event, port: number) => {
+    if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new RangeError('Invalid port')
     return apiServer.setPort(port)
   })
 
-  ipcMain.handle('api:regenerateToken', () => {
+  ctx.handle('api:regenerateToken', () => {
     return configManager.regenerateToken()
-  })
-
-  ipcMain.handle('api:updateConfig', (_event, partial: Record<string, unknown>) => {
-    return configManager.update(partial as any)
   })
 }

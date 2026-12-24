@@ -1,5 +1,6 @@
+import type { DesktopIpc } from '../ipc/bridge'
 import { randomBytes } from 'node:crypto'
-import { app, ipcMain } from 'electron'
+import { app } from 'electron'
 import { appLogger } from '@openchatlab/node-runtime'
 import multipart from '@fastify/multipart'
 import {
@@ -12,10 +13,7 @@ import { createApiServer } from '@openchatlab/http-routes/server'
 import type { HttpRouteContext } from '@openchatlab/http-routes'
 import { configureInternalHttpServer } from './http'
 
-export interface InternalEndpoint {
-  baseUrl: string
-  token: string
-}
+import type { InternalEndpoint } from '../../shared/ipc'
 
 export async function startInternalServer(ctx: HttpRouteContext, isClosing: () => boolean) {
   const token = `int_${randomBytes(32).toString('hex')}`
@@ -57,6 +55,6 @@ export async function startInternalServer(ctx: HttpRouteContext, isClosing: () =
   }
 }
 
-export function registerInternalApiIpc(endpoint: InternalEndpoint) {
-  ipcMain.handle('internal-api:getEndpoint', () => endpoint)
+export function registerInternalApiIpc(ctx: DesktopIpc, endpoint: InternalEndpoint) {
+  ctx.handle('internal-api:getEndpoint', () => endpoint)
 }

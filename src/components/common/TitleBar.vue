@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, onUnmounted } from 'vue'
 
 // 当前平台
 const isMac = ref(false)
@@ -8,27 +8,29 @@ const isMaximized = ref(false)
 // 检测平台
 const isWindows = ref(false)
 
+let stop: (() => void) | undefined
+onUnmounted(() => stop?.())
 onMounted(() => {
   isMac.value = navigator.platform.toLowerCase().includes('mac')
   isWindows.value = navigator.platform.toLowerCase().includes('win')
 
   // 监听窗口状态变化
-  window.electron?.ipcRenderer?.on('windowState', (_: unknown, maximized: boolean) => {
+  stop = window.api?.onWindowState((maximized) => {
     isMaximized.value = maximized
   })
 })
 
 // 窗口控制
 function minimize() {
-  window.electron?.ipcRenderer?.send('window-min')
+  window.api?.minimize()
 }
 
 function maximize() {
-  window.electron?.ipcRenderer?.send('window-maxOrRestore')
+  window.api?.toggleMaximize()
 }
 
 function close() {
-  window.electron?.ipcRenderer?.send('window-close')
+  window.api?.closeWindow()
 }
 </script>
 

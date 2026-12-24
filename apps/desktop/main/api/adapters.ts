@@ -1,3 +1,4 @@
+import { notify } from '../ipc/bridge'
 /**
  * Electron-specific implementations of @openchatlab/sync abstractions.
  *
@@ -190,7 +191,8 @@ export class WorkerImporter implements DataImporter {
 export class BrowserWindowNotifier implements SyncNotifier {
   onSessionListChanged(): void {
     try {
-      getMainWindow()?.webContents.send('api:importCompleted', 'pull')
+      const win = getMainWindow()
+      if (win) notify(win.webContents, 'api:importCompleted', 'pull')
     } catch {
       /* ignore */
     }

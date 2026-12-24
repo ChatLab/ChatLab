@@ -105,15 +105,7 @@ export interface ExportFilterParams {
   outputDir: string
   format?: ExportFormat
   filterMode?: 'condition'
-  timeFilter?: TimeFilter
-}
-
-export interface ExportProgress {
-  stage: 'preparing' | 'exporting' | 'done' | 'error'
-  currentBlock: number
-  totalBlocks: number
-  percentage: number
-  message: string
+  timeFilter?: Required<Pick<TimeFilter, 'startTs' | 'endTs'>>
 }
 
 export interface AiSchemaTable {
@@ -193,7 +185,6 @@ export interface AIAdapter {
 
   // ===== 消息导出 =====
   exportFilterResultToFile(params: ExportFilterParams): Promise<{ success: boolean; filePath?: string; error?: string }>
-  onExportProgress(callback: (progress: ExportProgress) => void): () => void
 
   // ===== 调试 =====
   executeAiSQL(sql: string): Promise<AiSQLResult>

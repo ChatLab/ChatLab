@@ -1,3 +1,4 @@
+import type { DesktopIpc } from '../ipc/bridge'
 /**
  * Main process i18n module
  *
@@ -6,7 +7,7 @@
  */
 
 import i18next from 'i18next'
-import { app, ipcMain } from 'electron'
+import { app } from 'electron'
 import { loadConfig } from '@openchatlab/config'
 import zhCN from './locales/zh-CN'
 import enUS from './locales/en-US'
@@ -50,8 +51,9 @@ export async function initLocale(): Promise<void> {
   console.log(`[i18n] Initialized with locale: ${lng}`)
 }
 
-export function registerLocaleHandler() {
-  ipcMain.on('locale:change', async (_event, newLocale: string) => {
+export function registerLocaleHandler(ctx: DesktopIpc) {
+  ctx.on('locale:change', async (_event, newLocale: string) => {
+    if (!['zh-CN', 'en-US', 'zh-TW', 'ja-JP'].includes(newLocale)) return
     if (newLocale !== i18next.language) {
       await i18next.changeLanguage(newLocale)
       console.log(`[i18n] Locale changed to: ${newLocale}`)

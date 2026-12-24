@@ -1,14 +1,4 @@
-/**
- * 聊天记录导入、迁移与摘要 IPC 处理器
- *
- * 数据查询/分析/成员管理/SQL/会话索引等业务已迁移到
- * Internal HTTP Server (@openchatlab/http-routes)。
- * 本文件仅保留：数据库迁移、文件导入、摘要生成、临时导出。
- */
-
-import { ipcMain, app, dialog } from 'electron'
 import { appLogger } from '@openchatlab/node-runtime'
-import * as databaseCore from '../database/core'
 import * as worker from '../worker/workerManager'
 import {
   PARSER_FORMAT_IDS,
@@ -19,8 +9,6 @@ import {
   type ParseProgress,
 } from '@openchatlab/parser'
 import { replyToPage, type IpcContext } from './types'
-import { CURRENT_SCHEMA_VERSION, getPendingMigrationInfos } from '../database/migrations'
-import { t } from '../i18n'
 import { getArchiveImportSourceManager } from '../import/archive-source-runtime'
 
 export function registerChatHandlers(ctx: IpcContext): void {
@@ -47,62 +35,6 @@ export function registerChatHandlers(ctx: IpcContext): void {
     return result
   }
 
-  // ==================== 数据库迁移 ====================
-
-  ctx.handleTask('chat:checkMigration', async () => {
-    try {
-      const result = databaseCore.checkMigrationNeeded()
-      const pendingMigrations = getPendingMigrationInfos(result.lowestVersion)
-      return {
-        needsMigration: result.count > 0,
-        count: result.count,
-        currentVersion: CURRENT_SCHEMA_VERSION,
-        pendingMigrations,
-      }
-    } catch (error) {
-      console.error('[IpcMain] Migration check failed:', error)
-      return { needsMigration: false, count: 0, currentVersion: CURRENT_SCHEMA_VERSION, pendingMigrations: [] }
-    }
-  })
-
-  ctx.handleTask('chat:runMigration', async () => {
-    try {
-      return databaseCore.migrateAllDatabases()
-    } catch (error) {
-      console.error('[IpcMain] Migration execution failed:', error)
-      return { success: false, migratedCount: 0, error: String(error) }
-    }
-  })
-
-  // ==================== 文件选择与格式检测 ====================
-
-  ipcMain.handle('chat:selectFile', async () => {
-    try {
-      const { canceled, filePaths } = await dialog.showOpenDialog({
-        title: t('dialog.selectChatFile'),
-        defaultPath: app.getPath('documents'),
-        properties: ['openFile'],
-        filters: [
-          { name: t('dialog.chatRecords'), extensions: ['json', 'jsonl', 'txt'] },
-          { name: t('dialog.allFiles'), extensions: ['*'] },
-        ],
-        buttonLabel: t('dialog.import'),
-      })
-
-      if (canceled || filePaths.length === 0) return null
-
-      const filePath = filePaths[0]
-      const formatFeature = detectFormat(filePath)
-      const format = formatFeature?.name || null
-      if (!format) return { error: 'error.unrecognized_format' }
-
-      return { filePath, format }
-    } catch (error) {
-      console.error('[IpcMain] Error selecting file:', error)
-      return { error: String(error) }
-    }
-  })
-
   ctx.handleTask('chat:detectFormat', async (_, filePath: string) => {
     try {
       const formatFeature = detectFormat(filePath)
@@ -112,6 +44,7 @@ export function registerChatHandlers(ctx: IpcContext): void {
         name: formatFeature.name,
         platform: formatFeature.platform,
         multiChat: formatFeature.multiChat || false,
+        extensions: formatFeature.extensions,
       }
     } catch {
       return null
@@ -128,8 +61,14 @@ export function registerChatHandlers(ctx: IpcContext): void {
     }
   })
 
-  ipcMain.handle('chat:getSupportedFormats', async () => {
-    return getSupportedFormats()
+  ctx.handle('chat:getSupportedFormats', async () => {
+    return getSupportedFormats().map(({ id, name, platform, extensions, multiChat }) => ({
+      id,
+      name,
+      platform,
+      extensions,
+      multiChat,
+    }))
   })
 
   ctx.handleTask('chat:prepareImportSource', async (_, filePath: string) => {
@@ -178,7 +117,7 @@ export function registerChatHandlers(ctx: IpcContext): void {
     }
   )
 
-  ipcMain.handle('chat:releaseImportSource', async (_, sourceId: string) => {
+  ctx.handle('chat:releaseImportSource', async (_, sourceId: string) => {
     await getArchiveImportSourceManager().release(sourceId)
     return { success: true }
   })
@@ -220,7 +159,7 @@ export function registerChatHandlers(ctx: IpcContext): void {
     }
   })
 
-  ctx.handleTask('chat:importWithOptions', async (event, filePath: string, options: Record<string, unknown>) => {
+  ctx.handleTask('chat:importWithOptions', async (event, filePath, options) => {
     const send = replyToPage(event)
     try {
       send('chat:importProgress', { stage: 'detecting', progress: 5, message: '' })
@@ -270,7 +209,7 @@ export function registerChatHandlers(ctx: IpcContext): void {
     }
   )
 
-  ipcMain.handle('chat:cancelImportBatch', async (_, batchId: string) => {
+  ctx.handle('chat:cancelImportBatch', async (_, batchId: string) => {
     await worker.cancelAutoImportBatch(batchId)
     return { success: true }
   })
@@ -280,11 +219,12 @@ export function registerChatHandlers(ctx: IpcContext): void {
   ctx.handleTask('chat:analyzeIncrementalImport', async (_, sessionId: string, filePath: string) => {
     try {
       const formatFeature = detectFormat(filePath)
-      if (!formatFeature) return { error: 'error.unrecognized_format' }
+      if (!formatFeature)
+        return { newMessageCount: 0, duplicateCount: 0, totalInFile: 0, error: 'error.unrecognized_format' }
       return await worker.analyzeIncrementalImport(sessionId, filePath)
     } catch (error) {
       console.error('[IpcMain] Failed to analyze incremental import:', error)
-      return { error: String(error) }
+      return { newMessageCount: 0, duplicateCount: 0, totalInFile: 0, error: String(error) }
     }
   })
 
@@ -304,11 +244,7 @@ export function registerChatHandlers(ctx: IpcContext): void {
       return result
     } catch (error) {
       console.error('[IpcMain] Failed to execute incremental import:', error)
-      return { success: false, error: String(error) }
+      return { success: false, newMessageCount: 0, error: String(error) }
     }
   })
-
-  // Session index and summary IPC handlers have been removed.
-  // All session-index operations now go through shared HTTP routes
-  // (FetchSessionIndexAdapter via /_web/sessions/* endpoints).
 }

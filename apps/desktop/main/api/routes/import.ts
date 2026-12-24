@@ -1,3 +1,4 @@
+import { notify } from '../../ipc/bridge'
 /**
  * ChatLab API — Import routes (Push mode)
  *
@@ -92,7 +93,8 @@ function cleanupTempFile(filePath: string): void {
 
 function notifySessionListChanged(): void {
   try {
-    getMainWindow()?.webContents.send('api:importCompleted')
+    const win = getMainWindow()
+    if (win) notify(win.webContents, 'api:importCompleted')
   } catch {
     // ignore
   }

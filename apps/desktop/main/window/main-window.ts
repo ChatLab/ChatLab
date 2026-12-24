@@ -1,5 +1,6 @@
 import { shell, BrowserWindow, nativeTheme } from 'electron'
-import { is, platform } from '@electron-toolkit/utils'
+import { notify, isRendererEntry, type RendererEntry } from '../ipc/bridge'
+import { platform } from '@electron-toolkit/utils'
 import { loadConfig } from '@openchatlab/config'
 import { applyCurrentTitleBarOverlay, getTitleBarOverlayOptions, resetCurrentTitleBarOverlayColor } from './titlebar'
 import { applyWindowsCloseBehavior } from './close-behavior'
@@ -14,9 +15,8 @@ export function getMainWindow() {
   return win && !win.isDestroyed() && !win.webContents.isDestroyed() ? win : null
 }
 
-export interface MainWindowOptions {
+export interface MainWindowOptions extends RendererEntry {
   preloadPath: string
-  rendererHtmlPath: string
   isClosing: () => boolean
   canClose: () => boolean
   onCreate: (win: BrowserWindow) => void
@@ -71,7 +71,6 @@ async function createMainWindow(options: MainWindowOptions) {
   const win = new BrowserWindow(windowOptions)
   currentMainWindow = win
 
-  let started: ReturnType<typeof setTimeout> | undefined
   const current = () => getMainWindow() === win && !options.isClosing()
   const onTheme = () => {
     if (!current()) return
@@ -79,7 +78,6 @@ async function createMainWindow(options: MainWindowOptions) {
     applyCurrentTitleBarOverlay(win, nativeTheme.shouldUseDarkColors)
   }
   win.once('closed', () => {
-    clearTimeout(started)
     nativeTheme.off('updated', onTheme)
     if (currentMainWindow === win) {
       currentMainWindow = null
@@ -94,23 +92,27 @@ async function createMainWindow(options: MainWindowOptions) {
       nativeTheme.on('updated', onTheme)
     }
   })
+  win.webContents.on('will-navigate', (event) => {
+    if (!isRendererEntry(event.url, options)) event.preventDefault()
+  })
+  win.webContents.on('will-redirect', (event) => {
+    if (event.isMainFrame && !isRendererEntry(event.url, options)) event.preventDefault()
+  })
   win.webContents.setWindowOpenHandler(({ url }) => {
-    void shell.openExternal(url)
+    if (current() && URL.canParse(url) && ['https:', 'http:'].includes(new URL(url).protocol)) {
+      void shell.openExternal(url).catch((error) => logger.error('Failed to open link', error))
+    }
     return { action: 'deny' }
   })
   win.webContents.on('did-finish-load', () => {
     if (!current()) return
     win.webContents.setZoomFactor(loadConfig().desktop.ui_scale)
-    clearTimeout(started)
-    started = setTimeout(() => {
-      if (current()) win.webContents.send('app-started')
-    }, 500)
   })
   win.on('maximize', () => {
-    if (current()) win.webContents.send('windowState', true)
+    if (current()) notify(win.webContents, 'windowState', true)
   })
   win.on('unmaximize', () => {
-    if (current()) win.webContents.send('windowState', false)
+    if (current()) notify(win.webContents, 'windowState', false)
   })
   win.on('session-end', options.sessionEnd)
   win.on('close', (event) => {
@@ -132,8 +134,9 @@ async function createMainWindow(options: MainWindowOptions) {
   })
 
   options.onCreate(win)
-  if (is.dev && process.env.ELECTRON_RENDERER_URL) {
-    await win.loadURL(process.env.ELECTRON_RENDERER_URL)
+  if (options.devUrl) {
+    if (!isRendererEntry(options.devUrl, options)) throw new Error('Invalid renderer entry')
+    await win.loadURL(options.devUrl)
   } else {
     await win.loadFile(options.rendererHtmlPath)
   }

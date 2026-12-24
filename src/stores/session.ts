@@ -4,7 +4,6 @@ import type { AnalysisSession, ChatType } from '@/types/base'
 import { useDataService } from '@/services'
 import { clearSessionTimeState } from '@/composables/useTimeSelect'
 import { useLayoutStore } from './layout'
-import { IS_ELECTRON } from '@/utils/platform'
 
 /** 侧边栏筛选类型 */
 export type SessionFilterType = 'all' | ChatType
@@ -16,23 +15,6 @@ export type SessionSortField = 'importedAt' | 'lastMessageTs' | 'messageCount'
 export type SessionSortOrder = 'asc' | 'desc'
 
 export type SessionLoadState = 'idle' | 'loading' | 'ready' | 'error'
-
-/** 迁移信息 */
-export interface MigrationInfo {
-  version: number
-  /** 技术描述（面向开发者） */
-  description: string
-  /** 用户可读的升级原因（显示在弹窗中） */
-  userMessage: string
-}
-
-/** 迁移检查结果 */
-export interface MigrationCheckResult {
-  needsMigration: boolean
-  count: number
-  currentVersion: number
-  pendingMigrations: MigrationInfo[]
-}
 
 export const useSessionStore = defineStore(
   'session',
@@ -137,49 +119,6 @@ export const useSessionStore = defineStore(
     const loadError = ref<string | null>(null)
     let sessionLoadPromise: Promise<void> | null = null
     let sessionRefreshQueued = false
-
-    // 迁移相关状态
-    const migrationNeeded = ref(false)
-    const migrationCount = ref(0)
-    const pendingMigrations = ref<MigrationInfo[]>([])
-    const isMigrating = ref(false)
-
-    /**
-     * 检查是否需要数据库迁移
-     */
-    async function checkMigration(): Promise<MigrationCheckResult> {
-      if (!IS_ELECTRON) return { needsMigration: false, count: 0, currentVersion: 0, pendingMigrations: [] }
-      try {
-        const result = await window.chatApi.checkMigration()
-        migrationNeeded.value = result.needsMigration
-        migrationCount.value = result.count
-        pendingMigrations.value = result.pendingMigrations || []
-        return result
-      } catch (error) {
-        console.error('检查迁移失败:', error)
-        return { needsMigration: false, count: 0, currentVersion: 0, pendingMigrations: [] }
-      }
-    }
-
-    /**
-     * 执行数据库迁移
-     */
-    async function runMigration(): Promise<{ success: boolean; error?: string }> {
-      isMigrating.value = true
-      try {
-        const result = await window.chatApi.runMigration()
-        if (result.success) {
-          migrationNeeded.value = false
-          migrationCount.value = 0
-        }
-        return result
-      } catch (error) {
-        console.error('执行迁移失败:', error)
-        return { success: false, error: String(error) }
-      } finally {
-        isMigrating.value = false
-      }
-    }
 
     /**
      * 从数据库加载会话列表
@@ -444,13 +383,6 @@ export const useSessionStore = defineStore(
       isInitialized,
       loadState,
       loadError,
-      // 迁移相关
-      migrationNeeded,
-      migrationCount,
-      pendingMigrations,
-      isMigrating,
-      checkMigration,
-      runMigration,
       // 会话操作
       loadSessions,
       deleteSession,

@@ -3,7 +3,6 @@
  * 将主进程 API 暴露给渲染进程
  */
 import { contextBridge } from 'electron'
-import { electronAPI } from '@electron-toolkit/preload'
 
 // 从拆分的模块导入 API
 import { extendedApi } from './apis/core'
@@ -29,40 +28,10 @@ export type {
   ModelSelectionState,
 } from '../main/ai/llm/model-types'
 
-// Use `contextBridge` APIs to expose Electron APIs to
-// renderer only if context isolation is enabled, otherwise
-// just add to the DOM global.
+const bridge = { api: extendedApi, chatApi, aiApi, cacheApi, networkApi, apiServerApi, internalApi, securityApi }
+export type DesktopBridge = typeof bridge
 if (process.contextIsolated) {
-  try {
-    contextBridge.exposeInMainWorld('electron', electronAPI)
-    contextBridge.exposeInMainWorld('api', extendedApi)
-    contextBridge.exposeInMainWorld('chatApi', chatApi)
-    contextBridge.exposeInMainWorld('aiApi', aiApi)
-    contextBridge.exposeInMainWorld('cacheApi', cacheApi)
-    contextBridge.exposeInMainWorld('networkApi', networkApi)
-    contextBridge.exposeInMainWorld('apiServerApi', apiServerApi)
-    contextBridge.exposeInMainWorld('internalApi', internalApi)
-    contextBridge.exposeInMainWorld('securityApi', securityApi)
-  } catch (error) {
-    console.error(error)
-  }
+  for (const [key, api] of Object.entries(bridge)) contextBridge.exposeInMainWorld(key, api)
 } else {
-  // @ts-ignore (define in dts)
-  window.electron = electronAPI
-  // @ts-ignore (define in dts)
-  window.api = extendedApi
-  // @ts-ignore (define in dts)
-  window.chatApi = chatApi
-  // @ts-ignore (define in dts)
-  window.aiApi = aiApi
-  // @ts-ignore (define in dts)
-  window.cacheApi = cacheApi
-  // @ts-ignore (define in dts)
-  window.networkApi = networkApi
-  // @ts-ignore (define in dts)
-  window.apiServerApi = apiServerApi
-  // @ts-ignore (define in dts)
-  window.internalApi = internalApi
-  // @ts-ignore (define in dts)
-  window.securityApi = securityApi
+  Object.assign(window, bridge)
 }

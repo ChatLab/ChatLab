@@ -97,7 +97,7 @@ export const useSettingsStore = defineStore(
       earlyEdits?.add('locale')
       if (requestedLocale === locale.value) return
       // The renderer and Electron can detect different system languages on the first launch.
-      window.electron?.ipcRenderer.send('locale:change', locale.value)
+      window.api?.setLocale(locale.value)
       if (!saveLocale) return
       requestedLocale = locale.value
       saveLocale(locale.value)
@@ -109,7 +109,7 @@ export const useSettingsStore = defineStore(
 
     function setDebugMode(enabled: boolean) {
       debugMode.value = enabled
-      window.electron?.ipcRenderer.send('app:setDebugMode', enabled)
+      window.api?.setDebugMode(enabled)
     }
 
     const aiPreprocessConfig = ref<PreprocessConfig>({
@@ -190,7 +190,7 @@ export const useSettingsStore = defineStore(
 
       dayjs.locale(getDayjsLocale(locale.value))
 
-      window.electron?.ipcRenderer.send('app:setDebugMode', debugMode.value)
+      window.api?.setDebugMode(debugMode.value)
     }
 
     return {

@@ -6,16 +6,16 @@
  * Only selectDataDir and setDataDir remain on IPC because they require
  * native Electron dialogs (showOpenDialog) and app-level config mutations.
  */
-import { ipcMain, dialog, app } from 'electron'
+import { dialog, app } from 'electron'
 import type { IpcContext } from './types'
 import { ensureAppDirs, getUserDataDir } from '../paths/locations'
 import { setCustomDataDir } from '../paths/data-dir-switch'
 import { isInsideAppInstallDir } from '../utils/pathUtils'
 
-export function registerCacheHandlers(_context: IpcContext): void {
+export function registerCacheHandlers(ctx: IpcContext): void {
   console.log('[IPC] Registering cache handlers (IPC-only subset)...')
 
-  ipcMain.handle('cache:selectDataDir', async () => {
+  ctx.handle('cache:selectDataDir', async () => {
     try {
       const result = await dialog.showOpenDialog({
         properties: ['openDirectory', 'createDirectory'],
@@ -46,7 +46,13 @@ export function registerCacheHandlers(_context: IpcContext): void {
     }
   })
 
-  ipcMain.handle('cache:setDataDir', async (_, payload: { path?: string | null; migrate?: boolean }) => {
+  ctx.handle('cache:setDataDir', async (_, payload: { path?: string | null; migrate?: boolean }) => {
+    if (
+      !payload ||
+      (payload.path !== null && (typeof payload.path !== 'string' || !payload.path.trim())) ||
+      typeof payload.migrate !== 'boolean'
+    )
+      return { success: false, error: 'Invalid data directory request' }
     const targetPath = typeof payload?.path === 'string' ? payload.path : null
     const migrate = payload?.migrate !== false
 

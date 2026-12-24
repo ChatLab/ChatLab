@@ -2,14 +2,12 @@
  * 窗口和文件系统操作 IPC 处理器
  */
 
-import { ipcMain, app, dialog, clipboard, shell, nativeTheme } from 'electron'
-import * as fs from 'fs/promises'
+import { app, dialog, clipboard, nativeTheme } from 'electron'
 import { desktopConfigSchema, loadConfig, setConfigField } from '@openchatlab/config'
 import { appLogger } from '@openchatlab/node-runtime'
 import type { DesktopCloseBehavior } from '@openchatlab/shared-types'
 import type { IpcContext } from './types'
-import { simulateUpdateDialog, manualCheckForUpdates } from '../update/manager'
-import { t } from '../i18n'
+import { manualCheckForUpdates } from '../update/manager'
 import {
   applyCurrentTitleBarOverlay,
   applyTitleBarOverlayColor,
@@ -45,12 +43,11 @@ export function registerWindowHandlers(ctx: IpcContext): void {
   const { getWindow, requestExit } = ctx
 
   // ==================== 窗口操作 ====================
-  ipcMain.on('window-min', (ev) => {
-    ev.preventDefault()
+  ctx.on('window-min', () => {
     getWindow()?.minimize()
   })
 
-  ipcMain.on('window-maxOrRestore', (ev) => {
+  ctx.on('window-maxOrRestore', () => {
     const win = getWindow()
     if (!win) return
     const winSizeState = win.isMaximized()
@@ -59,40 +56,18 @@ export function registerWindowHandlers(ctx: IpcContext): void {
     } else {
       win.maximize()
     }
-    ev.reply('windowState', win.isMaximized())
   })
 
-  ipcMain.on('window-restore', () => {
-    getWindow()?.restore()
-  })
-
-  ipcMain.on('window-hide', () => {
-    getWindow()?.hide()
-  })
-
-  ipcMain.on('window-close', () => {
+  ctx.on('window-close', () => getWindow()?.close())
+  ctx.on('app:quit', () => {
     void requestExit('quit')
   })
 
-  ipcMain.on('window-resize', (_, data) => {
-    const win = getWindow()
-    if (!win) return
-    if (data.resize) {
-      win.setResizable(true)
-    } else {
-      win.setSize(1180, 752)
-      win.setResizable(false)
-    }
-  })
-
-  ipcMain.on('open-devtools', () => {
-    getWindow()?.webContents.openDevTools()
-  })
-
   // 设置主题模式
-  ipcMain.on('window:setThemeSource', (_, mode: 'system' | 'light' | 'dark') => {
+  ctx.on('window:setThemeSource', (_, mode: 'system' | 'light' | 'dark') => {
     const win = getWindow()
     if (!win) return
+    if (!['system', 'light', 'dark'].includes(mode)) return
     nativeTheme.themeSource = mode
 
     // Windows 上动态更新 overlay 颜色以匹配主题
@@ -102,7 +77,7 @@ export function registerWindowHandlers(ctx: IpcContext): void {
     }
   })
 
-  ipcMain.on('window:setTitleBarOverlayColor', (_, color: string) => {
+  ctx.on('window:setTitleBarOverlayColor', (_, color: string) => {
     const win = getWindow()
     if (!win) return
     if (!/^#[0-9a-f]{6}$/i.test(color)) return
@@ -113,17 +88,17 @@ export function registerWindowHandlers(ctx: IpcContext): void {
   })
 
   // ==================== 应用信息 ====================
-  ipcMain.handle('app:getVersion', () => {
+  ctx.handle('app:getVersion', () => {
     return getDesktopAppVersion(app.getVersion())
   })
 
   // 重启应用
-  ipcMain.handle('app:relaunch', () => {
+  ctx.handle('app:relaunch', () => {
     return requestExit('restart').then(() => {})
   })
 
   // 获取远程配置（支持 JSON 和纯文本/Markdown）
-  ipcMain.handle('app:fetchRemoteConfig', async (_, url: string) => {
+  ctx.handle('app:fetchRemoteConfig', async (_, url: string) => {
     const normalizedUrl = typeof url === 'string' ? url.trim() : ''
     if (!isAllowedRemoteConfigUrl(normalizedUrl)) {
       return { success: false, error: 'URL is not allowed' }
@@ -215,13 +190,14 @@ export function registerWindowHandlers(ctx: IpcContext): void {
   })
 
   // ==================== 开机自启动 ====================
-  ipcMain.handle('app:getOpenAtLogin', () => {
+  ctx.handle('app:getOpenAtLogin', () => {
     if (!app.isPackaged) return false
     const { openAtLogin } = app.getLoginItemSettings()
     return openAtLogin
   })
 
-  ipcMain.handle('app:setOpenAtLogin', (_, enabled: boolean) => {
+  ctx.handle('app:setOpenAtLogin', (_, enabled: boolean) => {
+    if (typeof enabled !== 'boolean') return { success: false, error: 'Invalid login preference' }
     if (!app.isPackaged) return { success: false, error: 'Not available in dev mode' }
     try {
       app.setLoginItemSettings({ openAtLogin: enabled })
@@ -232,9 +208,9 @@ export function registerWindowHandlers(ctx: IpcContext): void {
   })
 
   // ==================== Desktop UI scale ====================
-  ipcMain.handle('app:getDesktopUiScale', () => loadConfig().desktop.ui_scale)
+  ctx.handle('app:getDesktopUiScale', () => loadConfig().desktop.ui_scale)
 
-  ipcMain.handle('app:setDesktopUiScale', (_, scale: number) => {
+  ctx.handle('app:setDesktopUiScale', (_, scale: number) => {
     const parsed = desktopConfigSchema.shape.ui_scale.safeParse(scale)
     if (typeof scale !== 'number' || !parsed.success) {
       return { success: false, error: 'Unsupported desktop UI scale' }
@@ -252,11 +228,11 @@ export function registerWindowHandlers(ctx: IpcContext): void {
   })
 
   // ==================== Windows 关闭行为 ====================
-  ipcMain.handle('app:getDesktopCloseBehavior', () => {
+  ctx.handle('app:getDesktopCloseBehavior', () => {
     return loadConfig().desktop.close_behavior
   })
 
-  ipcMain.handle('app:setDesktopCloseBehavior', (_, behavior: DesktopCloseBehavior) => {
+  ctx.handle('app:setDesktopCloseBehavior', (_, behavior: DesktopCloseBehavior) => {
     if (behavior !== 'background' && behavior !== 'quit') {
       return { success: false, error: 'Unsupported desktop close behavior' }
     }
@@ -271,38 +247,11 @@ export function registerWindowHandlers(ctx: IpcContext): void {
   })
 
   // ==================== 更新检查 ====================
-  ipcMain.on('check-update', () => {
-    // 手动检查更新（即使是预发布版本也会提示）
-    manualCheckForUpdates()
-  })
+  ctx.handle('check-update', manualCheckForUpdates)
 
-  // 模拟更新弹窗（仅开发模式使用）
-  ipcMain.on('simulate-update', () => {
-    const win = getWindow()
-    if (!win) return
-    if (!app.isPackaged) {
-      simulateUpdateDialog(win)
-    }
-  })
-
-  // ==================== 通用工具 ====================
-  ipcMain.handle('show-message', (event, args) => {
-    event.sender.send('show-message', args)
-  })
-
-  // 复制到剪贴板（文本）
-  ipcMain.handle('copyData', async (_, data) => {
-    try {
-      clipboard.writeText(data)
-      return true
-    } catch (error) {
-      console.error('Copy operation error:', error)
-      return false
-    }
-  })
-
-  // 复制图片到剪贴板（base64 data URL）
-  ipcMain.handle('copyImage', async (_, dataUrl: string) => {
+  ctx.handle('copyImage', async (_, dataUrl: string) => {
+    if (typeof dataUrl !== 'string' || !/^data:image\/\w+;base64,/.test(dataUrl))
+      return { success: false, error: 'Invalid image' }
     try {
       // 从 data URL 中提取 base64 数据
       const base64Data = dataUrl.replace(/^data:image\/\w+;base64,/, '')
@@ -319,49 +268,8 @@ export function registerWindowHandlers(ctx: IpcContext): void {
   })
 
   // ==================== 文件系统操作 ====================
-  // 选择文件夹
-  ipcMain.handle('selectDir', async (_, defaultPath = '') => {
-    try {
-      const { canceled, filePaths } = await dialog.showOpenDialog({
-        title: t('dialog.selectDirectory'),
-        defaultPath: defaultPath || app.getPath('documents'),
-        properties: ['openDirectory', 'createDirectory'],
-        buttonLabel: t('dialog.selectFolder'),
-      })
-      if (!canceled) {
-        return filePaths[0]
-      }
-      return null
-    } catch (err) {
-      console.error(t('dialog.selectFolderError'), err)
-      throw err
-    }
-  })
-
-  // 检查文件是否存在
-  ipcMain.handle('checkFileExist', async (_, filePath) => {
-    try {
-      await fs.access(filePath)
-      return true
-    } catch {
-      return false
-    }
-  })
-
-  // 在文件管理器中打开
-  ipcMain.handle('openInFolder', async (_, path) => {
-    try {
-      await fs.access(path)
-      await shell.showItemInFolder(path)
-      return true
-    } catch (error) {
-      console.error('Error opening directory:', error)
-      return false
-    }
-  })
-
   // 显示打开对话框（通用）
-  ipcMain.handle('dialog:showOpenDialog', async (_, options) => {
+  ctx.handle('dialog:showOpenDialog', async (_, options) => {
     try {
       return await dialog.showOpenDialog(options)
     } catch (error) {

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import test from 'node:test'
 import { createLifecycle, registerExitIpc } from './lifecycle'
+import { createDesktopIpc } from '../ipc/bridge'
 import { replyToPage } from '../ipc/types'
 
 test('a cancelled exit keeps services open and concurrent requests share one confirmed transition', async () => {
@@ -58,6 +59,7 @@ test('a replacement page cannot receive old progress or acknowledge a different 
   const sent: string[] = []
   let id = ''
   const frame = {
+    url: 'http://localhost:13100/',
     isDestroyed: () => false,
     detached: false,
     send: (name: string, key: string) => {
@@ -71,18 +73,18 @@ test('a replacement page cannot receive old progress or acknowledge a different 
     isCrashed: () => false,
     isLoadingMainFrame: () => false,
   }
-  const win = Object.assign(new EventEmitter(), { webContents })
+  const win = Object.assign(new EventEmitter(), { webContents, isDestroyed: () => false })
   const event = { senderFrame: frame, sender: webContents }
   const send = replyToPage(event as never)
   const flush = registerExitIpc(
-    ipc as never,
+    createDesktopIpc(ipc as never, () => win as never, { devUrl: frame.url, rendererHtmlPath: '' }),
     () => win as never,
     () => {}
   )
   assert.equal(await flush(), false)
   ipc.emit('app:preferencesReady', event)
   const save = flush()
-  ipc.emit('app:preferencesFlushed', { senderFrame: {} }, id, false)
+  ipc.emit('app:preferencesFlushed', { senderFrame: null }, id, false)
   ipc.emit('app:preferencesFlushed', event, 'stale', false)
   ipc.emit('app:preferencesFlushed', event, id, true)
   assert.equal(await save, true)
