@@ -2,12 +2,11 @@
  * 消息导出 IPC 处理器
  */
 
-import { ipcMain } from 'electron'
 import type { IpcContext } from './types'
 import * as worker from '../worker/workerManager'
 
-export function registerMessagesHandlers(_ctx: IpcContext): void {
-  ipcMain.handle(
+export function registerMessagesHandlers(ctx: IpcContext): void {
+  ctx.handleTask(
     'ai:exportFilterResultToFile',
     async (
       _,

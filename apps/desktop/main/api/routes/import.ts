@@ -11,6 +11,7 @@
  *   application/json     → shared JSON Push HTTP handler → Desktop worker
  *   application/x-ndjson → raw stream → temp .jsonl → shared auto-import orchestration
  */
+import { getRouteTasks } from '@openchatlab/http-routes/rest'
 
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
 import { BrowserWindow } from 'electron'
@@ -427,22 +428,21 @@ async function handleLegacyImport(request: FastifyRequest, reply: FastifyReply, 
 }
 
 export function registerImportRoutes(server: FastifyInstance): void {
+  const run = getRouteTasks(server)
   // JSONL mode: skip fastify's default body parsing, use request.raw stream directly
   server.addContentTypeParser('application/x-ndjson', (_request, _payload, done) => {
     done(null, undefined)
   })
 
   // v3 unified endpoint
-  server.post<{ Params: { sessionId: string } }>('/api/v1/imports/:sessionId', async (request, reply) => {
-    await handleUnifiedImport(request, reply, request.params.sessionId)
-  })
+  server.post<{ Params: { sessionId: string } }>('/api/v1/imports/:sessionId', (request, reply) =>
+    run(reply, () => handleUnifiedImport(request, reply, request.params.sessionId))
+  )
 
   // Legacy endpoints (deprecated, kept for backward compatibility)
-  server.post('/api/v1/import', async (request, reply) => {
-    await handleLegacyImport(request, reply)
-  })
+  server.post('/api/v1/import', (request, reply) => run(reply, () => handleLegacyImport(request, reply)))
 
-  server.post<{ Params: { id: string } }>('/api/v1/sessions/:id/import', async (request, reply) => {
-    await handleLegacyImport(request, reply, request.params.id)
-  })
+  server.post<{ Params: { id: string } }>('/api/v1/sessions/:id/import', (request, reply) =>
+    run(reply, () => handleLegacyImport(request, reply, request.params.id))
+  )
 }

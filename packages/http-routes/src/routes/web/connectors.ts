@@ -159,8 +159,11 @@ export function registerConnectorRoutes(
               success = result.success
               return result
             } finally {
-              dsManager.delete(ds.id)
-              await provider.finishOnce(id, flowId, success)
+              try {
+                dsManager.delete(ds.id)
+              } finally {
+                await provider.finishOnce(id, flowId, success)
+              }
             }
           }
           automation.reloadTimer?.(ds.id, true)

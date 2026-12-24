@@ -151,6 +151,58 @@ function createEngine(options: {
 }
 
 describe('PullEngine', () => {
+  for (const phase of ['fetch', 'write']) {
+    it('shutdown waits for the current HTTP ' + phase + ' without starting another page', async (t) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stop-pull-'))
+      t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+      const dsManager = new DataSourceManager(dir)
+      const ds = dsManager.add({ baseUrl: 'example.test', token: '', intervalMinutes: 5 })
+      const [sub] = dsManager.addSessions(ds.id, [{ name: 'a', remoteSessionId: 'a' }])
+      const entered = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const pause = async () => {
+        entered.resolve()
+        await release.promise
+      }
+      const file = writeTempJson({ messages: [{ timestamp: 200 }], sync: { hasMore: true, nextSince: 200 } })
+      let requests = 0
+      const engine = new PullEngine({
+        dsManager,
+        fetcher: {
+          async fetchToTempFile() {
+            ++requests
+            if (phase === 'fetch') await pause()
+            return file
+          },
+        },
+        importer: {
+          sessionExists: () => false,
+          async importFile() {
+            if (phase === 'write') await pause()
+            return { success: true, sessionId: 'bound', newMessageCount: 1 }
+          },
+        },
+        notifier: { onSessionListChanged: () => {}, onPullResult: () => {} },
+      })
+      const pull = engine.triggerPull(ds.id, sub.id)
+      await entered.promise
+      let stopped = false
+      const stopping = engine.stop().then(() => {
+        stopped = true
+      })
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      assert.equal(stopped, false)
+      release.resolve()
+      await stopping
+      assert.equal((await pull).success, false)
+      assert.equal((await engine.triggerPull(ds.id, sub.id)).success, false)
+      assert.equal(requests, 1)
+      assert.equal(fs.existsSync(file), false)
+      const session = dsManager.get(ds.id)!.sessions[0]
+      assert.equal(session.targetSessionId, phase === 'write' ? 'bound' : '')
+      assert.equal(session.lastPullAt, 0)
+    })
+  }
   for (const phase of ['first', 'page', 'retry', 'resync']) {
     it('discards a late HTTP response during removal: ' + phase, async (t) => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'remove-pull-'))

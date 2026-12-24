@@ -26,11 +26,12 @@ interface Flow extends SetupState {
   timeout: NodeJS.Timeout
   pending?: Promise<unknown>
   sessions: Map<string, string>
-  importing?: boolean
+  importing?: PromiseWithResolvers<void>
 }
 
 export class ConnectorSyncProvider {
   readonly registry: ConnectorRegistry
+  private stopping = false
   private readonly flows = new Map<string, Flow>()
   private readonly credentialsFile: string
   constructor(
@@ -100,7 +101,7 @@ export class ConnectorSyncProvider {
 
   private getFlow(connectorId: string, id: string) {
     const flow = this.flows.get(id)
-    if (!flow || flow.connectorId !== connectorId || flow.controller.signal.aborted)
+    if (this.stopping || !flow || flow.connectorId !== connectorId || flow.controller.signal.aborted)
       throw new ConnectorError('SETUP_EXPIRED')
     if (flow.pending || flow.importing) throw new ConnectorError('CONNECTOR_BUSY')
     flow.timeout.refresh()
@@ -128,6 +129,7 @@ export class ConnectorSyncProvider {
     }
   }
   async start(connectorId: string) {
+    if (this.stopping) throw new ConnectorError('CANCELLED')
     const installed = this.registry.list().find((item) => item.id === connectorId && item.enabled)
     if (!installed) throw new ConnectorError('NOT_INSTALLED')
     const flowId = 'src_' + randomBytes(6).toString('hex')
@@ -199,7 +201,7 @@ export class ConnectorSyncProvider {
       })
     try {
       const result = create(flow.accountKey, sessions)
-      if (once) flow.importing = true
+      if (once) flow.importing = Promise.withResolvers<void>()
       else {
         clearTimeout(flow.timeout)
         this.flows.delete(id)
@@ -215,9 +217,14 @@ export class ConnectorSyncProvider {
   async finishOnce(connectorId: string, id: string, success: boolean) {
     const flow = this.flows.get(id)
     if (!flow || flow.connectorId !== connectorId) return
-    flow.importing = false
-    if (success) await this.cancel(connectorId, id)
-    else flow.timeout.refresh()
+    const importing = flow.importing
+    flow.importing = undefined
+    try {
+      if (success || this.stopping) await this.cancel(connectorId, id)
+      else flow.timeout.refresh()
+    } finally {
+      importing?.resolve()
+    }
   }
 
   async cancel(connectorId: string, id: string) {
@@ -234,12 +241,13 @@ export class ConnectorSyncProvider {
     }
   }
 
-  stopSetup(connectorId?: string) {
+  async stopSetup(connectorId?: string) {
+    // A scoped uninstall leaves other connectors and future setup available.
+    if (!connectorId) this.stopping = true
     const active = [...this.flows.entries()].filter(
-      ([, f]) => !f.importing && (!connectorId || f.connectorId === connectorId)
+      ([, flow]) => !connectorId || (!flow.importing && flow.connectorId === connectorId)
     )
-    if (active.length) return Promise.all(active.map(([id, flow]) => this.cancel(flow.connectorId, id)))
-    return undefined
+    await Promise.all(active.map(([id, flow]) => flow.importing?.promise ?? this.cancel(flow.connectorId, id)))
   }
 
   exportSession(

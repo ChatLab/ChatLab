@@ -48,7 +48,7 @@ export function registerChatHandlers(ctx: IpcContext): void {
 
   // ==================== 数据库迁移 ====================
 
-  ipcMain.handle('chat:checkMigration', async () => {
+  ctx.handleTask('chat:checkMigration', async () => {
     try {
       const result = databaseCore.checkMigrationNeeded()
       const pendingMigrations = getPendingMigrationInfos(result.lowestVersion)
@@ -64,7 +64,7 @@ export function registerChatHandlers(ctx: IpcContext): void {
     }
   })
 
-  ipcMain.handle('chat:runMigration', async () => {
+  ctx.handleTask('chat:runMigration', async () => {
     try {
       return databaseCore.migrateAllDatabases()
     } catch (error) {
@@ -102,7 +102,7 @@ export function registerChatHandlers(ctx: IpcContext): void {
     }
   })
 
-  ipcMain.handle('chat:detectFormat', async (_, filePath: string) => {
+  ctx.handleTask('chat:detectFormat', async (_, filePath: string) => {
     try {
       const formatFeature = detectFormat(filePath)
       if (!formatFeature) return null
@@ -117,7 +117,7 @@ export function registerChatHandlers(ctx: IpcContext): void {
     }
   })
 
-  ipcMain.handle('chat:scanMultiChatFile', async (_, filePath: string) => {
+  ctx.handleTask('chat:scanMultiChatFile', async (_, filePath: string) => {
     try {
       const chats = await scanMultiChatFile(filePath)
       return { success: true, chats }
@@ -131,7 +131,7 @@ export function registerChatHandlers(ctx: IpcContext): void {
     return getSupportedFormats()
   })
 
-  ipcMain.handle('chat:prepareImportSource', async (_, filePath: string) => {
+  ctx.handleTask('chat:prepareImportSource', async (_, filePath: string) => {
     try {
       const source = await getArchiveImportSourceManager().prepareLocalArchive(filePath)
       return { success: true, source }
@@ -148,7 +148,7 @@ export function registerChatHandlers(ctx: IpcContext): void {
     }
   })
 
-  ipcMain.handle(
+  ctx.handleTask(
     'chat:importPreparedChat',
     async (_, sourceId: string, chatId: string, options?: { sessionGapThreshold?: number }) => {
       try {
@@ -183,7 +183,7 @@ export function registerChatHandlers(ctx: IpcContext): void {
 
   // ==================== 导入 ====================
 
-  ipcMain.handle('chat:import', async (_, filePath: string) => {
+  ctx.handleTask('chat:import', async (_, filePath: string) => {
     try {
       win.webContents.send('chat:importProgress', { stage: 'detecting', progress: 5, message: '' })
 
@@ -195,7 +195,7 @@ export function registerChatHandlers(ctx: IpcContext): void {
     }
   })
 
-  ipcMain.handle('chat:importDirectory', async (_, dirPath: string, options?: { sessionGapThreshold?: number }) => {
+  ctx.handleTask('chat:importDirectory', async (_, dirPath: string, options?: { sessionGapThreshold?: number }) => {
     try {
       const entryPath = findEntryFileInDirectory(dirPath)
       if (!entryPath) return { success: false, error: 'No recognizable import format found in directory' }
@@ -216,7 +216,7 @@ export function registerChatHandlers(ctx: IpcContext): void {
     }
   })
 
-  ipcMain.handle('chat:importWithOptions', async (_, filePath: string, options: Record<string, unknown>) => {
+  ctx.handleTask('chat:importWithOptions', async (_, filePath: string, options: Record<string, unknown>) => {
     try {
       win.webContents.send('chat:importProgress', { stage: 'detecting', progress: 5, message: '' })
 
@@ -235,7 +235,7 @@ export function registerChatHandlers(ctx: IpcContext): void {
     }
   })
 
-  ipcMain.handle(
+  ctx.handleTask(
     'chat:importBatch',
     async (
       _,
@@ -271,7 +271,7 @@ export function registerChatHandlers(ctx: IpcContext): void {
 
   // ==================== 增量导入 ====================
 
-  ipcMain.handle('chat:analyzeIncrementalImport', async (_, sessionId: string, filePath: string) => {
+  ctx.handleTask('chat:analyzeIncrementalImport', async (_, sessionId: string, filePath: string) => {
     try {
       const formatFeature = detectFormat(filePath)
       if (!formatFeature) return { error: 'error.unrecognized_format' }
@@ -282,7 +282,7 @@ export function registerChatHandlers(ctx: IpcContext): void {
     }
   })
 
-  ipcMain.handle('chat:incrementalImport', async (_, sessionId: string, filePath: string) => {
+  ctx.handleTask('chat:incrementalImport', async (_, sessionId: string, filePath: string) => {
     try {
       win.webContents.send('chat:importProgress', { stage: 'saving', progress: 0, message: '' })
 
