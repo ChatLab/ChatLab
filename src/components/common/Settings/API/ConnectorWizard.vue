@@ -166,6 +166,7 @@ function sync() {
   return attempt(async () => {
     running.value = true
     try {
+      if (sourceId.value) await apiServerStore.preparePull(sourceId.value)
       await connectorRequest(sourcePath + '/' + sourceId.value + '/pull-all', {})
     } finally {
       running.value = false
@@ -189,7 +190,10 @@ function apply() {
         .filter(([id]) => !ds.sessions.some((s) => s.remoteSessionId === id))
         .map(([remoteSessionId, name]) => ({ remoteSessionId, name }))
       await connectorRequest(base, { ...settings, enabled: true }, 'PATCH')
-      if (add.length) await connectorRequest(base + '/sessions', { sessions: add })
+      if (add.length) {
+        await apiServerStore.preparePull(ds.id)
+        await connectorRequest(base + '/sessions', { sessions: add })
+      }
       for (const item of ds.sessions) {
         if (!selected.value.has(item.remoteSessionId))
           await connectorRequest(base + '/sessions/' + item.id, undefined, 'DELETE')
@@ -199,6 +203,7 @@ function apply() {
       running.value = once
       if (once) void updateProgress()
       try {
+        if (!once && step.value?.flowId) await apiServerStore.preparePull(step.value.flowId)
         const result = await connectorRequest<ConnectedSource>(api + 'connect', {
           flowId: step.value?.flowId,
           mode: once ? 'once' : settings.syncMode,
