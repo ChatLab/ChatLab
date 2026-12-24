@@ -51,7 +51,7 @@ export interface ChatTopicService {
   cancel(sessionId: string, runId: string): ChatTopicRun
   getDay(sessionId: string, dayKey: string, timezone: string): ChatTopicDay | null
   deleteDay(sessionId: string, dayKey: string): boolean
-  close(): void
+  close(): Promise<void>
 }
 
 interface ActiveExecution {
@@ -284,15 +284,19 @@ export function createChatTopicService(deps: ChatTopicServiceDeps): ChatTopicSer
     return store.deleteDay(sessionId, dayKey)
   }
 
-  function close(): void {
-    if (closed) return
+  let closing: Promise<void> | undefined
+  function close(): Promise<void> {
+    return (closing ??= shutdown())
+  }
+  async function shutdown(): Promise<void> {
     closed = true
     unsubscribeCoordinator()
     unsubscribeSessionDelete()
     if (activeExecution) {
-      activeExecution.requestedStatus = 'paused'
+      const done = waitForExecution(activeExecution.runId)
+      if (activeExecution.requestedStatus !== 'cancelled') activeExecution.requestedStatus = 'paused'
       activeExecution.controller.abort()
-      return
+      await done
     }
     if (preemptedRunId) {
       const pending = store.getRun(preemptedRunId)
@@ -323,7 +327,6 @@ export function createChatTopicService(deps: ChatTopicServiceDeps): ChatTopicSer
         if (activeExecution === execution) activeExecution = null
         resolveExecutionWaiters(execution.runId)
         resumePreemptedRun()
-        if (closed) closeStore()
       })
     })
   }

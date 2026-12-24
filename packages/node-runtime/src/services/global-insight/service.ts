@@ -1,3 +1,4 @@
+import { AnalysisWorkers } from '../analysis-worker'
 import fs from 'node:fs'
 import type { PathProvider } from '@openchatlab/core'
 import type { AnnualSummaryRange, AnnualSummaryResponse, AnnualSummaryTaskState } from '@openchatlab/shared-types'
@@ -58,6 +59,7 @@ class DefaultGlobalInsightService implements GlobalInsightService {
   private readonly snapshots = new Map<string, AnnualSummarySnapshot | null>()
   private readonly snapshotDir: string
   private readonly runner: AnnualSummaryComputeRunner
+  private readonly workers = new AnalysisWorkers()
   private inFlight: InFlightTask | null = null
   private task: AnnualSummaryTaskState = createIdleTaskState()
 
@@ -72,6 +74,7 @@ class DefaultGlobalInsightService implements GlobalInsightService {
         pathProvider: requirePathProvider(deps),
         runtimeIdentity: deps.runtimeIdentity,
         nativeBinding: deps.nativeBinding,
+        workers: this.workers,
         workerEntryUrl: deps.workerEntryUrl,
       })
   }
@@ -106,9 +109,10 @@ class DefaultGlobalInsightService implements GlobalInsightService {
     this.snapshots.set(toAnnualSummaryRangeKey(snapshot.range), snapshot)
   }
 
-  async close(): Promise<void> {
+  close(): Promise<void> {
+    const stopped = this.workers.close()
     const inFlight = this.inFlight
-    if (!inFlight) return
+    if (!inFlight) return stopped
     this.inFlight = null
     inFlight.abortController.abort()
     this.task = {
@@ -117,6 +121,7 @@ class DefaultGlobalInsightService implements GlobalInsightService {
       finishedAt: this.now(),
       lastError: 'annual summary task aborted',
     }
+    return stopped
   }
 
   private shouldStartTask(
@@ -129,7 +134,7 @@ class DefaultGlobalInsightService implements GlobalInsightService {
   }
 
   private ensureTaskStarted(signature: string, range: AnnualSummaryRange, excludedSessionIds: readonly string[]): void {
-    if (this.inFlight) return
+    if (this.workers.closed || this.inFlight) return
     const id = `annual_summary_${this.now()}_${Math.random().toString(36).slice(2)}`
     this.task = {
       id,

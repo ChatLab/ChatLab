@@ -1,3 +1,4 @@
+import { AnalysisWorkers } from '../analysis-worker'
 import { Worker } from 'node:worker_threads'
 import type { WorkerOptions } from 'node:worker_threads'
 import { existsSync } from 'node:fs'
@@ -12,13 +13,7 @@ export interface ContactsWorkerRunnerOptions {
   runtimeIdentity?: RuntimeIdentity
   nativeBinding?: string
   workerEntryUrl?: string | URL
-}
-
-interface ContactsWorkerMessage {
-  type: 'progress' | 'success' | 'error'
-  progress?: ContactsComputeProgress
-  snapshot?: ContactsSnapshot
-  error?: string
+  workers?: AnalysisWorkers
 }
 
 type ModuleWorkerOptions = WorkerOptions & { type: 'module' }
@@ -60,66 +55,22 @@ function createWorker(workerData: unknown, entryUrlInput?: string | URL): Worker
 }
 
 export function createContactsWorkerRunner(options: ContactsWorkerRunnerOptions): ContactsComputeRunner {
+  const workers = options.workers ?? new AnalysisWorkers()
   return ({ signature, timeRangePreset, signal, onProgress }) =>
-    new Promise<ContactsSnapshot>((resolve, reject) => {
-      if (signal.aborted) {
-        reject(createAbortError())
-        return
-      }
-
-      const worker = createWorker(
-        {
-          paths: snapshotPathProvider(options.pathProvider),
-          runtimeIdentity: options.runtimeIdentity,
-          nativeBinding: options.nativeBinding,
-          signature,
-          timeRangePreset,
-        },
-        options.workerEntryUrl
-      )
-      let settled = false
-      const abort = () => {
-        if (settled) return
-        settled = true
-        void worker.terminate()
-        reject(createAbortError())
-      }
-      signal.addEventListener('abort', abort, { once: true })
-
-      worker.on('message', (message: ContactsWorkerMessage) => {
-        if (message.type === 'progress' && message.progress) {
-          onProgress(message.progress)
-          return
-        }
-        if (message.type === 'success' && message.snapshot) {
-          settled = true
-          signal.removeEventListener('abort', abort)
-          resolve(message.snapshot)
-          void worker.terminate()
-          return
-        }
-        if (message.type === 'error') {
-          settled = true
-          signal.removeEventListener('abort', abort)
-          reject(new Error(message.error ?? 'contacts worker failed'))
-          void worker.terminate()
-        }
-      })
-      worker.on('error', (error) => {
-        if (settled) return
-        settled = true
-        signal.removeEventListener('abort', abort)
-        reject(error)
-      })
-      worker.on('exit', (code) => {
-        if (settled || code === 0) return
-        settled = true
-        signal.removeEventListener('abort', abort)
-        reject(new Error(`contacts worker exited with code ${code}`))
-      })
-    })
-}
-
-function createAbortError(): Error {
-  return new Error('contacts worker aborted')
+    workers.run<ContactsSnapshot, ContactsComputeProgress>(
+      () =>
+        createWorker(
+          {
+            paths: snapshotPathProvider(options.pathProvider),
+            runtimeIdentity: options.runtimeIdentity,
+            nativeBinding: options.nativeBinding,
+            signature,
+            timeRangePreset,
+          },
+          options.workerEntryUrl
+        ),
+      signal,
+      onProgress,
+      'contacts'
+    )
 }
