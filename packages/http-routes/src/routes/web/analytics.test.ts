@@ -16,6 +16,20 @@ import os from 'node:os'
 import path from 'node:path'
 import Database from 'better-sqlite3'
 import Fastify, { type FastifyInstance } from 'fastify'
+import {
+  getHourlyActivity,
+  getDailyOverview,
+  getWeekdayActivity,
+  getTimeDistribution,
+  getMonthlyActivity,
+  getYearlyActivity,
+  getMemberMonthlyTrend,
+  getDragonKingAnalysis,
+  getCheckInAnalysis,
+  getJourneyStats,
+  getRelationshipStats,
+  CHAT_DB_TABLES,
+} from '@openchatlab/core'
 import type { DatabaseAdapter, PathProvider, PreparedStatement, RunResult } from '@openchatlab/core'
 import type { SessionRuntimeAdapter } from '@openchatlab/node-runtime'
 import { registerAnalyticsRoutes } from './analytics'
@@ -162,6 +176,69 @@ describe('analytics routes', () => {
     const second = await app.inject({ method: 'GET', url: MEMBER_ACTIVITY_URL })
     assert.equal(second.statusCode, 200)
     assert.deepEqual(second.json(), firstBody)
+  })
+
+  it('regroups the same messages by local calendar after a time zone change', async (t) => {
+    const previousTZ = process.env.TZ
+    t.after(() => {
+      if (previousTZ === undefined) delete process.env.TZ
+      else process.env.TZ = previousTZ
+    })
+    // Sunday in UTC, but the second message starts a new day, week, month and year in Shanghai.
+    raw.exec(CHAT_DB_TABLES)
+    raw.exec(`DELETE FROM message WHERE id=3;
+      UPDATE message SET ts=CASE id WHEN 1 THEN 1704027600 ELSE 1704065400 END;
+      INSERT INTO segment (id, start_ts, end_ts, message_count) SELECT id, ts, ts, 1 FROM message;
+      INSERT INTO message_context (message_id, segment_id) SELECT id, id FROM message;`)
+    const db = new Adapter(raw)
+    const routes = [
+      ['stats/hourly', getHourlyActivity],
+      ['stats/daily', getDailyOverview],
+      ['stats/weekday', getWeekdayActivity],
+      ['stats/time-distribution', getTimeDistribution],
+      ['analytics/monthly-activity', getMonthlyActivity],
+      ['analytics/yearly-activity', getYearlyActivity],
+      ['analytics/member-monthly-trend', getMemberMonthlyTrend],
+      ['analytics/dragon-king', getDragonKingAnalysis],
+      ['analytics/check-in', getCheckInAnalysis],
+      ['analytics/journey', getJourneyStats],
+      ['analytics/relationship', getRelationshipStats],
+    ] as const
+    const read = async (route: string) => {
+      const response = await app.inject({ url: `/_web/sessions/${SESSION_ID}/${route}` })
+      assert.equal(response.statusCode, 200, response.body)
+      return response.json()
+    }
+    process.env.TZ = 'UTC'
+    const members = await read('stats/member-activity')
+    for (const zone of ['UTC', 'Asia/Shanghai']) {
+      process.env.TZ = zone
+      for (const [route, query] of routes) {
+        assert.deepEqual(await read(route), query(db), zone + ' ' + route)
+      }
+    }
+    const days = getDailyOverview(db)
+    assert.deepEqual(
+      days.map((row) => row.date),
+      ['2023-12-31', '2024-01-01']
+    )
+    raw.close()
+    assert.deepEqual(await read('stats/daily'), days)
+    assert.deepEqual(await read('stats/member-activity'), members)
+  })
+
+  it('invalidates local daily counts on an uncheckpointed WAL append', async () => {
+    raw.pragma('journal_mode = WAL')
+    raw.pragma('wal_autocheckpoint = 0')
+    const total = async () => {
+      const result = await app.inject({ url: `/_web/sessions/${SESSION_ID}/stats/daily` })
+      assert.equal(result.statusCode, 200)
+      return result.json().reduce((n: number, day: { messageCount: number }) => n + day.messageCount, 0)
+    }
+    assert.equal(await total(), 3)
+    raw.exec("INSERT INTO message (sender_id,ts,type,content) VALUES (1,1704151800,0,'d')")
+    assert.ok(fs.statSync(dbFile + '-wal').size > 0)
+    assert.equal(await total(), 4)
   })
 
   it('refreshes the current night streak at local midnight even when the UTC date is unchanged', async (t) => {

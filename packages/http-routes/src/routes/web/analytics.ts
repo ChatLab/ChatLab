@@ -1,7 +1,8 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import type { FastifyInstance } from 'fastify'
-import type { PathProvider } from '@openchatlab/core'
+import type { DatabaseAdapter, PathProvider } from '@openchatlab/core'
+import type { TimeFilter } from '@openchatlab/shared-types'
 import type { SessionRuntimeAdapter } from '@openchatlab/node-runtime'
 import { createJiebaNlpProvider } from '@openchatlab/node-runtime'
 import {
@@ -60,6 +61,17 @@ export function registerAnalyticsRoutes(server: FastifyInstance, ctx: AnalyticsR
     options?: { dailyInvalidate?: boolean; extraVersion?: string }
   ): T => withAnalyticsCache(ctx, sessionId, `analytics.${name}`, params, compute, options)
 
+  // SQLite localtime and JS calendar queries use the server's historical time zone rules.
+  const cachedLocal = <T>(
+    name: string,
+    id: string,
+    filter: TimeFilter | undefined,
+    query: (db: DatabaseAdapter, filter?: TimeFilter) => T
+  ) =>
+    cached(name, id, { ...filter }, () => query(adapter.ensureReadonly(id), filter), {
+      extraVersion: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    })
+
   server.get<{ Params: { id: string } }>('/_web/sessions/:id/years', async (request) => {
     const db = adapter.ensureReadonly(request.params.id)
     return getAvailableYears(db)
@@ -84,7 +96,7 @@ export function registerAnalyticsRoutes(server: FastifyInstance, ctx: AnalyticsR
     async (request) => {
       const id = request.params.id
       const filter = parseTimeFilter(request.query)
-      return cached('hourly', id, { ...filter }, () => getHourlyActivity(adapter.ensureReadonly(id), filter))
+      return cachedLocal('hourly', id, filter, getHourlyActivity)
     }
   )
 
@@ -93,7 +105,7 @@ export function registerAnalyticsRoutes(server: FastifyInstance, ctx: AnalyticsR
     async (request) => {
       const id = request.params.id
       const filter = parseTimeFilter(request.query)
-      return cached('daily-overview', id, { ...filter }, () => getDailyOverview(adapter.ensureReadonly(id), filter))
+      return cachedLocal('daily-overview', id, filter, getDailyOverview)
     }
   )
 
@@ -102,7 +114,7 @@ export function registerAnalyticsRoutes(server: FastifyInstance, ctx: AnalyticsR
     async (request) => {
       const id = request.params.id
       const filter = parseTimeFilter(request.query)
-      return cached('weekday', id, { ...filter }, () => getWeekdayActivity(adapter.ensureReadonly(id), filter))
+      return cachedLocal('weekday', id, filter, getWeekdayActivity)
     }
   )
 
@@ -111,9 +123,7 @@ export function registerAnalyticsRoutes(server: FastifyInstance, ctx: AnalyticsR
     async (request) => {
       const id = request.params.id
       const filter = parseTimeFilter(request.query)
-      return cached('time-distribution', id, { ...filter }, () =>
-        getTimeDistribution(adapter.ensureReadonly(id), filter)
-      )
+      return cachedLocal('time-distribution', id, filter, getTimeDistribution)
     }
   )
 
@@ -131,7 +141,7 @@ export function registerAnalyticsRoutes(server: FastifyInstance, ctx: AnalyticsR
     async (request) => {
       const id = request.params.id
       const filter = parseTimeFilter(request.query)
-      return cached('relationship', id, { ...filter }, () => getRelationshipStats(adapter.ensureReadonly(id), filter))
+      return cachedLocal('relationship', id, filter, getRelationshipStats)
     }
   )
 
@@ -140,7 +150,7 @@ export function registerAnalyticsRoutes(server: FastifyInstance, ctx: AnalyticsR
     async (request) => {
       const id = request.params.id
       const filter = parseTimeFilter(request.query)
-      return cached('journey', id, { ...filter }, () => getJourneyStats(adapter.ensureReadonly(id), filter))
+      return cachedLocal('journey', id, filter, getJourneyStats)
     }
   )
 
@@ -239,7 +249,7 @@ export function registerAnalyticsRoutes(server: FastifyInstance, ctx: AnalyticsR
     async (request) => {
       const id = request.params.id
       const filter = parseTimeFilter(request.query)
-      return cached('monthly-activity', id, { ...filter }, () => getMonthlyActivity(adapter.ensureReadonly(id), filter))
+      return cachedLocal('monthly-activity', id, filter, getMonthlyActivity)
     }
   )
 
@@ -248,7 +258,7 @@ export function registerAnalyticsRoutes(server: FastifyInstance, ctx: AnalyticsR
     async (request) => {
       const id = request.params.id
       const filter = parseTimeFilter(request.query)
-      return cached('yearly-activity', id, { ...filter }, () => getYearlyActivity(adapter.ensureReadonly(id), filter))
+      return cachedLocal('yearly-activity', id, filter, getYearlyActivity)
     }
   )
 
@@ -289,9 +299,7 @@ export function registerAnalyticsRoutes(server: FastifyInstance, ctx: AnalyticsR
     async (request) => {
       const id = request.params.id
       const filter = parseTimeFilter(request.query)
-      return cached('member-monthly-trend', id, { ...filter }, () =>
-        getMemberMonthlyTrend(adapter.ensureReadonly(id), filter)
-      )
+      return cachedLocal('member-monthly-trend', id, filter, getMemberMonthlyTrend)
     }
   )
 
@@ -311,7 +319,7 @@ export function registerAnalyticsRoutes(server: FastifyInstance, ctx: AnalyticsR
     async (request) => {
       const id = request.params.id
       const filter = parseTimeFilter(request.query)
-      return cached('dragon-king', id, { ...filter }, () => getDragonKingAnalysis(adapter.ensureReadonly(id), filter))
+      return cachedLocal('dragon-king', id, filter, getDragonKingAnalysis)
     }
   )
 
@@ -331,7 +339,7 @@ export function registerAnalyticsRoutes(server: FastifyInstance, ctx: AnalyticsR
     async (request) => {
       const id = request.params.id
       const filter = parseTimeFilter(request.query)
-      return cached('check-in', id, { ...filter }, () => getCheckInAnalysis(adapter.ensureReadonly(id), filter))
+      return cachedLocal('check-in', id, filter, getCheckInAnalysis)
     }
   )
 
