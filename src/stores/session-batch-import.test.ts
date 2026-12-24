@@ -92,6 +92,11 @@ test('batch import delegates scheduling and cancellation to a capable backend ad
     async importBatch(items, _options, onProgress) {
       receivedFiles = items.map((item) => item.file)
       onProgress?.({ index: 0, event: 'start' })
+      assert.deepEqual(
+        store.batchFiles.map((file) => file.status),
+        ['importing', 'pending']
+      )
+      store.cancelBatchImport()
       const first = {
         id: items[0].id,
         status: 'success' as const,
@@ -114,7 +119,6 @@ test('batch import delegates scheduling and cancellation to a capable backend ad
   const store = useSessionStore()
   const files = [new File(['a'], 'first.json'), new File(['b'], 'second.json')]
   const result = await store.importFiles(files)
-  store.cancelBatchImport()
 
   assert.deepEqual(
     receivedFiles.map((file) => (file as File).name),

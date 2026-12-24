@@ -1,4 +1,3 @@
-import { resolveAutoImportTargetPlan, type AutoImportDecision, type AutoImportTargetPlan } from './auto-import-matcher'
 import { autoImportFile, type AutoImportDeps, type AutoImportOptions, type AutoImportResult } from './auto-importer'
 import { normalizeBatchConcurrency, runKeyedBatch, type KeyedBatchTaskResult } from './batch-coordinator'
 import type { ImportProgressCallback } from './streaming-importer'
@@ -21,13 +20,6 @@ export interface AutoImportBatchOptions {
   onItemStart?: (item: AutoImportBatchItem, index: number) => void
   onItemProgress?: (item: AutoImportBatchItem, index: number, progress: Parameters<ImportProgressCallback>[0]) => void
   onItemComplete?: (item: AutoImportBatchItem, index: number, result: AutoImportBatchItemResult) => void
-  resolveTargetPlan?: typeof resolveAutoImportTargetPlan
-}
-
-interface PlannedItem {
-  item: AutoImportBatchItem
-  itemIndex: number
-  plan: AutoImportTargetPlan
 }
 
 function mapTaskResult(
@@ -47,25 +39,6 @@ function mapTaskResult(
   return { id: item.id, status: 'success', result: result.value }
 }
 
-function preserveSerialTargetMatching(planned: PlannedItem[]): void {
-  let priorPlannedWrite = false
-
-  for (const plannedItem of planned) {
-    let plan = plannedItem.plan
-    if (priorPlannedWrite && !plannedItem.item.options?.explicitSessionId && !plan.exclusive) {
-      plan = {
-        ...plan,
-        concurrencyKey: `unresolved:${plannedItem.itemIndex}`,
-        exclusive: true,
-        coalesceCreate: false,
-      }
-    }
-
-    plannedItem.plan = plan
-    priorPlannedWrite = true
-  }
-}
-
 export async function autoImportBatch(
   items: AutoImportBatchItem[],
   deps: AutoImportDeps,
@@ -73,117 +46,43 @@ export async function autoImportBatch(
 ): Promise<AutoImportBatchItemResult[]> {
   if (items.length === 0) return []
 
-  const resolvePlan = options.resolveTargetPlan ?? resolveAutoImportTargetPlan
   const concurrency = normalizeBatchConcurrency(options.concurrency, items.length)
   appLogger.info('import-batch', 'Batch import started', {
     itemCount: items.length,
     concurrency,
   })
-  const preflight = await runKeyedBatch(
-    items.map((item, index) => ({ value: { item, itemIndex: index }, key: `preflight:${index}` })),
-    {
-      concurrency,
-      signal: options.signal,
-      onTaskStart: ({ item, itemIndex }) => options.onItemStart?.(item, itemIndex),
-      run: async ({ item, itemIndex }) => {
-        const itemOptions = item.options ?? {}
-        if (itemOptions.explicitSessionId) {
-          const sessionId = itemOptions.explicitSessionId
-          const decision: AutoImportDecision = deps.sessionExists(sessionId)
-            ? { action: 'incremental', sessionId, matchedBy: 'source-session-id' }
-            : { action: 'create', reason: 'no-match' }
-          return {
-            item,
-            itemIndex,
-            plan: {
-              decision,
-              concurrencyKey: `session:${sessionId}`,
-              exclusive: false,
-              coalesceCreate: decision.action === 'create',
-            },
-          } satisfies PlannedItem
-        }
-        return {
-          item,
-          itemIndex,
-          plan: await resolvePlan(
-            item.filePath,
-            {
-              ...deps,
-              onProgress: (progress) => options.onItemProgress?.(item, itemIndex, progress),
-            },
-            itemOptions.formatOptions
-          ),
-        } satisfies PlannedItem
-      },
-    }
-  )
-
-  const finalResults: Array<AutoImportBatchItemResult | undefined> = Array(items.length)
-  const planned: PlannedItem[] = []
-  for (let index = 0; index < preflight.length; index++) {
-    const result = preflight[index]
-    if (result.status === 'success') {
-      planned.push(result.value)
-      continue
-    }
-    const mapped: AutoImportBatchItemResult =
-      result.status === 'cancelled'
-        ? { id: items[index].id, status: 'cancelled' }
-        : { id: items[index].id, status: 'failed', error: result.error }
-    finalResults[index] = mapped
-    options.onItemComplete?.(items[index], index, mapped)
-  }
-
-  preserveSerialTargetMatching(planned)
-  const targetSessionByKey = new Map<string, string>()
-  await runKeyedBatch<PlannedItem, AutoImportResult>(
-    planned.map((plannedItem) => ({
-      value: plannedItem,
-      key: plannedItem.plan.concurrencyKey,
-      exclusive: plannedItem.plan.exclusive,
-    })),
-    {
-      concurrency,
-      signal: options.signal,
-      onTaskComplete: ({ item, itemIndex }, _plannedIndex, taskResult) => {
+  // Only explicit targets can be queued ahead of time. Each automatic match
+  // must see every preceding write, including newly created sessions and changed tails.
+  const tasks = items.map((item) => {
+    const sessionId = item.options?.explicitSessionId
+    return { value: item, key: sessionId ? `session:${sessionId}` : 'auto', exclusive: !sessionId }
+  })
+  const results = await runKeyedBatch<AutoImportBatchItem, AutoImportResult>(tasks, {
+    concurrency,
+    signal: options.signal,
+    onTaskStart: options.onItemStart,
+    onTaskComplete: (item, itemIndex, taskResult) => {
+      if (options.onItemComplete) {
         const mapped = mapTaskResult(item, taskResult)
-        finalResults[itemIndex] = mapped
-        if (options.onItemComplete) {
-          // Progress can cross IPC or SSE before the host evaluates the batch.
-          if (mapped.status !== 'cancelled' && mapped.result?.commit) {
-            const result = { ...mapped.result }
-            delete result.commit
-            options.onItemComplete(item, itemIndex, { ...mapped, result })
-          } else options.onItemComplete(item, itemIndex, mapped)
-        }
-      },
-      run: async ({ item, itemIndex, plan }) => {
-        const targetSessionId = plan.coalesceCreate ? targetSessionByKey.get(plan.concurrencyKey) : undefined
-        const decision: AutoImportDecision = targetSessionId
-          ? { action: 'incremental', sessionId: targetSessionId, matchedBy: 'trailing-messages' }
-          : plan.decision
-        const result = await autoImportFile(
-          item.filePath,
-          {
-            ...deps,
-            onProgress: (progress) => options.onItemProgress?.(item, itemIndex, progress),
-          },
-          {
-            ...item.options,
-            resolvedDecision:
-              plan.exclusive || (item.options?.explicitSessionId && !targetSessionId) ? undefined : decision,
-          }
-        )
-        if (!plan.exclusive && result.success && result.sessionId) {
-          targetSessionByKey.set(plan.concurrencyKey, result.sessionId)
-        }
-        return result
-      },
-    }
-  )
-
-  const completedResults = finalResults as AutoImportBatchItemResult[]
+        // Progress can cross IPC or SSE before the host evaluates the batch.
+        if (mapped.status !== 'cancelled' && mapped.result?.commit) {
+          const result = { ...mapped.result }
+          delete result.commit
+          options.onItemComplete(item, itemIndex, { ...mapped, result })
+        } else options.onItemComplete(item, itemIndex, mapped)
+      }
+    },
+    run: (item, itemIndex) =>
+      autoImportFile(
+        item.filePath,
+        {
+          ...deps,
+          onProgress: (progress) => options.onItemProgress?.(item, itemIndex, progress),
+        },
+        item.options
+      ),
+  })
+  const completedResults = results.map((result, index) => mapTaskResult(items[index], result))
   appLogger.info('import-batch', 'Batch import completed', {
     itemCount: items.length,
     successCount: completedResults.filter((result) => result.status === 'success').length,
