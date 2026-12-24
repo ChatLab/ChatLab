@@ -611,9 +611,13 @@ test('only writing to a selected legacy session migrates it, previews and other 
     nativeBinding,
     runtime: { version: '0.25.1', kind: 'cli' },
   })
-  const result = await analyzeAutoImport(manager, writeTempChatFile(root), { nativeBinding })
+  const file = writeTempChatFile(root)
+  const source = JSON.parse(fs.readFileSync(file, 'utf8'))
+  source.messages = Array.from({ length: 5 }, (_, index) => ({ ...source.messages[0], timestamp: 1711468800 + index }))
+  fs.writeFileSync(file, JSON.stringify(source))
+  const result = await analyzeAutoImport(manager, file, { nativeBinding })
 
-  assert.equal(result.success, true)
+  assert.equal(result.success, true, result.error)
   const unchangedDb = new Database(dbPath, { readonly: true, nativeBinding })
   const schemaVersion = unchangedDb.prepare('SELECT schema_version FROM meta').pluck().get()
   const memberColumns = unchangedDb.pragma('table_info(member)') as Array<{ name: string }>
@@ -625,9 +629,8 @@ test('only writing to a selected legacy session migrates it, previews and other 
     false
   )
   assert.equal(readDataDirCompatibilityMeta(path.join(root, 'data')), null)
-  const file = writeTempChatFile(root)
   const created = await autoImport(manager, file)
-  assert.equal(created.importMode, 'created')
+  assert.equal(created.importMode, 'created', created.error)
   const untouched = manager.openRawSessionDatabase('legacy', { readonly: true })
   assert.deepEqual(untouched.prepare('SELECT schema_version FROM meta').get(), { schema_version: 4 })
   untouched.close()
@@ -636,7 +639,10 @@ test('only writing to a selected legacy session migrates it, previews and other 
   target.close()
   const append = await autoImport(manager, file, { sessionId: created.sessionId })
   assert.equal(append.success, true, append.error)
-  assert.equal(append.duplicateCount, 1)
+  assert.equal(append.duplicateCount, 5)
+  const [batch] = await autoImportBatch(manager, [{ id: 'repeat', filePath: file }])
+  assert.equal(batch.status, 'success')
+  assert.equal(batch.status === 'success' && batch.result.sessionId, created.sessionId)
   const migrated = manager.openRawSessionDatabase(created.sessionId!, { readonly: true })
   assert.equal(migrated.prepare('SELECT summary_message_count FROM segment').all().length, 1)
   migrated.close()

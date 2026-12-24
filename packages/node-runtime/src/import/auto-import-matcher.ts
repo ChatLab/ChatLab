@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import {
   generateMessageKey,
   getSessionMeta,
+  hasColumn,
   isChatSessionDb,
   parsePlatformMessageId,
   type DatabaseAdapter,
@@ -322,9 +323,11 @@ export async function resolveAutoImportTargetPlan(
       }
 
       if (sourceWindows.size > 0 || sourcePlatformIdWindows.size > 0) {
+        // Migration 5 adds this nullable column. Inspecting an unselected candidate must not migrate it.
+        const platformMessageId = hasColumn(db, 'message', 'platform_message_id') ? 'msg.platform_message_id' : 'NULL'
         const rows = db
           .prepare(
-            `SELECT msg.ts, member.platform_id, msg.type, msg.content, msg.platform_message_id
+            `SELECT msg.ts, member.platform_id, msg.type, msg.content, ${platformMessageId} AS platform_message_id
              FROM message msg
              JOIN member ON member.id = msg.sender_id
              WHERE msg.type NOT IN (?, ?)
