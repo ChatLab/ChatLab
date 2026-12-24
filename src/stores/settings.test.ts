@@ -76,13 +76,7 @@ test('first-run language confirmation saves the default and reuses an in-flight 
     window: {
       configurable: true,
       value: {
-        electron: {
-          ipcRenderer: {
-            send(channel: string, value: string) {
-              if (channel === 'locale:change') sent.push(value)
-            },
-          },
-        },
+        api: { setLocale: (value: string) => sent.push(value), setDebugMode: () => undefined },
       },
     },
   })

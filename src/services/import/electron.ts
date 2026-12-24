@@ -22,7 +22,19 @@ import { normalizeImportResult } from './types'
 
 function resolveFilePath(file: File | string): string | null {
   if (typeof file === 'string') return file
-  return (window as any).electron?.webUtils?.getPathForFile?.(file) ?? null
+  return window.api?.getPathForFile(file) || null
+}
+
+async function withImportProgress<T>(
+  run: () => Promise<T>,
+  onProgress?: (progress: ImportProgress) => void
+): Promise<T> {
+  const stop = onProgress ? window.chatApi.onImportProgress(onProgress) : undefined
+  try {
+    return await run()
+  } finally {
+    stop?.()
+  }
 }
 
 export class ElectronImportAdapter implements ImportAdapter {
@@ -38,46 +50,15 @@ export class ElectronImportAdapter implements ImportAdapter {
       return { success: false, error: 'Cannot get file path in Electron' }
     }
 
-    return new Promise((resolve) => {
-      const unlisten = window.chatApi.onImportProgress((progress: any) => {
-        onProgress?.({
-          stage: progress.stage || 'parsing',
-          progress: progress.percentage || progress.progress || 0,
-          message: progress.message || '',
-          bytesRead: progress.bytesRead,
-          totalBytes: progress.totalBytes,
-          messagesProcessed: progress.messagesProcessed,
-        })
-      })
-
-      const importPromise =
-        options && (options.formatId || options.chatIndex !== undefined || options.sessionGapThreshold !== undefined)
-          ? window.chatApi.importWithOptions(filePath, options as Record<string, unknown>)
-          : window.chatApi.import(filePath)
-
-      importPromise
-        .then((result) => {
-          unlisten()
-          resolve(
-            normalizeImportResult({
-              success: result.success,
-              sessionId: result.sessionId,
-              platform: result.platform,
-              error: result.error,
-              importMode: result.importMode,
-              matchedBy: result.matchedBy,
-              createReason: result.createReason,
-              newMessageCount: result.newMessageCount,
-              duplicateCount: result.duplicateCount,
-              diagnostics: result.diagnostics,
-            })
-          )
-        })
-        .catch((err: Error) => {
-          unlisten()
-          resolve({ success: false, error: err.message })
-        })
-    })
+    try {
+      const result = await withImportProgress(
+        () => (options ? window.chatApi.importWithOptions(filePath, options) : window.chatApi.import(filePath)),
+        onProgress
+      )
+      return normalizeImportResult(result)
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) }
+    }
   }
 
   async importBatch(
@@ -109,12 +90,12 @@ export class ElectronImportAdapter implements ImportAdapter {
         progress:
           event.batchEvent === 'progress'
             ? {
-                stage: event.stage as ImportProgress['stage'],
+                stage: event.stage,
                 progress: event.percentage,
                 message: event.message ?? '',
               }
             : undefined,
-        result: event.batchResult as BatchImportItemResult | undefined,
+        result: event.batchResult,
       })
     })
 
@@ -128,14 +109,14 @@ export class ElectronImportAdapter implements ImportAdapter {
           return {
             id: item.id,
             status: 'failed',
-            error: item.error ?? item.result?.error ?? 'error.import_failed',
+            error: item.error || item.result?.error || 'error.import_failed',
             result: item.result ? normalizeImportResult(item.result) : undefined,
           }
         }
         return {
           id: item.id,
           status: 'success',
-          result: normalizeImportResult(item.result ?? { success: false, error: 'error.import_failed' }),
+          result: normalizeImportResult(item.result),
         }
       })
     } catch (error) {
@@ -156,7 +137,7 @@ export class ElectronImportAdapter implements ImportAdapter {
     if (!filePath) return null
     const result = await window.chatApi.detectFormat(filePath)
     if (!result) return null
-    return { ...result, extensions: (result as any).extensions ?? [] }
+    return result
   }
 
   async scanMultiChatFile(file: File | string): Promise<MultiChatEntry[]> {
@@ -179,25 +160,9 @@ export class ElectronImportAdapter implements ImportAdapter {
     onProgress?: (p: ImportProgress) => void,
     options?: ImportOptions
   ): Promise<ImportResult> {
-    const unlisten = window.chatApi.onImportProgress((progress: any) => {
-      onProgress?.({
-        stage: progress.stage || 'parsing',
-        progress: progress.percentage || progress.progress || 0,
-        message: progress.message || '',
-        bytesRead: progress.bytesRead,
-        totalBytes: progress.totalBytes,
-        messagesProcessed: progress.messagesProcessed,
-      })
-    })
-    try {
-      return normalizeImportResult(
-        await (options
-          ? window.chatApi.importPreparedChat(sourceId, chatId, options as Record<string, unknown>)
-          : window.chatApi.importPreparedChat(sourceId, chatId))
-      )
-    } finally {
-      unlisten()
-    }
+    return normalizeImportResult(
+      await withImportProgress(() => window.chatApi.importPreparedChat(sourceId, chatId, options), onProgress)
+    )
   }
 
   async releaseImportSource(sourceId: string): Promise<void> {
@@ -213,16 +178,14 @@ export class ElectronImportAdapter implements ImportAdapter {
     onProgress?: (p: DemoProgress) => void,
     options?: ImportOptions
   ): Promise<DemoImportResult> {
-    const unlisten = window.chatApi.onDemoProgress((progress: any) => {
+    const unlisten = window.chatApi.onDemoProgress((progress) => {
       if (progress.stage === 'downloading' || progress.stage === 'importing') {
         onProgress?.({ stage: progress.stage })
       }
     })
 
     try {
-      const result = await (options
-        ? window.chatApi.importDemo(locale, options as Record<string, unknown>)
-        : window.chatApi.importDemo(locale))
+      const result = await (options ? window.chatApi.importDemo(locale, options) : window.chatApi.importDemo(locale))
       return result
     } finally {
       unlisten()
@@ -243,16 +206,7 @@ export class ElectronImportAdapter implements ImportAdapter {
     const filePath = resolveFilePath(file)
     if (!filePath) return { success: false, newMessageCount: 0, error: 'Cannot resolve file path' }
 
-    const unlisten = window.chatApi.onImportProgress((progress: any) => {
-      onProgress?.(progress)
-    })
-
-    try {
-      const result = await window.chatApi.incrementalImport(sessionId, filePath)
-      return result
-    } finally {
-      unlisten()
-    }
+    return withImportProgress(() => window.chatApi.incrementalImport(sessionId, filePath), onProgress)
   }
 
   async importDirectory(
@@ -264,44 +218,12 @@ export class ElectronImportAdapter implements ImportAdapter {
       return { success: false, error: 'Expected directory path in Electron mode' }
     }
 
-    return new Promise((resolve) => {
-      const unlisten = window.chatApi.onImportProgress((progress: any) => {
-        onProgress?.({
-          stage: progress.stage || 'parsing',
-          progress: progress.percentage || progress.progress || 0,
-          message: progress.message || '',
-          bytesRead: progress.bytesRead,
-          totalBytes: progress.totalBytes,
-          messagesProcessed: progress.messagesProcessed,
-        })
-      })
-
-      const importPromise = options
-        ? window.chatApi.importDirectory(source, options as Record<string, unknown>)
-        : window.chatApi.importDirectory(source)
-
-      importPromise
-        .then((result) => {
-          unlisten()
-          resolve(
-            normalizeImportResult({
-              success: result.success,
-              sessionId: result.sessionId,
-              platform: result.platform,
-              error: result.error,
-              importMode: result.importMode,
-              matchedBy: result.matchedBy,
-              createReason: result.createReason,
-              newMessageCount: result.newMessageCount,
-              duplicateCount: result.duplicateCount,
-              diagnostics: result.diagnostics,
-            })
-          )
-        })
-        .catch((err: Error) => {
-          unlisten()
-          resolve({ success: false, error: err.message })
-        })
-    })
+    try {
+      return normalizeImportResult(
+        await withImportProgress(() => window.chatApi.importDirectory(source, options), onProgress)
+      )
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) }
+    }
   }
 }

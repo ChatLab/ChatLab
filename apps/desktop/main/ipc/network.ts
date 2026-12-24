@@ -3,7 +3,6 @@
  * 处理代理配置的读取、保存和测试
  */
 
-import { ipcMain } from 'electron'
 import type { IpcContext } from './types'
 import {
   loadProxyConfig,
@@ -16,24 +15,26 @@ import {
 /**
  * 注册网络设置相关的 IPC 处理器
  */
-export function registerNetworkHandlers(_context: IpcContext): void {
+export function registerNetworkHandlers(ctx: IpcContext): void {
   console.log('[IpcMain] Registering network handlers...')
 
   /**
    * 获取代理配置
    */
-  ipcMain.handle('network:getProxyConfig', (): ProxyConfig => {
+  ctx.handle('network:getProxyConfig', (): ProxyConfig => {
     return loadProxyConfig()
   })
 
   /**
    * 保存代理配置
    */
-  ipcMain.handle(
+  ctx.handle(
     'network:saveProxyConfig',
     async (_event, config: ProxyConfig): Promise<{ success: boolean; error?: string }> => {
       try {
         // 如果是手动模式且填写了 URL，验证 URL 格式
+        if (!config || !['off', 'system', 'manual'].includes(config.mode) || typeof config.url !== 'string')
+          return { success: false, error: 'Invalid proxy configuration' }
         if (config.mode === 'manual' && config.url) {
           const validation = validateProxyUrl(config.url)
           if (!validation.valid) {
@@ -53,7 +54,7 @@ export function registerNetworkHandlers(_context: IpcContext): void {
   /**
    * 测试代理连接
    */
-  ipcMain.handle(
+  ctx.handle(
     'network:testProxyConnection',
     async (_event, proxyUrl: string): Promise<{ success: boolean; error?: string }> => {
       return testProxyConnection(proxyUrl)

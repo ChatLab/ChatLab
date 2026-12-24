@@ -8,7 +8,6 @@ import logoSvg from '@/assets/images/logo.svg'
 import LanguageSelectModal from '@/components/home/LanguageSelectModal.vue'
 import AgreementModal from '@/components/home/AgreementModal.vue'
 import { resolvePostLanguageBootstrap } from '@/components/home/onboardingFlow'
-import MigrationModal from './components/MigrationModal.vue'
 import ImportArea from '@/components/import/ImportArea.vue'
 import ConnectorPanel from '@/components/common/Settings/API/ConnectorPanel.vue'
 import ImportTabSelector, { type ImportTab } from './components/import/ImportTabSelector.vue'
@@ -186,9 +185,6 @@ const tutorialExportUrl = computed(() => {
 
     <!-- 用户协议弹窗 -->
     <AgreementModal ref="agreementModalRef" @accepted="onAgreementAccepted" />
-
-    <!-- 数据库迁移弹窗 -->
-    <MigrationModal />
 
     <!-- 版本日志弹窗 -->
     <ChangelogModal ref="changelogModalRef" />

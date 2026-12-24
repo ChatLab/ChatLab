@@ -55,8 +55,8 @@ export function openDatabase(sessionId: string, readonly = true): Database.Datab
  */
 function openDatabaseWithMigration(
   sessionId: string,
-  forceRepair = false,
-  runtime?: RuntimeIdentity
+  forceRepair: boolean,
+  runtime: RuntimeIdentity
 ): Database.Database | null {
   const dbPath = getDbPath(sessionId)
   if (!fs.existsSync(dbPath)) {
@@ -159,19 +159,7 @@ interface MigrationFailure {
  * 即使部分数据库迁移失败，也会继续处理其他数据库
  * @returns 迁移结果，包含成功数量和失败列表
  */
-export function migrateAllDatabases(): {
-  success: boolean
-  migratedCount: number
-  failures: MigrationFailure[]
-  error?: string
-}
 export function migrateAllDatabases(runtime: RuntimeIdentity): {
-  success: boolean
-  migratedCount: number
-  failures: MigrationFailure[]
-  error?: string
-}
-export function migrateAllDatabases(runtime?: RuntimeIdentity): {
   success: boolean
   migratedCount: number
   failures: MigrationFailure[]

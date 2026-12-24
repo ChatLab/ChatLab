@@ -8,12 +8,7 @@ import { apiLogger } from './logger'
 import type { ConfigManager } from '@openchatlab/sync'
 import { getDesktopAppVersion } from '../runtime/compat'
 
-export interface ApiServerStatus {
-  running: boolean
-  port: number | null
-  startedAt: number | null
-  error: string | null
-}
+import type { ApiServerStatus } from '../../shared/ipc'
 
 export function createExternalApi(configManager: ConfigManager) {
   let starting: Promise<void> | undefined

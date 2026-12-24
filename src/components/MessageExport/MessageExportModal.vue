@@ -32,26 +32,6 @@ const exportFormat = ref<ExportFormat>((localStorage.getItem(STORAGE_KEY) as Exp
 watch(exportFormat, (v) => localStorage.setItem(STORAGE_KEY, v))
 
 const isExporting = ref(false)
-const exportProgress = ref<{ percentage: number; message: string } | null>(null)
-let unsubscribeExportProgress: (() => void) | null = null
-
-function startExportProgressListener() {
-  unsubscribeExportProgress = useAIService().onExportProgress((progress) => {
-    exportProgress.value = { percentage: progress.percentage, message: progress.message }
-    if (progress.stage === 'done' || progress.stage === 'error') {
-      exportProgress.value = null
-    }
-  })
-}
-
-function stopExportProgressListener() {
-  if (unsubscribeExportProgress) {
-    unsubscribeExportProgress()
-    unsubscribeExportProgress = null
-  }
-  exportProgress.value = null
-}
-
 async function handleExport() {
   const { id: sessionId, name: sessionName } = props.session
 
@@ -66,9 +46,6 @@ async function handleExport() {
   }
 
   isExporting.value = true
-  exportProgress.value = { percentage: 0, message: t('analysis.filter.exportPreparing') }
-  startExportProgressListener()
-
   try {
     const raw = toRaw(timeRange.value)
     const result = await useAIService().exportFilterResultToFile({
@@ -91,14 +68,9 @@ async function handleExport() {
     console.error('Export failed:', error)
     toast.fail(t('analysis.filter.exportFailed'), { description: String(error) })
   } finally {
-    stopExportProgressListener()
     isExporting.value = false
   }
 }
-
-watch(isOpen, (value) => {
-  if (!value) stopExportProgressListener()
-})
 </script>
 
 <template>
@@ -118,20 +90,9 @@ watch(isOpen, (value) => {
 
         <!-- Footer -->
         <div class="flex flex-col gap-3 border-t border-gray-200 px-5 py-4 dark:border-gray-700">
-          <!-- Export Progress -->
-          <div v-if="isExporting && exportProgress" class="w-full">
-            <div class="mb-1 flex items-center justify-between text-sm text-gray-600 dark:text-gray-400">
-              <span>{{ exportProgress.message }}</span>
-              <span>{{ exportProgress.percentage }}%</span>
-            </div>
-            <div class="h-2 w-full overflow-hidden rounded-full bg-gray-200 dark:bg-gray-700">
-              <div
-                class="h-full bg-primary-500 transition-all duration-300"
-                :style="{ width: `${exportProgress.percentage}%` }"
-              />
-            </div>
-          </div>
-
+          <p v-if="isExporting" class="text-sm text-gray-600 dark:text-gray-400">
+            {{ t('analysis.filter.exportPreparing') }}
+          </p>
           <div class="flex items-center justify-end gap-3">
             <UButton variant="ghost" @click="isOpen = false">
               {{ t('common.cancel') }}

@@ -1,35 +1,14 @@
-/**
- * Internal API Server endpoint — Preload API
- *
- * Exposes the Internal Server's baseUrl and ephemeral token to the Renderer.
- * Token is held in memory only (never persisted to localStorage/sessionStorage).
- */
-
-import { ipcRenderer } from 'electron'
-
-export interface InternalEndpoint {
-  baseUrl: string
-  token: string
-}
+import { request, send, subscribe } from '../ipc'
 
 export const internalApi = {
-  setInteractive: (interactive: boolean) => ipcRenderer.send('app:interactive', interactive),
+  getEndpoint: request('internal-api:getEndpoint'),
+  setInteractive: (ready: boolean) => send('app:interactive', ready),
   onPrepareExit(flush: () => Promise<boolean>) {
-    const handler = async (_event: Electron.IpcRendererEvent, id: string) => {
-      let saved = false
-      try {
-        saved = await flush()
-      } catch {
-        saved = false
-      } finally {
-        ipcRenderer.send('app:preferencesFlushed', id, saved)
-      }
-    }
-    ipcRenderer.on('app:prepareExit', handler)
-    ipcRenderer.send('app:preferencesReady')
-    return () => {
-      ipcRenderer.removeListener('app:prepareExit', handler)
-    }
+    const stop = subscribe('app:prepareExit', async (id) => {
+      const saved = await flush().catch(() => false)
+      send('app:preferencesFlushed', id, saved)
+    })
+    send('app:preferencesReady')
+    return stop
   },
-  getEndpoint: (): Promise<InternalEndpoint | null> => ipcRenderer.invoke('internal-api:getEndpoint'),
 }

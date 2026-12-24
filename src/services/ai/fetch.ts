@@ -14,7 +14,6 @@ import type {
   ContentBlock,
   TokenUsageData,
   ExportFilterParams,
-  ExportProgress,
   AiSQLResult,
   AiSchemaTable,
   ToolCatalogEntry,
@@ -223,10 +222,6 @@ export class FetchAIAdapter implements AIAdapter {
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) }
     }
-  }
-
-  onExportProgress(_callback: (progress: ExportProgress) => void): () => void {
-    return () => {}
   }
 
   // ===== 调试 =====

@@ -60,7 +60,7 @@ function handleAgree() {
 
 function handleDisagree() {
   localStorage.removeItem(AGREEMENT_KEY)
-  window.api?.send?.('window-close')
+  window.api?.quit()
 }
 
 function open() {

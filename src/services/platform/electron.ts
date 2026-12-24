@@ -66,8 +66,8 @@ export class ElectronPlatformAdapter implements PlatformAdapter {
     return window.api.clipboard.copyImage(dataUrl)
   }
 
-  async checkUpdate(): Promise<void> {
-    window.api.app.checkUpdate()
+  checkUpdate() {
+    return window.api.app.checkUpdate()
   }
 
   async performUpdate(): Promise<{ success: boolean; error?: string }> {

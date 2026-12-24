@@ -2,7 +2,7 @@
  * IPC 主入口文件
  * 模块化结构，各功能模块位于 ./ipc/ 目录下
  */
-import { ipcMain } from 'electron'
+import type { DesktopIpc } from './bridge'
 import { registerLocaleHandler } from '../i18n'
 import { getMainWindow } from '../window/main-window'
 import type { IpcContext } from './types'
@@ -20,25 +20,30 @@ import { registerDemoHandlers } from './demo'
 import { registerSecurityHandlers } from './security'
 import type { DesktopRuntime } from '../app/runtime'
 
-export default function mainIpcMain({ api, tasks }: DesktopRuntime, requestExit: IpcContext['requestExit']) {
+export default function mainIpcMain(
+  ipc: DesktopIpc,
+  { api, tasks }: DesktopRuntime,
+  requestExit: IpcContext['requestExit']
+) {
   const context: IpcContext = {
+    ...ipc,
     getWindow: getMainWindow,
     requestExit,
     handleTask(channel, handler) {
-      ipcMain.handle(channel, (event, ...args) => tasks.run(async () => handler(event, ...args)))
+      ipc.handle(channel, (event, ...args) => tasks.run(async () => handler(event, ...args)))
     },
   }
 
   // 注册各模块的处理器
-  registerLocaleHandler()
+  registerLocaleHandler(ipc)
   registerWindowHandlers(context)
   registerChatHandlers(context)
   registerAIHandlers(context)
   registerMessagesHandlers(context)
   registerCacheHandlers(context)
   registerNetworkHandlers(context)
-  registerAnalyticsHandlers()
-  registerApiHandlers(api)
+  registerAnalyticsHandlers(ipc)
+  registerApiHandlers(ipc, api)
   registerDemoHandlers(context)
   registerSecurityHandlers(context)
 }
