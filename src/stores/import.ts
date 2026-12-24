@@ -10,6 +10,7 @@ import {
 } from '@/services'
 import { getSessionGapThreshold } from '@/composables/useUiConfig'
 import type { ImportProgress } from '@/types/base'
+import type { FileParseInfo } from '@/types/format'
 import { useSessionStore } from './session'
 
 /** 批量导入文件状态 */
@@ -141,6 +142,19 @@ function batchFileResult({ path, name }: BatchFileInfo, item?: BatchImportItemRe
   }
 }
 
+export interface MergeFileInfo {
+  path: string
+  name: string
+  status: 'pending' | 'parsing' | 'done'
+  info?: FileParseInfo
+}
+
+interface MergeTask {
+  stage: 'parsing' | 'merging'
+  files: MergeFileInfo[]
+  result?: { success: true; sessionId: string } | { success: false; error: string }
+}
+
 export type SingleImport =
   | { path: string }
   | { file: File | string; sourceId?: string; formatId?: string; chatIndex?: number }
@@ -205,6 +219,7 @@ export const useImportStore = defineStore('import', () => {
             return { path, name: chat.name || chat.chatId, status: 'pending' }
           })
     const task: BatchTask = reactive({ files, sourceId, cancelRequested: false })
+    clearMergeImportResult()
     batchImportResult.value = null
     batch.value = task
     try {
@@ -240,9 +255,57 @@ export const useImportStore = defineStore('import', () => {
     }
   }
 
+  const merge = shallowRef<MergeTask | null>(null)
+
+  async function mergeImportFiles(filePaths: string[]) {
+    if (isBusy.value || filePaths.length < 2) return
+    const task: MergeTask = reactive({
+      stage: 'parsing',
+      files: filePaths.map((path) => ({ path, name: path.split(/[\\/]/).pop() || path, status: 'pending' as const })),
+    })
+    batchImportResult.value = null
+    merge.value = task
+    try {
+      for (const file of task.files) {
+        file.status = 'parsing'
+        try {
+          file.info = await window.mergeApi.parseFileInfo(file.path)
+          file.status = 'done'
+        } catch (error) {
+          throw Error(`${file.name} - ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+      task.stage = 'merging'
+      const outputName = task.files.find((file) => file.info?.name)?.info?.name || '合并记录'
+      const result = await window.mergeApi.mergeFiles({
+        filePaths,
+        outputName,
+        conflictResolutions: [],
+        andAnalyze: true,
+        sessionGapThreshold: getSessionGapThreshold(),
+      })
+      if (!result.success || !result.sessionId) throw Error(result.error || 'error.import_result_unconfirmed')
+      // A successful execute releases its handles on both sides of the merge facade.
+      await sessions.refreshSessionData([result.sessionId])
+      task.result = { success: true, sessionId: result.sessionId }
+    } catch (error) {
+      // Only release handles created by this task. Settings and other clients share the cache.
+      await Promise.allSettled(
+        task.files.filter((file) => file.info).map((file) => window.mergeApi.clearCache(file.path))
+      )
+      if (task.stage === 'merging') await sessions.refreshSessionData(null)
+      task.result = { success: false, error: error instanceof Error ? error.message : String(error) }
+    }
+    return task.result
+  }
+
+  function clearMergeImportResult() {
+    if (merge.value?.result) merge.value = null
+  }
+
   const single = shallowRef<{ progress: ImportProgress; sourceId?: string } | null>(null)
   const importProgress = computed(() => single.value?.progress ?? null)
-  const isBusy = computed(() => !!single.value || !!batch.value || sessions.isMergeImporting)
+  const isBusy = computed(() => !!single.value || !!batch.value || (!!merge.value && !merge.value.result))
 
   async function importSingle(input: SingleImport): Promise<ImportResult> {
     const sourceId = 'sourceId' in input ? input.sourceId : undefined
@@ -252,6 +315,7 @@ export const useImportStore = defineStore('import', () => {
     }
     // Late callbacks only update their own task, even when a new import has already started.
     const task = reactive({ sourceId, progress: { stage: 'detecting', progress: 0 } as ImportProgress })
+    clearMergeImportResult()
     batchImportResult.value = null
     single.value = task
     const onProgress = (progress: ImportProgress) => {
@@ -297,5 +361,8 @@ export const useImportStore = defineStore('import', () => {
     importBatch,
     cancelBatchImport,
     clearBatchImportResult,
+    merge,
+    mergeImportFiles,
+    clearMergeImportResult,
   }
 })
