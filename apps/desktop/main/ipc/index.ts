@@ -61,7 +61,9 @@ export const cleanup = () => {
   console.log('[IpcMain] Cleaning up resources...')
   try {
     void cleanupArchiveImportSources()
-    worker.closeWorker()
+    void worker.closeWorkerAsync().catch((error) => {
+      console.error('[IpcMain] Worker shutdown failed:', error)
+    })
   } catch (error) {
     console.error('[IpcMain] Error during cleanup:', error)
   }

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { mock, test } from 'node:test'
@@ -9,6 +10,19 @@ import { withDataDirImportLock, ImportInProgressError } from '@openchatlab/node-
 
 class TestWorker extends EventEmitter {
   static current: TestWorker
+  readonly termination = Promise.withResolvers<number>()
+  terminating = false
+
+  terminate() {
+    this.terminating = true
+    return this.termination.promise
+  }
+
+  exit(code = 0) {
+    this.emit('exit', code)
+    this.termination.resolve(code)
+  }
+
   readonly requests = new Map<string, string>()
 
   constructor() {
@@ -28,7 +42,7 @@ class TestWorker extends EventEmitter {
   }
 }
 
-test('desktop worker keeps the import lock and source until the actual write settles', async (t) => {
+test('desktop worker preserves unfinished work across deadlines, deletion and shutdown', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'worker-import-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const here = () => dir
@@ -64,6 +78,16 @@ test('desktop worker keeps the import lock and source until the actual write set
       ...(await import('@openchatlab/node-runtime/src/database-manager')),
     },
   })
+  await t.test('stopping an unused runtime creates no thread', async () => {
+    const load = createRequire(import.meta.url)
+    const moduleId = load.resolve('./workerManager.ts')
+    const cold = load(moduleId) as typeof import('./workerManager')
+    await cold.closeWorkerAsync()
+    assert.equal(TestWorker.current, undefined)
+    await assert.rejects(cold.getSession('session'), /stopping/)
+    delete load.cache[moduleId]
+  })
+
   const worker = await import('./workerManager.js')
   await worker.closeDatabase('unused')
   assert.equal(TestWorker.current, undefined)
@@ -84,7 +108,10 @@ test('desktop worker keeps the import lock and source until the actual write set
     void result.catch(() => {})
     await turn()
     const thread = TestWorker.current
+    const timedOut = assert.rejects(worker.getHourlyActivity('session'), /timeout/)
     t.mock.timers.tick(601_000)
+    await timedOut
+    assert.equal(thread.terminating, false)
     await turn()
     await assert.rejects(
       withDataDirImportLock(dir, async () => {}),
@@ -100,6 +127,61 @@ test('desktop worker keeps the import lock and source until the actual write set
     assert.ok(!existsSync(file))
     await withDataDirImportLock(dir, async () => {})
   }
+
+  await t.test('batch cancellation acknowledges the request without prematurely releasing the writer', async () => {
+    const result = worker.autoImportBatch('batch', [{ id: 'item', filePath: file }])
+    const cancel = worker.cancelAutoImportBatch('batch')
+    TestWorker.current.reply('cancelAutoImportBatch', true)
+    await cancel
+    await assert.rejects(
+      withDataDirImportLock(dir, async () => {}),
+      ImportInProgressError
+    )
+    TestWorker.current.reply('autoImportBatch', [{ id: 'item', status: 'cancelled' }])
+    assert.deepEqual(await result, [{ id: 'item', status: 'cancelled' }])
+    await withDataDirImportLock(dir, async () => {})
+  })
+
+  const expireRead = async () => {
+    const timedOut = assert.rejects(worker.getHourlyActivity('session'), /timeout/)
+    t.mock.timers.tick(60_001)
+    await timedOut
+  }
+
+  await t.test('a delayed export survives a simultaneous read timeout and returns the complete file', async () => {
+    const exporting = worker.exportFilterResultToFile({ sessionId: 'session', sessionName: 'Test', outputDir: dir })
+    void exporting.catch(() => {})
+    const thread = TestWorker.current
+    t.mock.timers.tick(601_000)
+    await expireRead()
+    assert.equal(thread.terminating, false)
+    const filePath = join(dir, 'export.txt')
+    writeFileSync(filePath, 'first line\nlast line')
+    thread.reply('exportFilterResultToFile', { success: true, filePath })
+    assert.equal(readFileSync((await exporting).filePath!, 'utf8'), 'first line\nlast line')
+  })
+
+  await t.test('a query deadline cannot discard a pending legacy schema change', async () => {
+    const thread = TestWorker.current
+    const waiting = assert.rejects(worker.getMemberActivity('session'), /timeout/)
+    t.mock.timers.tick(60_001)
+    await waiting
+    await expireRead()
+    assert.equal(thread.terminating, false)
+    thread.reply('getMemberActivity', [])
+  })
+
+  await t.test('a late exit from a timed out reader does not affect its replacement', async () => {
+    const old = TestWorker.current
+    await expireRead()
+    assert.equal(old.terminating, true)
+    const next = worker.getSession('session')
+    const current = TestWorker.current
+    assert.notEqual(current, old)
+    old.exit()
+    current.reply('getSession', { id: 'session' })
+    assert.equal((await next).id, 'session')
+  })
 
   const closing = worker.prepareWorkerSessionDelete('session')
   await assert.rejects(worker.getSession('session'), { statusCode: 409 })
@@ -129,8 +211,36 @@ test('desktop worker keeps the import lock and source until the actual write set
   rmSync(meta)
   const unknown = worker.autoImport(file)
   await turn()
-  thread.emit('exit', 1)
+  thread.exit(1)
   await assert.rejects(unknown, /Restart ChatLab/)
   await assert.rejects(worker.autoImport(file), /Restart ChatLab/)
   assert.equal(readFileSync(existing, 'utf8'), 'previous')
+
+  await t.test('concurrent shutdown waits for side effects and the actual thread exit', async () => {
+    const writing = worker.updateMemberAliases('other', 1, ['name'])
+    const current = TestWorker.current
+    await expireRead()
+    assert.equal(current.terminating, false)
+    let stopped = false
+    const closing = worker.closeWorkerAsync()
+    assert.equal(closing, worker.closeWorkerAsync())
+    void closing.then(() => {
+      stopped = true
+    })
+    await turn()
+    await assert.rejects(worker.getSession('session'), /stopping/)
+    assert.equal(current.requests.has('closeAll'), false)
+    current.reply('updateMemberAliases', true)
+    assert.ok(await writing)
+    await turn()
+    current.reply('closeAll', true)
+    await turn()
+    assert.equal(current.terminating, true)
+    assert.equal(stopped, false)
+    current.exit()
+    await closing
+    assert.equal(stopped, true)
+    await assert.rejects(worker.getSession('session'), /stopping/)
+    assert.equal(TestWorker.current, current)
+  })
 })

@@ -52,6 +52,15 @@ test('desktop database inspection keeps DELETE journal databases read-only', asy
       db?.close()
     }
 
+    const workerDb = await import('../worker/core/dbCore.js')
+    workerDb.initDbDir(path.dirname(dbPath))
+    const reader = workerDb.openDatabase(sessionId)
+    try {
+      assert.ok(reader?.readonly)
+      assert.equal(reader.pragma('journal_mode', { simple: true }), 'delete')
+    } finally {
+      workerDb.closeAllDatabases()
+    }
     assert.equal(checkMigrationNeeded().count, 0)
     assert.deepEqual(consoleErrors, [])
   } finally {

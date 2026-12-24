@@ -9,7 +9,7 @@ describe('worker timeout policy', () => {
     assert.equal(isRestartableReadOnlyRequestType('getSchema'), true)
     assert.equal(isRestartableReadOnlyRequestType('getChatOverview'), true)
     assert.equal(isRestartableReadOnlyRequestType('getGroupRelationshipGalaxy'), true)
-    assert.equal(isRestartableReadOnlyRequestType('searchMessages'), true)
+    assert.equal(isRestartableReadOnlyRequestType('getSession'), true)
     assert.equal(isRestartableReadOnlyRequestType('getSegmentSummaries'), true)
     assert.equal(isRestartableReadOnlyRequestType('analyzePushImport'), true)
   })
@@ -26,6 +26,7 @@ describe('worker timeout policy', () => {
     assert.equal(isRestartableReadOnlyRequestType('pushImport'), false)
     assert.equal(isRestartableReadOnlyRequestType('incrementalImport'), false)
     assert.equal(isRestartableReadOnlyRequestType('exportFilterResultToFile'), false)
+    assert.equal(isRestartableReadOnlyRequestType('searchMessages'), false)
     assert.equal(isRestartableReadOnlyRequestType('unknownFutureWorkerRequest'), false)
   })
 
