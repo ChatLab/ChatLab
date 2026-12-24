@@ -278,47 +278,60 @@ describe('archive import source adapters', () => {
     assert.equal(progress.length, 2)
   })
 
-  it('preserves a server batch error for items without completed results', async () => {
-    globalThis.fetch = (async () =>
-      new Response(
+  it('keeps item progress provisional until the server confirms the full batch', async () => {
+    const success = { id: '0', status: 'success', result: { success: true, sessionId: 'temp' } }
+    const confirmed = { id: '1', status: 'success', result: { success: true, sessionId: 'retained' } }
+    const failed = { id: '0', status: 'failed', error: 'gate failed' }
+    const badFile = { id: '1', status: 'failed', error: 'bad file' }
+    const cancelled = { id: '2', status: 'cancelled' }
+    const events = [success, badFile, cancelled]
+      .map((result, index) => 'event: batch-complete\ndata: ' + JSON.stringify({ index, result }) + '\n\n')
+      .join('')
+    const items = ['a', 'b', 'c'].map((id) => ({ id, file: new File(['{}'], id + '.json') }))
+    const unconfirmed = 'error.import_result_unconfirmed'
+    const done = (rows: unknown[]) => 'event: done\ndata: ' + JSON.stringify(rows)
+    for (const [name, lastEvent, disconnect, firstError, secondConfirmed] of [
+      ['EOF', '', false, unconfirmed, false],
+      ['connection error', '', true, unconfirmed, false],
+      ['incomplete array', done([success]), false, unconfirmed, false],
+      ['mismatched files', done([success, success, cancelled]), false, unconfirmed, false],
+      ['server error', 'event: error\ndata: {"error":"gate unavailable"}', false, 'gate unavailable', false],
+      ['done then disconnect', done([failed, confirmed, cancelled]), true, 'gate failed', true],
+    ] as const) {
+      let sent = false
+      globalThis.fetch = async () =>
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              if (sent) {
+                if (disconnect) controller.error(new Error('disconnected'))
+                else controller.close()
+                return
+              }
+              sent = true
+              controller.enqueue(new TextEncoder().encode(events + lastEvent + '\n\n'))
+            },
+          })
+        )
+      const progress: string[] = []
+      const results = await new FetchImportAdapter().importBatch(items, {}, (event) => {
+        if (event.result) progress.push(event.result.status)
+      })
+      assert.deepEqual(progress, ['success', 'failed', 'cancelled'], name)
+      assert.deepEqual(
+        results.map((row) => [
+          row.id,
+          row.status,
+          row.status === 'failed' ? row.error : row.status === 'success' ? row.result.sessionId : undefined,
+        ]),
         [
-          'event: batch-complete',
-          'data: {"index":0,"result":{"id":"0","status":"success","result":{"success":true,"sessionId":"session-a"}}}',
-          '',
-          'event: error',
-          'data: {"error":"compatibility gate unavailable"}',
-          '',
-          '',
-        ].join('\n'),
-        { headers: { 'Content-Type': 'text/event-stream' } }
-      )) as typeof fetch
-
-    const results = await new FetchImportAdapter().importBatch?.([
-      { id: 'first', file: new File(['{}'], 'first.json') },
-      { id: 'second', file: new File(['{}'], 'second.json') },
-    ])
-
-    assert.deepEqual(results, [
-      {
-        id: 'first',
-        status: 'success',
-        result: {
-          success: true,
-          sessionId: 'session-a',
-          platform: undefined,
-          error: undefined,
-          importMode: undefined,
-          matchedBy: undefined,
-          createReason: undefined,
-          newMessageCount: undefined,
-          duplicateCount: undefined,
-          messageCount: undefined,
-          memberCount: undefined,
-          diagnostics: undefined,
-        },
-      },
-      { id: 'second', status: 'failed', error: 'compatibility gate unavailable' },
-    ])
+          ['a', 'failed', firstError],
+          secondConfirmed ? ['b', 'success', 'retained'] : ['b', 'failed', 'bad file'],
+          ['c', 'cancelled', undefined],
+        ],
+        name
+      )
+    }
   })
 
   it('keeps the Web batch stream open until cancellation returns authoritative results', async () => {

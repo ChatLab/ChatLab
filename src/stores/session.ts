@@ -2,7 +2,13 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import type { AnalysisSession, ImportProgress, ChatType } from '@/types/base'
 import { useDataService, useImportService, usePlatformService } from '@/services'
-import type { AutoImportCreateReason, AutoImportMatchMethod, AutoImportMode, ImportDiagnosticsInfo } from '@/services'
+import type {
+  BatchImportItemResult,
+  AutoImportCreateReason,
+  AutoImportMatchMethod,
+  AutoImportMode,
+  ImportDiagnosticsInfo,
+} from '@/services'
 import { IS_ELECTRON } from '@/utils/platform'
 
 /** 侧边栏筛选类型 */
@@ -405,34 +411,9 @@ export const useSessionStore = defineStore(
 
       const importService = useImportService()
       if (importService.importBatch) {
-        const results = await importService.importBatch(
-          importSources.map(({ source }, index) => ({ id: String(index), file: source })),
-          { sessionGapThreshold: getSessionGapThreshold() },
-          ({ index, event, progress, result }) => {
-            const file = batchFiles.value[index]
-            if (!file) return
-            if (event === 'start') file.status = 'importing'
-            if (progress) file.progress = progress
-            if (event === 'complete' && result) {
-              file.status = result.status
-              if (result.status === 'success') {
-                file.sessionId = result.result.sessionId
-                file.importMode = result.result.importMode
-                file.matchedBy = result.result.matchedBy
-                file.createReason = result.result.createReason
-                file.newMessageCount = result.result.newMessageCount
-                file.duplicateCount = result.result.duplicateCount
-              } else if (result.status === 'failed') {
-                file.error = result.error
-              }
-            }
-          }
-        )
-
-        for (let index = 0; index < results.length; index++) {
-          const result = results[index]
-          const file = batchFiles.value[index]
-          file.status = result.status
+        function setBatchResult(index: number, result: BatchImportItemResult) {
+          const { path, name } = importSources[index]
+          const file: BatchFileInfo = { path, name, status: result.status }
           if (result.status === 'success') {
             file.sessionId = result.result.sessionId
             file.importMode = result.result.importMode
@@ -443,7 +424,22 @@ export const useSessionStore = defineStore(
           } else if (result.status === 'failed') {
             file.error = result.error
           }
+          batchFiles.value[index] = file
         }
+        const results = await importService.importBatch(
+          importSources.map(({ source }, index) => ({ id: String(index), file: source })),
+          { sessionGapThreshold: getSessionGapThreshold() },
+          ({ index, event, progress, result }) => {
+            const file = batchFiles.value[index]
+            if (!file) return
+            if (event === 'start') file.status = 'importing'
+            if (progress) file.progress = progress
+            if (event === 'complete' && result) setBatchResult(index, result)
+          }
+        )
+
+        // Final results replace provisional fields, including links to sessions removed during cleanup.
+        results.forEach((result, index) => setBatchResult(index, result))
 
         const successfulSessionIds = results.flatMap((result) =>
           result.status === 'success' && result.result.sessionId ? [result.result.sessionId] : []

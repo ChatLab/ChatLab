@@ -100,6 +100,7 @@ function buildStreamImportDeps(
       dbManager.deleteSessionDatabaseFiles(sessionId)
     },
     onProgress: onProgress ?? (() => {}),
+    postImportHook: (_db, id) => memberService.invalidateMemberMutationCaches(id, dbManager.getCacheDir()),
     generateSessionId,
     sessionGapThreshold,
   }

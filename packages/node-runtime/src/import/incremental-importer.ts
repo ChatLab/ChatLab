@@ -16,9 +16,6 @@ import {
   consumeExistingMessageMatch,
   generateFallbackMessageKey,
   registerMessageAndCheckDuplicate,
-  generateSessionIndex,
-  generateIncrementalSessionIndex,
-  getSessionIndexStats,
   getSessionMeta,
   getSchemaVersion,
   type DedupMessage,
@@ -36,7 +33,8 @@ import {
 } from '@openchatlab/parser'
 import { normalizeSystemMemberName, shouldPreserveFallbackMultiplicity, SYSTEM_MEMBER_NAME } from './file-import-policy'
 import { appLogger } from '../logging/app-logger'
-import type { ImportCommit, ImportWriteFailure } from './write-outcome'
+import { updateImportedSessionIndex } from '../services/session-index-service'
+import { runPostImportHook, type PostImportHook, type ImportCommit, type ImportWriteFailure } from './write-outcome'
 import { DataDirCompatibilityError } from '../data-dir-compat'
 import type { ImportProgressCallback } from './streaming-importer'
 
@@ -107,7 +105,7 @@ export interface IncrementalImportDeps {
   /** Optional parser diagnostics hook (e.g. native parser fallback monitoring). */
   onParserLog?: NonNullable<StreamParseCallbacks['onLog']>
   /** Optional hook after incremental import (e.g. update overview cache). */
-  postImportHook?: (db: DatabaseAdapter, sessionId: string) => void | Promise<void>
+  postImportHook?: PostImportHook
 }
 
 // ==================== Internal helpers ====================
@@ -778,25 +776,11 @@ export async function incrementalImport(
       },
     }
 
-    if (!metaUpdated && committed.commit) {
-      db.prepare('UPDATE meta SET imported_at = ?').run(Math.floor(Date.now() / 1000))
-    }
-
-    // Incremental session index (segment / message_context tables).
-    // Use full rebuild for backfill batches: generateIncrementalSessionIndex
-    // compares the first new message with the latest existing segment, so an
-    // older backfilled message would be incorrectly attached to the newest segment.
-    if (newMessageCount > 0) {
-      try {
-        const sessionGapThreshold = getSessionIndexStats(db).gapThreshold
-        if (minWrittenTs < preWriteMaxTs) {
-          generateSessionIndex(db, sessionGapThreshold)
-        } else {
-          generateIncrementalSessionIndex(db, sessionGapThreshold)
-        }
-      } catch {
-        /* non-fatal */
-      }
+    if (committed.commit) {
+      // Keep derived data current even if a subsequent timestamp or statistics query fails.
+      updateImportedSessionIndex(db, { mode: 'append', writtenCount: newMessageCount, minWrittenTs, preWriteMaxTs })
+      await runPostImportHook(deps.postImportHook, db, sessionId)
+      if (!metaUpdated) db.prepare('UPDATE meta SET imported_at = ?').run(Math.floor(Date.now() / 1000))
     }
 
     const sessionStats = db
@@ -811,13 +795,6 @@ export async function incrementalImport(
     const memberCountRow = db
       .prepare(`SELECT COUNT(*) as count FROM member WHERE COALESCE(account_name, '') != ?`)
       .get(SYSTEM_MEMBER_NAME) as { count: number }
-
-    // Post-import hook (e.g. overview cache)
-    try {
-      await deps.postImportHook?.(db, sessionId)
-    } catch {
-      /* non-fatal */
-    }
 
     committed.session = {
       totalCount: sessionStats.totalCount,

@@ -14,9 +14,6 @@ import {
   CHAT_DB_SCHEMA,
   CURRENT_SCHEMA_VERSION,
   getSchemaVersion,
-  generateSessionIndex,
-  generateIncrementalSessionIndex,
-  getSessionIndexStats,
   type MessageDedupState,
 } from '@openchatlab/core'
 import type { DatabaseAdapter } from '@openchatlab/core'
@@ -24,7 +21,14 @@ import type { DatabaseManager } from '../database-manager'
 import { writeParseResultToDb } from '../import'
 import { runImportWrite } from './import-service'
 import { appLogger } from '../logging/app-logger'
-import { removeFailedImport, type ImportWriteFailure, type ImportCommit } from '../import/write-outcome'
+import { updateImportedSessionIndex } from './session-index-service'
+import {
+  runPostImportHook,
+  type PostImportHook,
+  removeFailedImport,
+  type ImportWriteFailure,
+  type ImportCommit,
+} from '../import/write-outcome'
 import { isValidImportSessionId } from '../import/session-id'
 import { invalidateMemberMutationCaches } from './member-service'
 
@@ -107,6 +111,7 @@ export interface PushImportExecutionDeps {
   getDbPath(sessionId: string): string
   openDatabase(sessionId: string, options: { readonly?: boolean; create?: boolean }): DatabaseAdapter
   deleteDatabase(sessionId: string): void
+  postImportHook?: PostImportHook
 }
 
 export type PushImportAnalysisExecutionDeps = Pick<PushImportExecutionDeps, 'getDbPath' | 'openDatabase'>
@@ -406,11 +411,7 @@ function fullImport(
     }))
   )
 
-  try {
-    generateSessionIndex(db)
-  } catch {
-    /* non-fatal */
-  }
+  updateImportedSessionIndex(db, { mode: 'create' })
 
   return { writtenCount: stats.messageCount, duplicateCount }
 }
@@ -489,20 +490,7 @@ function writeIncrementalImport(db: DatabaseAdapter, payload: PushImportPayload)
     minWrittenTs,
   } = writeMessages(db, payload.messages!, dedupState)
 
-  if (writtenCount > 0) {
-    try {
-      const sessionGapThreshold = getSessionIndexStats(db).gapThreshold
-      // Use minWrittenTs (not payload min) to avoid false-positive backfill detection
-      // when overlap duplicates in the batch have older timestamps than written rows.
-      if (minWrittenTs < preWriteMaxTs) {
-        generateSessionIndex(db, sessionGapThreshold)
-      } else {
-        generateIncrementalSessionIndex(db, sessionGapThreshold)
-      }
-    } catch {
-      /* non-fatal */
-    }
-  }
+  updateImportedSessionIndex(db, { mode: 'append', writtenCount, minWrittenTs, preWriteMaxTs })
 
   if (!metaUpdated && (writtenCount || membersAdded || autoCreatedMembersAdded || membersUpdated)) {
     db.prepare('UPDATE meta SET imported_at = ?').run(Math.floor(Date.now() / 1000))
@@ -589,24 +577,19 @@ export async function pushImport(
 ): Promise<PushImportOutcome> {
   return runImportWrite<PushImportOutcome>(
     dbManager,
-    async () => {
-      const outcome = await executePushImportUnlocked(
+    () =>
+      executePushImportUnlocked(
         {
           getDbPath: (id) => dbManager.getDbPath(id),
           openDatabase: (id, options) => dbManager.openRawSessionDatabase(id, options),
+          postImportHook: (_db, id) => invalidateMemberMutationCaches(id, dbManager.getCacheDir()),
           deleteDatabase: (id) => {
             dbManager.deleteSessionDatabaseFiles(id)
           },
         },
         sessionId,
         payload
-      )
-      const updates = outcome.ok ? outcome.result.updates : outcome.changes?.updates
-      if (updates && (updates.membersAdded || updates.membersUpdated)) {
-        invalidateMemberMutationCaches(sessionId, dbManager.getCacheDir())
-      }
-      return outcome
-    },
+      ),
     () => ({ ok: false, reason: 'import_in_progress', message: 'Another import is already in progress' })
   )
 }
@@ -641,6 +624,7 @@ export async function executePushImportUnlocked(
       created = true
       try {
         const { writtenCount, duplicateCount } = fullImport(db, payload.meta!, payload.members ?? [], payload.messages!)
+        await runPostImportHook(deps.postImportHook, db, sessionId)
         const session = queryStats(db)
         // Every non-system member in a new database was inserted by this request,
         // including senders that were omitted from the submitted members array.
@@ -674,6 +658,7 @@ export async function executePushImportUnlocked(
         batch: { receivedCount: payload.messages!.length, writtenCount, duplicateCount },
         updates: { metaUpdated, membersAdded, membersUpdated },
       }
+      if (commit) await runPostImportHook(deps.postImportHook, db, sessionId)
       const session = queryStats(db)
       const outcome: PushImportOutcome = {
         ok: true,

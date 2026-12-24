@@ -16,8 +16,7 @@ import {
   createMessageDedupState,
   normalizeImportContent,
   registerMessageAndCheckDuplicate,
-  generateSessionIndex as generateCoreSessionIndex,
-  normalizeSessionGapThreshold,
+  type generateSessionIndex as generateCoreSessionIndex,
   type DedupMessage,
   type MessageDedupState,
 } from '@openchatlab/core'
@@ -36,7 +35,14 @@ import {
 } from '@openchatlab/parser'
 import * as fs from 'fs'
 import { performance } from 'node:perf_hooks'
-import { removeFailedImport, type ImportCommit, type ImportWriteFailure } from './write-outcome'
+import { updateImportedSessionIndex } from '../services/session-index-service'
+import {
+  runPostImportHook,
+  type PostImportHook,
+  removeFailedImport,
+  type ImportCommit,
+  type ImportWriteFailure,
+} from './write-outcome'
 import { TempDbWriter } from '../merger/temp-db'
 import { MessageBatchInserter, type MessageInsertRow } from './message-batch-inserter'
 import { normalizeSystemMemberName, shouldPreserveFallbackMultiplicity } from './file-import-policy'
@@ -124,7 +130,7 @@ export interface StreamImportDeps {
   /** Optional perf/diagnostic logger */
   logger?: ImportLogger
   /** Optional hook after import completes (e.g. write overview cache) */
-  postImportHook?: (db: DatabaseAdapter, sessionId: string) => void | Promise<void>
+  postImportHook?: PostImportHook
   /** Generate a session ID. Defaults to timestamp + random. */
   generateSessionId?: () => string
   /** Session gap threshold used by the single post-import session-index build. */
@@ -802,31 +808,23 @@ async function streamImportSingle(
 
     // Build session index (segment / message_context tables)
     const sessionIndexStartedAt = now()
-    const sessionGapThreshold = normalizeSessionGapThreshold(deps.sessionGapThreshold)
-    try {
-      const generateSessionIndex = deps.generateSessionIndex ?? generateCoreSessionIndex
-      generateSessionIndex(db, sessionGapThreshold)
-      logger?.perfDetail(`[SessionIndex] Built with gap threshold ${sessionGapThreshold}s`)
+    if (
+      updateImportedSessionIndex(db, {
+        mode: 'create',
+        gapThreshold: deps.sessionGapThreshold,
+        generate: deps.generateSessionIndex,
+      })
+    ) {
       logger?.perf('Session index built', totalMessageCount)
-    } catch (error) {
-      logger?.error('Session index build failed (non-fatal)', error instanceof Error ? error : undefined)
-    } finally {
-      timings.sessionIndexMs = elapsedMs(sessionIndexStartedAt, now)
-      sampleRss()
     }
+    timings.sessionIndexMs = elapsedMs(sessionIndexStartedAt, now)
+    sampleRss()
 
-    // Post-import hook (e.g. overview cache)
     if (deps.postImportHook) {
       const postImportHookStartedAt = now()
-      try {
-        await deps.postImportHook(db, sessionId)
-        logger?.perf('Post-import hook done', totalMessageCount)
-      } catch {
-        /* non-fatal */
-      } finally {
-        timings.postImportHookMs = elapsedMs(postImportHookStartedAt, now)
-        sampleRss()
-      }
+      await runPostImportHook(deps.postImportHook, db, sessionId)
+      timings.postImportHookMs = elapsedMs(postImportHookStartedAt, now)
+      sampleRss()
     }
 
     logger?.perfDetail(
