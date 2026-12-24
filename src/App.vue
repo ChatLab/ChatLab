@@ -162,6 +162,20 @@ async function redirectFromHiddenInsightPageSafely(): Promise<void> {
   }
 }
 
+function listenForPullResults() {
+  const stopPulls = apiServerStore.listenPullResult()
+  if (!IS_ELECTRON) return stopPulls
+  const stopImports = window.apiServerApi.onImportCompleted((source) => {
+    // A pull wakes the shared result poller. External API writes do not identify the target.
+    if (source === 'pull') void apiServerStore.checkPullResults()
+    else void sessionStore.refreshSessionData(null)
+  })
+  return () => {
+    stopImports()
+    stopPulls()
+  }
+}
+
 async function initializeApp() {
   if (initInProgress || isRuntimeReady.value) return
   initInProgress = true
@@ -230,7 +244,7 @@ async function initializeApp() {
             },
           },
         ],
-        listenForPullResults: () => apiServerStore.listenPullResult(),
+        listenForPullResults,
       })
       // 401 会先切换到登录页；不要把这次未认证尝试标记为就绪，登录后由 route watcher 完整重试。
       if (result.deferred) return
@@ -270,7 +284,7 @@ async function initializeApp() {
         await sessionStore.loadSessions()
         markStartupPhase('sessions-settled')
       },
-      listenForPullResults: () => apiServerStore.listenPullResult(),
+      listenForPullResults,
     })
     unlistenPullResult ??= result.stopListeningForPullResults
     markStartupPhase('runtime-ready')

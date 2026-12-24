@@ -38,9 +38,9 @@ export function registerChatHandlers(ctx: IpcContext): void {
   }
 
   const finishAutoImport = (result: Awaited<ReturnType<typeof worker.autoImport>>) => {
-    if (result.success) {
-      if (result.importMode === 'incremental') win.webContents.send('api:importCompleted')
-    } else {
+    // Local imports return their final targets to the caller. A second unscoped signal
+    // would also invalidate unrelated chats and can arrive before the final results.
+    if (!result.success) {
       win.webContents.send('chat:importProgress', { stage: 'error', progress: 0, message: result.error })
     }
     return result
@@ -252,9 +252,6 @@ export function registerChatHandlers(ctx: IpcContext): void {
           },
           options
         )
-        if (results.some((result) => result.status === 'success')) {
-          win.webContents.send('api:importCompleted')
-        }
         return results
       } catch (error) {
         appLogger.error('import-batch', 'Desktop batch import failed', error)
@@ -296,12 +293,6 @@ export function registerChatHandlers(ctx: IpcContext): void {
           message: progress.message,
         })
       })
-
-      if (result.success) {
-        // 分析缓存按 DB 文件版本自动失效，无需手动清理
-        // 通知渲染进程刷新会话列表（与 API 路由的 notifySessionListChanged 保持一致）
-        win.webContents.send('api:importCompleted')
-      }
 
       return result
     } catch (error) {
