@@ -1,20 +1,21 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import AIChatComposer from './AIChatComposer.vue'
 import SlashCommandMenu from './SlashCommandMenu.vue'
 import { useSkillStore, type SkillSummary } from '@/stores/skill'
 import { useSessionStore } from '@/stores/session'
 import type { MentionedMemberContext } from '@/composables/useAIChat'
+import { snapshotInput, snapshotSkill, type ChatDraft, type EditorNode } from '@/stores/aiChatDraft'
 import type { MemberWithStats } from '@/types/analysis'
 import { useDataService } from '@/services'
 import type { AIEntityRef, ContactListItem, ContactsResponse } from '@openchatlab/shared-types'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const props = withDefaults(
   defineProps<{
+    draft: ChatDraft
     sessionId?: string
     disabled?: boolean
     status?: 'ready' | 'submitted' | 'streaming' | 'error'
@@ -35,14 +36,7 @@ const props = withDefaults(
 )
 
 const emit = defineEmits<{
-  send: [
-    payload: {
-      content: string
-      mentionedMembers: MentionedMemberContext[]
-      entityRefs: AIEntityRef[]
-      onAccepted: () => void
-    },
-  ]
+  send: [payload: ReturnType<typeof snapshotInput>]
   stop: []
   manageSkills: []
   skillActivated: [skill: SkillSummary]
@@ -70,15 +64,26 @@ type MentionTab = 'contact' | 'group'
 
 const skillStore = useSkillStore()
 const sessionStore = useSessionStore()
-const { compatibleSkills, activeSkill, activeSkillId, isLoaded } = storeToRefs(skillStore)
+const draft = computed(() => props.draft)
+const compatibleSkills = computed(() =>
+  props.skillsEnabled && props.mentionScope === 'session'
+    ? skillStore.getAvailableSkills(props.chatType, locale.value)
+    : []
+)
+const activeSkill = computed(() => compatibleSkills.value.find((skill) => skill.id === draft.value.skillId))
+const activeSkillId = computed(() => activeSkill.value?.id)
 
 const rootRef = ref<HTMLElement | null>(null)
 const composerRef = ref<InstanceType<typeof AIChatComposer> | null>(null)
-const inputValue = ref('')
+const inputValue = computed({
+  get: () => draft.value.text,
+  set: (text: string) => {
+    draft.value.text = text
+  },
+})
 const mentionMembers = ref<MemberWithStats[]>([])
 const globalMentionCandidates = ref<MentionCandidate[]>([])
 const mentionRegistry = new Map<string, MentionCandidate>()
-const selectedMentionIds = ref<string[]>([])
 const mentionSearchTerm = ref('')
 const mentionTab = ref<MentionTab>('contact')
 const showSlashMenu = ref(false)
@@ -354,16 +359,16 @@ function updateSlashState(value: string) {
 }
 
 function clearActiveSkill() {
-  skillStore.activateSkill(null)
+  draft.value.skillId = null
   nextTick(focusEditor)
 }
 
 function openSkillSelector() {
   if (props.disabled || !props.skillsEnabled) return
-  if (activeSkillId.value) skillStore.activateSkill(null)
+  if (activeSkillId.value) draft.value.skillId = null
 
   dismissedSlashValue.value = null
-  inputValue.value = '/'
+  setDraftText('/')
   nextTick(focusEditor)
 }
 
@@ -371,24 +376,23 @@ function fillInput(content: string) {
   if (props.disabled) return
 
   dismissedSlashValue.value = null
-  inputValue.value = content
+  setDraftText(content)
   nextTick(focusEditor)
 }
 
-function clearDraft() {
-  inputValue.value = ''
-  selectedMentionIds.value = []
-  mentionSearchTerm.value = ''
-  dismissedSlashValue.value = null
-  resetSlashState()
-
-  if (props.skillsEnabled && activeSkillId.value) {
-    skillStore.activateSkill(null)
-  }
+function setDraftText(text: string) {
+  inputValue.value = text
+  draft.value.mentions = []
+  draft.value.document = undefined
 }
 
-function handleMentionsChange(ids: string[]) {
-  selectedMentionIds.value = ids
+function handleMentionsChange(ids: string[], document: EditorNode) {
+  const current = draft.value
+  current.document = document
+  current.mentions = ids.flatMap((id) => {
+    const mention = mentionRegistry.get(id) ?? current.mentions.find((item) => item.key === id)
+    return mention ? [{ key: id, mentionedMember: mention.mentionedMember, entityRef: mention.entityRef }] : []
+  })
 }
 
 function handleMentionSearchTerm(value: string) {
@@ -398,49 +402,19 @@ function handleMentionSearchTerm(value: string) {
 
 function handleSubmit() {
   if (!canSubmit.value) return
+  emit('send', snapshotInput(draft.value, activeSkill.value))
+}
 
-  const content = inputValue.value.trim()
-  const submittedMentionIds = [...selectedMentionIds.value]
-  const candidates = submittedMentionIds.flatMap((id) => {
-    const candidate = mentionRegistry.get(id)
-    return candidate ? [candidate] : []
-  })
-  const submittedSkillId = props.skillsEnabled ? activeSkillId.value : null
-
-  const onAccepted = () => {
-    const mentionsUnchanged =
-      selectedMentionIds.value.length === submittedMentionIds.length &&
-      selectedMentionIds.value.every((id, index) => id === submittedMentionIds[index])
-    if (inputValue.value.trim() !== content || !mentionsUnchanged) return
-
-    inputValue.value = ''
-    selectedMentionIds.value = []
-    mentionSearchTerm.value = ''
-    dismissedSlashValue.value = null
-
-    if (submittedSkillId && activeSkillId.value === submittedSkillId) {
-      skillStore.activateSkill(null)
-    }
-  }
-
-  emit('send', {
-    content,
-    mentionedMembers: candidates.flatMap((candidate) =>
-      candidate.mentionedMember
-        ? [{ ...candidate.mentionedMember, aliases: [...candidate.mentionedMember.aliases] }]
-        : []
-    ),
-    entityRefs: candidates.flatMap((candidate) => (candidate.entityRef ? [{ ...candidate.entityRef }] : [])),
-    onAccepted,
-  })
+function selectedSkillOptions() {
+  return snapshotSkill(draft.value, activeSkill.value)
 }
 
 function handleSelectSkill(skill: SkillSummary) {
   if (props.disabled) return
 
-  skillStore.activateSkill(skill.id)
+  draft.value.skillId = skill.id
   emit('skillActivated', skill)
-  inputValue.value = ''
+  setDraftText('')
   dismissedSlashValue.value = null
   resetSlashState()
   nextTick(focusEditor)
@@ -523,12 +497,19 @@ watch(
 )
 
 watch(
-  () => [props.chatType, props.skillsEnabled] as const,
-  ([chatType, skillsEnabled]) => {
-    if (skillsEnabled) skillStore.setFilterContext(chatType)
+  [draft, compatibleSkills, () => skillStore.isLoaded],
+  ([current, skills, loaded]) => {
+    if (loaded && current.skillId && !skills.some((skill) => skill.id === current.skillId)) current.skillId = null
   },
   { immediate: true }
 )
+
+watch(draft, () => {
+  mentionSearchTerm.value = ''
+  dismissedSlashValue.value = null
+  isComposing.value = false
+  resetSlashState()
+})
 
 watch(
   () => props.disabled,
@@ -540,7 +521,6 @@ watch(
 watch(
   () => [props.sessionId, props.mentionScope] as const,
   () => {
-    selectedMentionIds.value = []
     mentionSearchTerm.value = ''
     void loadMentionMembers()
     stopGlobalMentionPolling()
@@ -557,10 +537,8 @@ watch(
 )
 
 onMounted(async () => {
-  if (props.skillsEnabled && !isLoaded.value) {
-    await skillStore.loadSkills()
-  }
   document.addEventListener('mousedown', handleDocumentMouseDown)
+  if (props.skillsEnabled && !skillStore.isLoaded) await skillStore.loadSkills()
 })
 
 onBeforeUnmount(() => {
@@ -571,7 +549,7 @@ onBeforeUnmount(() => {
 })
 
 defineExpose({
-  clearDraft,
+  selectedSkillOptions,
   fillInput,
   openSkillSelector,
 })
@@ -593,8 +571,10 @@ defineExpose({
       />
 
       <AIChatComposer
+        :key="draft.key"
         ref="composerRef"
         v-model="inputValue"
+        :initial-document="draft.document"
         :disabled="props.disabled"
         :status="props.status"
         :placeholder="inputPlaceholder"

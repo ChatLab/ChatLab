@@ -4,9 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { createPinia, setActivePinia } from 'pinia'
-import { ref } from 'vue'
 import { AIChatManager } from '../../packages/node-runtime/src/ai/chats'
-import type { AgentStreamChunk } from '@/services/ai-stream/types'
+import type { AgentStreamChunk, AgentStreamParams } from '@/services/ai-stream/types'
 
 test('generated turns keep the correct history, usage and save outcome', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'chatlab-truncated-edit-'))
@@ -15,7 +14,12 @@ test('generated turns keep the correct history, usage and save outcome', async (
   let events: AgentStreamChunk[] = []
   let onStream: ((id: string) => Promise<void>) | undefined
   let nextHistory: ReturnType<AIChatManager['getHistoryForAgent']> = []
+  let request: AgentStreamParams
+  let memoryLink: unknown
   const aiService = {
+    linkAIMemorySources: async (input: unknown) => {
+      memoryLink = input
+    },
     getAIChat: async (id: string) => manager.getAIChat(id),
     getMessages: async (id: string) => manager.getMessages(id),
     getAIChatTokenUsage: async (id: string) => manager.getAIChatTokenUsage(id),
@@ -25,7 +29,7 @@ test('generated turns keep the correct history, usage and save outcome', async (
   }
   try {
     await t.mock.module('@/stores/session', {
-      namedExports: { useSessionStore: () => ({ getSessionById: () => null }) },
+      namedExports: { useSessionStore: () => ({ getSessionById: (id: string) => ({ ownerId: id + '-owner' }) }) },
     })
     await t.mock.module('@/stores/settings', {
       namedExports: {
@@ -43,24 +47,13 @@ test('generated turns keep the correct history, usage and save outcome', async (
         }),
       },
     })
-    await t.mock.module('@/stores/assistant', {
-      namedExports: {
-        useAssistantStore: () => ({
-          isLoaded: true,
-          loadAssistants: async () => undefined,
-          selectAssistant: () => undefined,
-          clearSelection: () => undefined,
-        }),
-      },
-    })
-    await t.mock.module('@/stores/skill', {
-      namedExports: { useSkillStore: () => ({ activeSkillId: null, activeSkill: ref(null) }) },
-    })
     await t.mock.module('@/stores/llm', { namedExports: { useLLMStore: () => ({}) } })
     await t.mock.module('@/services', {
       namedExports: {
         useAIService: () => aiService,
-        useDataService: () => ({}),
+        useDataService: () => ({
+          getMembers: async (id: string) => [{ platformId: id + '-owner', accountName: 'Owner', aliases: [] }],
+        }),
         useLLMService: () => ({ hasConfig: async () => true }),
       },
     })
@@ -69,11 +62,12 @@ test('generated turns keep the correct history, usage and save outcome', async (
     await t.mock.module('@/services/utils/sse', {
       namedExports: {
         fetchSSE: async (options: {
-          body: { aiChatId: string }
+          body: AgentStreamParams & { aiChatId: string }
           onEvent: (event: { event: string; data: string }) => void
         }) => {
+          request = options.body
           await onStream?.(options.body.aiChatId)
-          nextHistory = manager.getHistoryForAgent(options.body.aiChatId)
+          nextHistory = manager.getHistoryForAgent(options.body.aiChatId, undefined, options.body.historyLeafMessageId)
           for (const event of events) options.onEvent({ event: event.type, data: JSON.stringify(event) })
         },
       },
@@ -148,6 +142,141 @@ test('generated turns keep the correct history, usage and save outcome', async (
         )
       })
     }
+
+    for (const action of ['send', 'edit']) {
+      await t.test(action + ' preserves the same ordered skill, plan, tool, chart and evidence blocks', async () => {
+        const { store, state, chatKey, a, original } = openFixture()
+        await store.loadAIChat(chatKey, a.id)
+        const skill = { id: 'chart_runtime', name: 'Chart Assistant' }
+        const toolName = 'retrieve_chat_evidence'
+        events = [
+          { type: 'plan_delta', planDelta: 'checking' },
+          {
+            type: 'plan',
+            plan: {
+              type: 'plan',
+              version: 1,
+              status: 'created',
+              plan: {
+                version: 1,
+                title: 'Check',
+                route: 'planned_execution',
+                intent: 'evidence',
+                steps: [],
+                successCriteria: [],
+              },
+            },
+          },
+          { type: 'think', content: 'Looking' },
+          { type: 'content', content: 'First' },
+          { type: 'tool_start', toolName, toolCallId: 'left' },
+          { type: 'tool_start', toolName, toolCallId: 'right' },
+          { type: 'tool_update', toolName, toolCallId: 'left', toolProgress: { phase: 'searching' } },
+          { type: 'tool_result', toolName, toolCallId: 'right', toolIsError: true, toolResult: 'No result' },
+          {
+            type: 'tool_result',
+            toolName,
+            toolCallId: 'left',
+            toolResult: { details: { evidence: { version: 1, query: 'topic', groups: [] } } },
+          },
+          { type: 'turn_end', hadToolCalls: true },
+          { type: 'tool_start', toolName: 'render_chart', toolCallId: 'chart' },
+          {
+            type: 'tool_result',
+            toolName: 'render_chart',
+            toolCallId: 'chart',
+            toolResult: {
+              details: { chart: { version: 1, spec: { type: 'line' }, dataset: { columns: [], rows: [] } } },
+            },
+          },
+          { type: 'content', content: ' answer' },
+          { type: 'turn_end', hadToolCalls: false },
+          { type: 'done', isFinished: true, usage },
+        ]
+        const pending =
+          action === 'send'
+            ? store.sendMessage(chatKey, 'Question', { skill })
+            : store.editMessageAndRegenerate(chatKey, original.userMessage.id, 'Question', { skill })
+        skill.id = 'later'
+        assert.deepEqual(await pending, { success: true })
+        assert.equal(request.assistantId, 'general_cn')
+        assert.equal(request.skillId, 'chart_runtime')
+        assert.equal(request.enableAutoSkill, undefined)
+        assert.equal(request.chartAutoMode, undefined)
+        assert.equal(request.historyLeafMessageId, action === 'edit' ? null : undefined)
+        assert.equal(request.ownerInfo?.displayName, 'Owner')
+        assert.equal(state.sessionTokenUsage.totalTokens, usage.totalTokens)
+        const blocks = state.messages.at(-1)!.contentBlocks!
+        assert.deepEqual(
+          blocks.map((b) => b.type),
+          ['skill', 'plan', 'think', 'text', 'tool', 'tool', 'evidence', 'chart', 'text']
+        )
+        assert.deepEqual(
+          blocks.filter((b) => b.type === 'tool').map((b) => [b.tool.toolCallId, b.tool.status]),
+          [
+            ['left', 'done'],
+            ['right', 'error'],
+          ]
+        )
+        assert.equal(blocks.find((b) => b.type === 'plan')?.status, 'done')
+        assert.deepEqual(manager.getMessages(a.id).at(-1)?.contentBlocks, JSON.parse(JSON.stringify(blocks)))
+        assert.equal(manager.getMessages(a.id).at(-1)?.content, 'First answer')
+        events = [{ type: 'content', content: 'Next' }, { type: 'done' }]
+        await store.sendMessage(chatKey, 'Continue')
+        assert.equal(nextHistory.at(-1)?.content, 'First answer')
+        assert.equal(request.skillId, undefined)
+        assert.equal(request.enableAutoSkill, true)
+      })
+    }
+
+    await t.test(
+      'global analysis keeps its own default, references and memory links without using session skills',
+      async () => {
+        const { store, state, chatKey } = openFixture()
+        store.startNewAIChat(chatKey, { assistantId: 'custom' })
+        const global = store.ensureGlobalState('en-US')
+        const chat = manager.createGlobalAIChat('Global', 'general_en')
+        await store.loadAIChat(global.chatKey, chat.id)
+        const entityRefs = [{ type: 'contact' as const, contactKey: 'contact-1', displayName: 'Jo' }]
+        events = [
+          { type: 'memory_change', memoryId: 'preference', provenanceToken: 'test' },
+          { type: 'tool_start', toolName: 'search_messages', toolCallId: 'cross' },
+          {
+            type: 'tool_result',
+            toolName: 'search_messages',
+            toolCallId: 'cross',
+            toolResult: { details: { crossChatEvidence: { version: 1, query: 'Jo', sources: [], coverage: {} } } },
+          },
+          { type: 'content', content: 'Answer' },
+          { type: 'done', usage },
+        ]
+        const result = await store.sendMessage(global.chatKey, 'Find @Jo', {
+          entityRefs,
+          skill: { id: 'local', name: 'Local' },
+        })
+        assert.ok(result.success)
+        assert.equal(request.assistantId, 'general_en')
+        assert.equal(request.sessionId, undefined)
+        assert.equal(request.ownerInfo, undefined)
+        assert.equal(request.skillId, undefined)
+        assert.equal(request.enableAutoSkill, undefined)
+        assert.deepEqual(request.entityRefs, entityRefs)
+        const [user, answer] = manager.getMessages(chat.id)
+        assert.deepEqual(user.entityRefs, entityRefs)
+        assert.deepEqual(
+          global.state.messages.at(-1)?.contentBlocks?.map((b) => b.type),
+          ['tool', 'cross_chat_evidence', 'text']
+        )
+        assert.deepEqual(memoryLink, {
+          aiChatId: chat.id,
+          userMessageId: user.id,
+          assistantMessageId: answer.id,
+          memoryIds: ['preference'],
+          provenanceToken: 'test',
+        })
+        assert.equal(state.selectedAssistantId, 'custom')
+      }
+    )
 
     for (const failure of ['rejected', 'lost response', 'usage', 'unconfirmed']) {
       await t.test('edit with ' + failure, async (t) => {

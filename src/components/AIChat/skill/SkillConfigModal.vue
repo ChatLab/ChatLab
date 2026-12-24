@@ -3,7 +3,7 @@ import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useSkillStore } from '@/stores/skill'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const props = defineProps<{
   open: boolean
@@ -48,7 +48,7 @@ watch(
     isCreateMode.value = false
     isLoading.value = true
     try {
-      const config = await skillStore.getSkillConfig(id)
+      const config = await skillStore.getSkillConfig(id, locale.value)
       if (config) {
         const frontmatter = [
           '---',

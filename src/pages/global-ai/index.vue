@@ -3,7 +3,6 @@ import { computed, nextTick, onMounted, onUnmounted, ref, toRef, watch } from 'v
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import type { AIEntityRef } from '@openchatlab/shared-types'
-import { getDefaultGeneralAssistantId } from '@openchatlab/shared-types'
 import ConversationList from '@/components/AIChat/chat/ConversationList.vue'
 import ChatHeaderActions from '@/components/AIChat/chat/ChatHeaderActions.vue'
 import ChatMessage from '@/components/AIChat/chat/ChatMessage.vue'
@@ -31,12 +30,12 @@ const aiChatStore = useAIChatStore()
 const aiService = useAIService()
 const { chatKey, state } = aiChatStore.ensureGlobalState(locale.value)
 const messages = toRef(state, 'messages')
+const scopeBusy = computed(() => aiChatStore.isScopeBusy(chatKey))
 const isAIThinking = computed(() => aiChatStore.isDisplayedChatGenerating(chatKey))
 const currentAIChatId = toRef(state, 'currentAIChatId')
 const conversations = ref<AIChat[]>([])
 const conversationsLoading = ref(false)
 const initializing = ref(true)
-const chatInputRef = ref<{ clearDraft: () => void } | null>(null)
 let isUnmounted = false
 let conversationSelectionRequestId = 0
 let contextEstimateRequestId = 0
@@ -141,7 +140,6 @@ async function handleViewMemorySource(payload: { aiChatId: string; messageId: st
 function startNewConversation(): void {
   conversationSelectionRequestId++
   if (!aiChatStore.startNewAIChat(chatKey)) return
-  chatInputRef.value?.clearDraft()
   initializing.value = false
   void syncAIChatIdToRoute(null)
 }
@@ -206,10 +204,8 @@ watch(
   currentAIChatId,
   async (aiChatId) => {
     const requestId = ++contextEstimateRequestId
-    if (!aiChatId) {
-      estimatedContextTokens.value = 0
-      return
-    }
+    estimatedContextTokens.value = 0
+    if (!aiChatId) return
     try {
       const result = await aiService.estimateContextTokens(aiChatId)
       if (requestId !== contextEstimateRequestId || currentAIChatId.value !== aiChatId) return
@@ -226,7 +222,7 @@ watch(
   () => route.query.aiChatId,
   (value) => {
     const aiChatId = typeof value === 'string' ? value : null
-    if (initializing.value || state.isAIThinking) return
+    if (initializing.value || scopeBusy.value) return
     if (!aiChatId) {
       if (currentAIChatId.value) aiChatStore.startNewAIChat(chatKey)
       return
@@ -236,11 +232,10 @@ watch(
 )
 
 onMounted(async () => {
-  aiChatStore.selectAssistantForSession(chatKey, getDefaultGeneralAssistantId(locale.value))
-  await loadConversations()
-  if (!isGlobalPageActive()) return
-
   const currentSelectionRequest = ++conversationSelectionRequestId
+  await loadConversations()
+  if (currentSelectionRequest !== conversationSelectionRequestId || !isGlobalPageActive()) return
+
   const preferredAIChatId = typeof route.query.aiChatId === 'string' ? route.query.aiChatId : null
   let restored = preferredAIChatId ? await aiChatStore.loadAIChat(chatKey, preferredAIChatId) : isAIThinking.value
   if (currentSelectionRequest !== conversationSelectionRequestId || !isGlobalPageActive()) return
@@ -250,7 +245,7 @@ onMounted(async () => {
     restored = await aiChatStore.loadAIChat(chatKey, latestAIChatId)
     if (currentSelectionRequest !== conversationSelectionRequestId || !isGlobalPageActive()) return
   }
-  if (!restored) {
+  if (!restored && currentAIChatId.value && !aiChatStore.focusAIChat(chatKey, null)) {
     aiChatStore.startNewAIChat(chatKey)
   }
   if (!isGlobalPageActive()) return
@@ -306,7 +301,7 @@ onUnmounted(() => {
           :active-id="currentAIChatId"
           :conversations="conversations"
           :loading="conversationsLoading"
-          :disabled="state.isAIThinking"
+          :disabled="scopeBusy"
           @select="selectConversation"
           @create="startNewConversation"
           @rename="renameConversation"
@@ -408,9 +403,9 @@ onUnmounted(() => {
               class="relative mx-auto max-w-3xl overflow-visible rounded-2xl bg-white shadow-[0_2px_14px_rgba(0,0,0,0.04)] ring-1 ring-gray-200/60 transition-all focus-within:ring-primary-500/40 focus-within:shadow-[0_4px_20px_rgba(0,0,0,0.08)] dark:bg-page-dark dark:ring-white/5"
             >
               <AIChatInput
-                ref="chatInputRef"
+                :draft="state.inputDraft"
                 embedded
-                :disabled="state.isAIThinking"
+                :disabled="scopeBusy"
                 :status="isAIThinking ? 'streaming' : 'ready'"
                 mention-scope="global"
                 :skills-enabled="false"

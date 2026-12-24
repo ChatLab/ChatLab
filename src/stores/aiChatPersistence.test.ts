@@ -3,7 +3,6 @@ import test from 'node:test'
 import type { AgentStreamChunk } from '@/services/ai-stream/types'
 import type { AIAdapter } from '@/services/ai/types'
 import { createPinia, setActivePinia } from 'pinia'
-import { ref } from 'vue'
 
 test('uses atomic persistence operations for new and edited turns', async (t) => {
   let messagePairWrites = 0
@@ -146,19 +145,6 @@ test('uses atomic persistence operations for new and edited turns', async (t) =>
         }),
       },
     }),
-    t.mock.module('@/stores/assistant', {
-      namedExports: {
-        useAssistantStore: () => ({
-          isLoaded: true,
-          loadAssistants: async () => undefined,
-          selectAssistant: () => undefined,
-          clearSelection: () => undefined,
-        }),
-      },
-    }),
-    t.mock.module('@/stores/skill', {
-      namedExports: { useSkillStore: () => ({ activeSkillId: null, activeSkill: ref(null) }) },
-    }),
     t.mock.module('@/stores/llm', {
       namedExports: { useLLMStore: () => ({}) },
     }),
@@ -210,7 +196,6 @@ test('uses atomic persistence operations for new and edited turns', async (t) =>
     chatType: 'private',
     locale: 'zh-CN',
   })
-  store.selectAssistantForSession(chatKey, 'general_cn')
 
   const result = await store.sendMessage(chatKey, 'atomic question')
 
@@ -254,7 +239,6 @@ test('uses atomic persistence operations for new and edited turns', async (t) =>
     chatType: 'private',
     locale: 'zh-CN',
   })
-  store.selectAssistantForSession(compressionChatKey, 'general_cn')
 
   const compressedResult = await store.sendMessage(compressionChatKey, 'compressed question')
 

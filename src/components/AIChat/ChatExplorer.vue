@@ -22,12 +22,11 @@ import PresetQuestions from './input/PresetQuestions.vue'
 import { usePromptStore } from '@/stores/prompt'
 import { useSettingsStore } from '@/stores/settings'
 import { useAssistantStore } from '@/stores/assistant'
-import { useSkillStore } from '@/stores/skill'
 import { useChatScroll } from './composables/useChatScroll'
 import { useProgressiveChatHistory } from './composables/useProgressiveChatHistory'
 import { useChatModals } from './composables/useChatModals'
 import { groupMessagesToQAPairs } from './utils/chatMessages'
-import type { MentionedMemberContext } from '@/composables/useAIChat'
+import type { SendMessageOptions } from '@/composables/useAIChat'
 import type { AssistantUpgradeInfo } from '@openchatlab/shared-types'
 
 const { t } = useI18n()
@@ -36,7 +35,7 @@ const router = useRouter()
 const toast = useToast()
 const settingsStore = useSettingsStore()
 const assistantStore = useAssistantStore()
-const skillStore = useSkillStore()
+if (!assistantStore.isLoaded) void assistantStore.loadAssistants()
 
 // Props
 const props = defineProps<{
@@ -51,6 +50,7 @@ const initialAIChatId = typeof route.query.aiChatId === 'string' ? route.query.a
 // 使用 AI 对话 Composable
 const {
   initialization,
+  inputDraft,
   messages,
   scopeBusy,
   editNotice,
@@ -65,13 +65,12 @@ const {
   loadAIChat,
   startNewAIChat,
   stopGeneration,
-  selectAssistantForSession,
 } = useAIChat(
   props.sessionId,
   props.sessionName,
   props.timeFilter,
   props.chatType ?? 'group',
-  settingsStore.locale,
+  () => settingsStore.locale,
   initialAIChatId
 )
 
@@ -181,10 +180,10 @@ watch(
   { immediate: true }
 )
 
-// 当前选中助手的预设问题
-const currentPresetQuestions = computed(() => {
-  return assistantStore.selectedAssistant?.presetQuestions ?? []
-})
+const selectedAssistant = computed(() =>
+  assistantStore.assistants.find((assistant) => assistant.id === selectedAssistantId.value)
+)
+const currentPresetQuestions = computed(() => selectedAssistant.value?.presetQuestions ?? [])
 
 // 当前聊天类型
 const currentChatType = computed(() => props.chatType ?? 'group')
@@ -197,6 +196,7 @@ const conversationListRef = ref<InstanceType<typeof ConversationList> | null>(nu
 const chatInputRef = ref<{
   fillInput: (content: string) => void
   openSkillSelector: () => void
+  selectedSkillOptions: () => SendMessageOptions
 } | null>(null)
 const assistantUpgradeInfo = ref<AssistantUpgradeInfo | null>(null)
 const assistantUpgradeModalVisible = ref(false)
@@ -248,7 +248,7 @@ defineExpose({
 })
 
 const welcomeInfo = computed(() => {
-  const assistant = assistantStore.selectedAssistant
+  const assistant = selectedAssistant.value
   if (!assistant) return { name: '', preview: '' }
 
   const preview = assistant.systemPrompt
@@ -276,30 +276,15 @@ function showLockedActionToast() {
 // 选择/切换助手（从内联栏或弹出面板中选择）
 function handleSwitchAssistant(id: string) {
   if (id === selectedAssistantId.value) return
-  if (!selectAssistantForSession(id)) {
-    showLockedActionToast()
-    return
-  }
-  skillStore.activateSkill(null)
-  startNewAIChat()
+  if (!startNewAIChat(id)) showLockedActionToast()
 }
 
-async function handlePresetQuestion(question: string) {
-  const targetMessages = messages.value
-  const result = await sendMessage(question)
-  if (!result.success) {
-    if (result.reason === 'error') conversationListRef.value?.refresh()
-    if (result.reason === 'busy') {
-      showRunningTaskToast()
-    }
-    return
-  }
-  if (messages.value === targetMessages) scrollToBottom(true)
-  conversationListRef.value?.refresh()
+function handlePresetQuestion(question: string) {
+  return handleSend({ content: question, ...chatInputRef.value?.selectedSkillOptions() })
 }
 
 function handleEditPresetQuestions() {
-  const id = assistantStore.selectedAssistant?.id
+  const id = selectedAssistant.value?.id
   if (!id) return
   configModalScrollToSection.value = 'presetQuestions'
   handleConfigureAssistant(id)
@@ -374,16 +359,9 @@ async function handleAssistantUpgradeConfirm(): Promise<void> {
 }
 
 // 发送消息
-async function handleSend(payload: {
-  content: string
-  mentionedMembers: MentionedMemberContext[]
-  onAccepted: () => void
-}) {
+async function handleSend({ content, ...options }: SendMessageOptions & { content: string }) {
   const targetMessages = messages.value
-  const result = await sendMessage(payload.content, {
-    mentionedMembers: payload.mentionedMembers,
-    onAccepted: payload.onAccepted,
-  })
+  const result = await sendMessage(content, options)
   if (!result.success) {
     if (result.reason === 'error') conversationListRef.value?.refresh()
     if (result.reason === 'busy') {
@@ -397,7 +375,11 @@ async function handleSend(payload: {
 
 async function handleEditMessage(payload: { messageId: string; content: string }) {
   const targetMessages = messages.value
-  const result = await editMessageAndRegenerate(payload.messageId, payload.content)
+  const result = await editMessageAndRegenerate(
+    payload.messageId,
+    payload.content,
+    chatInputRef.value?.selectedSkillOptions()
+  )
   if (!result.success) {
     if (result.reason === 'busy') {
       showRunningTaskToast()
@@ -423,8 +405,7 @@ async function handleForkAIChat(messageId: string) {
 
 // 选择对话
 async function handleSelectAIChat(convId: string) {
-  await loadAIChat(convId)
-  scrollToBottom(true)
+  if (await loadAIChat(convId)) scrollToBottom(true)
 }
 
 // 创建新对话
@@ -490,12 +471,12 @@ watch(
             <div class="flex items-center justify-end gap-1 px-3 py-1.5">
               <button
                 class="flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-200"
-                :disabled="scopeBusy || !assistantStore.selectedAssistant?.id"
-                :class="{ 'cursor-not-allowed opacity-50': scopeBusy || !assistantStore.selectedAssistant?.id }"
-                @click="handleConfigureAssistant(assistantStore.selectedAssistant!.id)"
+                :disabled="scopeBusy || !selectedAssistant?.id"
+                :class="{ 'cursor-not-allowed opacity-50': scopeBusy || !selectedAssistant?.id }"
+                @click="handleConfigureAssistant(selectedAssistant!.id)"
               >
                 <UIcon name="i-heroicons-sparkles" class="h-3.5 w-3.5" />
-                <span>{{ assistantStore.selectedAssistant?.name || t('ai.assistant.fallbackName') }}</span>
+                <span>{{ selectedAssistant?.name || t('ai.assistant.fallbackName') }}</span>
               </button>
 
               <ChatHeaderActions
@@ -539,7 +520,7 @@ watch(
                 <div v-if="showWelcomeCard && welcomeInfo.name" class="relative mb-8 w-full max-w-lg">
                   <p
                     class="cursor-pointer pr-7 text-center text-sm leading-relaxed text-gray-500 transition-colors hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300 line-clamp-2"
-                    @click="handleConfigureAssistant(assistantStore.selectedAssistant!.id)"
+                    @click="handleConfigureAssistant(selectedAssistant!.id)"
                   >
                     <UTooltip :text="t('ai.assistant.config.systemPrompt', '系统设定')" :popper="{ placement: 'top' }">
                       {{ welcomeInfo.preview }}
@@ -548,7 +529,7 @@ watch(
                   <button
                     type="button"
                     class="absolute bottom-0 right-0 rounded-md p-0.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 dark:hover:bg-gray-800 dark:hover:text-gray-200"
-                    @click.stop="handleConfigureAssistant(assistantStore.selectedAssistant!.id)"
+                    @click.stop="handleConfigureAssistant(selectedAssistant!.id)"
                   >
                     <UIcon name="i-heroicons-pencil-square" class="h-4 w-4" />
                   </button>
@@ -674,6 +655,7 @@ watch(
               >
                 <AIChatInput
                   ref="chatInputRef"
+                  :draft="inputDraft"
                   :session-id="sessionId"
                   :disabled="scopeBusy || editNotice === 'saveUnknown'"
                   :status="isAIThinking ? 'streaming' : 'ready'"

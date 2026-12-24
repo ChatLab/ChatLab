@@ -4,12 +4,7 @@ import UEditor from '@nuxt/ui/components/Editor.vue'
 import AIChatMentionMenu from './AIChatMentionMenu.vue'
 import { resolveMentionMenuKeyboardAction } from './mention-menu-keyboard'
 
-interface EditorNode {
-  type?: string
-  text?: string
-  attrs?: Record<string, unknown>
-  content?: EditorNode[]
-}
+import type { EditorNode } from '@/stores/aiChatDraft'
 
 interface MentionMenuItem {
   id: string
@@ -33,6 +28,7 @@ interface EditorInstance {
 const props = withDefaults(
   defineProps<{
     modelValue: string
+    initialDocument?: EditorNode
     disabled?: boolean
     status?: 'ready' | 'submitted' | 'streaming' | 'error'
     placeholder: string
@@ -66,7 +62,7 @@ const emit = defineEmits<{
   'update:modelValue': [value: string]
   'update:mentionSearchTerm': [value: string]
   'update:mentionTab': [value: MentionTab]
-  mentionsChange: [ids: string[]]
+  mentionsChange: [ids: string[], document: EditorNode]
   submit: []
   stop: []
   keydown: [event: KeyboardEvent]
@@ -75,8 +71,8 @@ const emit = defineEmits<{
 }>()
 
 const editorRef = ref<EditorInstance | null>(null)
-const editorDocument = ref<EditorNode>(createTextDocument(props.modelValue))
-let mentionNodeCount = 0
+const editorDocument = ref<EditorNode>(props.initialDocument ?? createTextDocument(props.modelValue))
+let mentionNodeCount = collectMentionIds(editorDocument.value).length
 let mentionMenuHost: HTMLElement | null = null
 let hasMentionMenuKeyboardSelection = false
 const canSubmit = computed(() => props.modelValue.trim().length > 0 && !props.disabled)
@@ -161,7 +157,7 @@ function handleDocumentUpdate(document: EditorNode) {
   const insertedMention = mentionIds.length > mentionNodeCount
   mentionNodeCount = mentionIds.length
   emit('update:modelValue', nodeToText(document))
-  emit('mentionsChange', [...new Set(mentionIds)])
+  emit('mentionsChange', [...new Set(mentionIds)], document)
 
   if (insertedMention) {
     nextTick(() => editorRef.value?.editor?.commands.insertContent(' '))
