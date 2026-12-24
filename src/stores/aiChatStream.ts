@@ -1,4 +1,4 @@
-import type { AgentRuntimeStatus, SerializedErrorInfo, TokenUsage } from '@electron/shared/types'
+import type { AgentRuntimeStatus, SerializedErrorInfo, TokenUsage } from '@openchatlab/shared-types'
 import type { AgentStreamChunk, AgentStreamResult } from '@/services/ai-stream/types'
 import type { AIChatBuffer, ChatMessage, ContentBlock } from './aiChat'
 import { persistProcessDurationMs } from './aiChatContentBlocks'

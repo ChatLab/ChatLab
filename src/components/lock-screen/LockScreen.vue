@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import { getDesktopBridge } from '@/services/desktop'
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { syncNativeDialog } from './native-dialog'
 
 const { t } = useI18n()
+const security = getDesktopBridge()!.security
 const emit = defineEmits<{
   ready: []
   'lock-state-change': [locked: boolean]
@@ -25,12 +27,12 @@ let cooldownTimer: ReturnType<typeof setInterval> | null = null
 let latestLockEvent: boolean | null = null
 
 onMounted(async () => {
-  removeLockListener = window.securityApi.onLockStateChanged((locked) => {
+  removeLockListener = security.onLockStateChanged((locked) => {
     latestLockEvent = locked
     void applyLockState(locked)
   })
   try {
-    const initialState = await window.securityApi.getState()
+    const initialState = await security.getState()
     // 查询期间若收到更新事件，以事件携带的最新状态为准，避免用旧结果覆盖锁屏。
     if (latestLockEvent === null) {
       await applyLockState(initialState === 'locked')
@@ -82,7 +84,7 @@ async function handleUnlock(): Promise<void> {
   isUnlocking.value = true
   errorMessage.value = ''
   try {
-    const result = await window.securityApi.unlock(password.value)
+    const result = await security.unlock(password.value)
     if (result.success) {
       await applyLockState(false)
       return

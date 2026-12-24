@@ -110,14 +110,6 @@ export interface ConflictCheckResult {
 }
 
 /**
- * 冲突解决方案
- */
-export interface ConflictResolution {
-  id: string
-  resolution: 'keep1' | 'keep2' | 'keepBoth'
-}
-
-/**
  * 输出格式类型
  */
 export type OutputFormat = 'json' | 'jsonl'
@@ -126,12 +118,9 @@ export type OutputFormat = 'json' | 'jsonl'
  * 合并参数
  */
 export interface MergeParams {
-  filePaths: string[]
+  handles: string[]
   outputName: string
-  outputDir?: string
   outputFormat?: OutputFormat // 输出格式，默认 'json'
-  conflictResolutions: ConflictResolution[]
-  andAnalyze: boolean
   sessionGapThreshold?: number
 }
 
@@ -140,7 +129,6 @@ export interface MergeParams {
  */
 export interface MergeResult {
   success: boolean
-  outputPath?: string
   sessionId?: string // 如果选择了分析，返回会话ID
   error?: string
 }

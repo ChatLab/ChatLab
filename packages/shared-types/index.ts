@@ -5,6 +5,38 @@
 
 export type * from './connectors'
 
+export interface SerializedErrorInfo {
+  name: string | null
+  message: string | null
+  stack: string | null
+  statusCode?: number | null
+  url?: string | null
+  responseBody?: string | null
+  responseHeaders?: Record<string, string> | null
+  requestBody?: string | null
+  cause?: string | null
+  provider?: string | null
+  friendlyMessage?: string | null
+}
+
+export interface TokenUsage {
+  promptTokens: number
+  completionTokens: number
+  totalTokens: number
+  cacheReadTokens: number
+  cacheWriteTokens: number
+}
+
+export interface AgentRuntimeStatus {
+  phase: 'compressing' | 'preparing' | 'thinking' | 'tool_running' | 'responding' | 'completed' | 'aborted' | 'error'
+  round: number
+  toolsUsed: number
+  currentTool?: string
+  contextTokens: number
+  totalUsage: TokenUsage
+  updatedAt: number
+}
+
 // ==================== Plugin identity ====================
 
 /** Stable identity shared by the UI and Node facets of the built-in plugin. */

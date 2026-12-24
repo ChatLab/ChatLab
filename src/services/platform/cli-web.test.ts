@@ -28,19 +28,18 @@ describe('CliWebPlatformAdapter', () => {
     }
   })
 
-  it('does not bootstrap self-update auth from public web config', async () => {
+  it('checks only the CLI Web version without requesting self-update or extra credentials', async () => {
     const originalFetch = globalThis.fetch
     const requestedUrls: string[] = []
     globalThis.fetch = ((input: RequestInfo | URL) => {
       requestedUrls.push(String(input))
-      return Promise.resolve(new Response('{}'))
+      return Promise.resolve(Response.json({ currentVersion: '1.0.0', hasUpdate: true }))
     }) as typeof fetch
 
     try {
-      const result = await new CliWebPlatformAdapter().performUpdate()
-
-      assert.equal(result.success, false)
-      assert.equal(requestedUrls.length, 0)
+      const result = await new CliWebPlatformAdapter().getUpdateInfo()
+      assert.equal(result.hasUpdate, true)
+      assert.deepEqual(requestedUrls, ['/_web/system/check-update'])
     } finally {
       globalThis.fetch = originalFetch
     }

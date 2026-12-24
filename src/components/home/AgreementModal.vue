@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { getDesktopBridge } from '@/services/desktop'
 import { ref, computed } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
@@ -60,7 +61,7 @@ function handleAgree() {
 
 function handleDisagree() {
   localStorage.removeItem(AGREEMENT_KEY)
-  window.api?.quit()
+  getDesktopBridge()?.window.quit()
 }
 
 function open() {

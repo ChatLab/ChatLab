@@ -1,80 +1,47 @@
-/**
- * ElectronPlatformAdapter — wrap window.api
- */
-
-import type { AnalyticsEventName, DesktopCloseBehavior } from '@openchatlab/shared-types'
-import type { PlatformAdapter, OpenDialogOptions, OpenDialogResult, RemoteConfigResult } from './types'
+import { isNewerStableVersion } from '@openchatlab/core'
+import type { AnalyticsEventName } from '@openchatlab/shared-types'
+import type { PlatformAdapter, RemoteConfigResult, CheckUpdateResult } from './types'
 
 export class ElectronPlatformAdapter implements PlatformAdapter {
+  constructor(private readonly api: Window['api']) {}
+
   getVersion(): Promise<string> {
-    return window.api.app.getVersion()
+    return this.api.app.getVersion()
   }
 
   fetchRemoteConfig(url: string): Promise<RemoteConfigResult> {
-    return window.api.app.fetchRemoteConfig(url)
-  }
-
-  setThemeSource(theme: 'system' | 'light' | 'dark'): void {
-    window.api.setThemeSource(theme)
-  }
-
-  getOpenAtLogin(): Promise<boolean> {
-    return window.api.app.getOpenAtLogin()
-  }
-
-  setOpenAtLogin(enabled: boolean): Promise<{ success: boolean; error?: string }> {
-    return window.api.app.setOpenAtLogin(enabled)
-  }
-
-  getDesktopCloseBehavior(): Promise<DesktopCloseBehavior> {
-    return window.api.app.getDesktopCloseBehavior()
-  }
-
-  setDesktopCloseBehavior(behavior: DesktopCloseBehavior): Promise<{ success: boolean; error?: string }> {
-    return window.api.app.setDesktopCloseBehavior(behavior)
-  }
-
-  getDesktopUiScale(): Promise<number> {
-    return window.api.app.getDesktopUiScale()
-  }
-
-  setDesktopUiScale(scale: number): Promise<{ success: boolean; error?: string }> {
-    return window.api.app.setDesktopUiScale(scale)
+    return this.api.app.fetchRemoteConfig(url)
   }
 
   getAnalyticsEnabled(): Promise<boolean> {
-    return window.api.app.getAnalyticsEnabled()
+    return this.api.app.getAnalyticsEnabled()
   }
 
   setAnalyticsEnabled(enabled: boolean): Promise<{ success: boolean }> {
-    return window.api.app.setAnalyticsEnabled(enabled)
+    return this.api.app.setAnalyticsEnabled(enabled)
   }
 
   trackDailyActive(locale: string): Promise<void> {
-    return window.api.app.trackDailyActive(locale)
+    return this.api.app.trackDailyActive(locale)
   }
 
   trackAnalyticsEvent(eventName: AnalyticsEventName, properties?: Record<string, unknown>): Promise<void> {
-    return window.api.app.trackAnalyticsEvent(eventName, properties)
-  }
-
-  showOpenDialog(options: OpenDialogOptions): Promise<OpenDialogResult> {
-    return window.api.dialog.showOpenDialog(options as Electron.OpenDialogOptions)
+    return this.api.app.trackAnalyticsEvent(eventName, properties)
   }
 
   copyImageToClipboard(dataUrl: string): Promise<{ success: boolean; error?: string }> {
-    return window.api.clipboard.copyImage(dataUrl)
+    return this.api.clipboard.copyImage(dataUrl)
   }
 
-  checkUpdate() {
-    return window.api.app.checkUpdate()
-  }
-
-  async performUpdate(): Promise<{ success: boolean; error?: string }> {
-    return { success: false, error: 'Use built-in updater' }
-  }
-
-  relaunch(): Promise<void> {
-    return window.api.app.relaunch()
+  async getUpdateInfo(currentVersion: string): Promise<CheckUpdateResult> {
+    const result = await this.fetchRemoteConfig('https://chatlab.fun/latest-version')
+    if (!result.success) return { currentVersion, hasUpdate: false, error: result.error || 'Version lookup failed' }
+    const version = (result.data as { version?: unknown } | null)?.version
+    const latestVersion = typeof version === 'string' ? version : undefined
+    return {
+      currentVersion,
+      latestVersion,
+      hasUpdate: !!latestVersion && isNewerStableVersion(latestVersion, currentVersion),
+    }
   }
 }

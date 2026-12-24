@@ -35,7 +35,8 @@ import { createExecuteElectronAiTool } from '../ai/tools/debug-executor'
 import { assertDesktopDataDirCompatible, getDesktopAppVersion } from '../runtime/compat'
 import { resolveDesktopNativeBinding } from '../runtime/native-sqlite'
 import { resolveModelDownloadProxyUrl } from '../network/proxy'
-import { getDefaultUserDataDir, getDownloadsDir, getUserDataDir } from '../paths/locations'
+import { setCustomDataDir } from '../paths/data-dir-switch'
+import { ensureAppDirs, getDefaultUserDataDir, getDownloadsDir, getUserDataDir } from '../paths/locations'
 import { getImportingStatus } from '../api/routes/import'
 import { hasActiveWrites } from '../worker/workerClient'
 import { closeWorkerAsync, prepareWorkerSessionDelete } from '../worker/workerManager'
@@ -245,6 +246,12 @@ export async function createDesktopRuntime(pathProvider: PathProvider, flushPref
       },
       downloadsDir: getDownloadsDir(),
       defaultUserDataDir: getDefaultUserDataDir(),
+      canSetDataDir: !process.env.CHATLAB_DATA_DIR,
+      setDataDir: (target, migrate) => {
+        const result = setCustomDataDir(target, migrate)
+        if (result.success && result.requiresRelaunch === false) ensureAppDirs()
+        return result
+      },
       isCustomDataDir: path.resolve(getUserDataDir()) !== path.resolve(getDefaultUserDataDir()),
       getPendingDataDirCleanups: () => getPendingDataDirCleanups(pathProvider.getSystemDir()),
       dismissPendingDataDirCleanupNotice: (cleanupId) =>

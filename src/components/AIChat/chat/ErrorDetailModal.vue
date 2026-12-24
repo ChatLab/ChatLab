@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useToast } from '@/composables/useToast'
-import type { SerializedErrorInfo } from '@electron/shared/types'
+import type { SerializedErrorInfo } from '@openchatlab/shared-types'
 
 const { t } = useI18n()
 const toast = useToast()

@@ -1,12 +1,12 @@
-import type { PreprocessConfig } from '@electron/preload/index'
+import type { AIPreprocessConfig } from '@openchatlab/shared-types'
 
 export function shouldEnsureDesensitizeRulesBeforeSerialize(
-  config: Pick<PreprocessConfig, 'desensitize' | 'desensitizeRules'>
+  config: Pick<AIPreprocessConfig, 'desensitize' | 'desensitizeRules'>
 ): boolean {
   return config.desensitize && !config.desensitizeRules.some((rule) => rule.builtin)
 }
 
-export function buildSerializablePreprocessConfig(config: PreprocessConfig) {
+export function buildSerializablePreprocessConfig(config: AIPreprocessConfig) {
   const hasPreprocess =
     config.dataCleaning ||
     config.mergeConsecutive ||

@@ -5,6 +5,9 @@
  * 各 Phase 实施时在此追加导出。
  */
 
+import { getRegisteredAdapter } from './registry'
+import type { FetchMergeAdapter } from './merge/fetch'
+
 export { initServices, detectPlatform, type Platform } from './registry'
 
 export { useBrowserRuntimeService } from './browser-runtime/service'
@@ -13,6 +16,10 @@ export type { BrowserRuntimeServiceAdapter } from './browser-runtime/types'
 export { useDataService } from './data/service'
 export type { DataAdapter } from './data/types'
 export type { PaginationParams, PaginatedResult, SQLResult, TableSchema, MessageLengthDistribution } from './data/types'
+
+export function useMergeService() {
+  return getRegisteredAdapter<FetchMergeAdapter>('merge')
+}
 
 export { useImportService } from './import/service'
 export type {
@@ -69,7 +76,7 @@ export type {
   CreateChatTopicsRequest,
 } from './chat-topics/types'
 export { usePlatformService } from './platform/service'
-export type { PlatformAdapter, OpenDialogOptions, OpenDialogResult, RemoteConfigResult } from './platform/types'
+export type { PlatformAdapter, RemoteConfigResult } from './platform/types'
 export { useAIService } from './ai/service'
 export { usePreferencesService } from './preferences/service'
 export { useNavigationLayoutService } from './navigation-layout/service'

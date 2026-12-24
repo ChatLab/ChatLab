@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import type { ProviderDefinition, ModelDefinition } from '@electron/preload/index'
+import type { ProviderDefinition, ModelDefinition } from '@openchatlab/core'
 import { useLLMService } from '@/services'
 import type { AIServiceConfigDisplay, LLMProvider } from '@/services'
 import { trackProductEvent } from '@/services/product-analytics'

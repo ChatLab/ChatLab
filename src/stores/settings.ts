@@ -1,3 +1,4 @@
+import { getDesktopBridge } from '@/services/desktop'
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import dayjs from 'dayjs'
@@ -6,7 +7,6 @@ import 'dayjs/locale/zh-tw'
 import 'dayjs/locale/en'
 import 'dayjs/locale/ja'
 import { type LocaleType, setLocale as setI18nLocale, getLocale, getDayjsLocale, isValidLocale } from '@/i18n'
-import type { PreprocessConfig } from '@electron/preload/index'
 import type { AIPreprocessConfig } from '@openchatlab/shared-types'
 import { createPreferenceWriter } from '@/services/preferences/writer'
 import type { PreferencesAdapter, PresentationPreferences, UiConfig } from '@/services/preferences/types'
@@ -16,7 +16,7 @@ import { DEFAULT_INSIGHT_CARD_THEME, type InsightCardThemeId } from '@/utils/ins
 
 const DESENSITIZE_RULES_SCHEMA_VERSION = 2
 
-function serializeAiPreprocessConfig(config: PreprocessConfig): AIPreprocessConfig {
+function serializeAiPreprocessConfig(config: AIPreprocessConfig): AIPreprocessConfig {
   return {
     ...config,
     desensitizeRulesSchemaVersion: DESENSITIZE_RULES_SCHEMA_VERSION,
@@ -97,7 +97,7 @@ export const useSettingsStore = defineStore(
       earlyEdits?.add('locale')
       if (requestedLocale === locale.value) return
       // The renderer and Electron can detect different system languages on the first launch.
-      window.api?.setLocale(locale.value)
+      getDesktopBridge()?.window.setLocale(locale.value)
       if (!saveLocale) return
       requestedLocale = locale.value
       saveLocale(locale.value)
@@ -109,10 +109,10 @@ export const useSettingsStore = defineStore(
 
     function setDebugMode(enabled: boolean) {
       debugMode.value = enabled
-      window.api?.setDebugMode(enabled)
+      getDesktopBridge()?.window.setDebugMode(enabled)
     }
 
-    const aiPreprocessConfig = ref<PreprocessConfig>({
+    const aiPreprocessConfig = ref<AIPreprocessConfig>({
       dataCleaning: true,
       mergeConsecutive: true,
       mergeWindowSeconds: 180,
@@ -190,7 +190,7 @@ export const useSettingsStore = defineStore(
 
       dayjs.locale(getDayjsLocale(locale.value))
 
-      window.api?.setDebugMode(debugMode.value)
+      getDesktopBridge()?.window.setDebugMode(debugMode.value)
     }
 
     return {
@@ -219,7 +219,7 @@ export const useSettingsStore = defineStore(
     backendPersist: {
       pick: ['aiPreprocessConfig'],
       serialize: (state) => ({
-        aiPreprocessConfig: serializeAiPreprocessConfig(state.aiPreprocessConfig as PreprocessConfig),
+        aiPreprocessConfig: serializeAiPreprocessConfig(state.aiPreprocessConfig as AIPreprocessConfig),
       }),
     },
   }

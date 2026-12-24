@@ -15,7 +15,7 @@ import type {
   SendMessageOptions,
   SendMessageResult,
 } from '@/stores/aiChat'
-import type { TokenUsage, AgentRuntimeStatus } from '@electron/shared/types'
+import type { TokenUsage, AgentRuntimeStatus } from '@openchatlab/shared-types'
 
 // TokenUsage & AgentRuntimeStatus — re-export from shared/types
 export type { TokenUsage, AgentRuntimeStatus }

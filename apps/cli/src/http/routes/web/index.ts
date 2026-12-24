@@ -91,7 +91,10 @@ export function registerWebRoutes(
   const mergeCache = options?.pathProvider
     ? new MergeSessionCache(options.pathProvider, { nativeBinding: options.nativeBinding })
     : null
-  mergeCache?.cleanupOrphans()
+  if (mergeCache) {
+    mergeCache.cleanupOrphans()
+    server.addHook('onClose', async () => mergeCache.clear())
+  }
 
   const fallbackPathProvider: PathProvider = {
     getSystemDir: () => path.join(os.homedir(), '.chatlab'),

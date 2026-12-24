@@ -72,6 +72,18 @@ after(() => {
   fs.rmSync(root, { recursive: true, force: true })
 })
 
+test('managed storage refuses both changing and resetting the data directory', () => {
+  process.env.CHATLAB_DATA_DIR = currentDir
+  try {
+    assert.equal(paths.setCustomDataDir(targetDir).success, false)
+    assert.equal(paths.setCustomDataDir(null).success, false)
+    assert.equal(paths.applyPendingDataDirMigration().success, true)
+    assert.equal(configuredUserDataDir, currentDir)
+  } finally {
+    delete process.env.CHATLAB_DATA_DIR
+  }
+})
+
 test('desktop paths switch configured data directories without deleting the source', () => {
   paths.ensureAppDirs()
   assert.equal(paths.getUserDataDir(), currentDir)

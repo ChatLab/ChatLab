@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { AgentRuntimeStatus } from '@electron/shared/types'
+import type { AgentRuntimeStatus } from '@openchatlab/shared-types'
 import type { ToolProgress } from '@openchatlab/shared-types'
 
 const { t, te } = useI18n()

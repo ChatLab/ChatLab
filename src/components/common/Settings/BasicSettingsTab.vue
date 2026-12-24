@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useDesktopService } from '@/services/desktop'
 import { storeToRefs } from 'pinia'
 import { computed, ref, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -10,7 +11,6 @@ import { useColorMode } from '@vueuse/core'
 import { availableLocales, type LocaleType } from '@/i18n'
 import NetworkSettingsSection from './NetworkSettingsSection.vue'
 import UITabs from '@/components/UI/Tabs.vue'
-import { usePlatformService } from '@/services'
 import { IS_ELECTRON, IS_WEB_WASM } from '@/utils/platform'
 import { INSIGHT_CARD_THEMES, type InsightCardThemeId } from '@/utils/insight-card-theme'
 import type { DesktopCloseBehavior } from '@openchatlab/shared-types'
@@ -55,14 +55,14 @@ onMounted(async () => {
     return
   }
   try {
-    const enabled = await usePlatformService().getOpenAtLogin()
+    const enabled = await useDesktopService().app.getOpenAtLogin()
     openAtLogin.value = enabled
   } catch {
     isPackaged.value = false
   }
 
   try {
-    desktopUiScale.value = await usePlatformService().getDesktopUiScale()
+    desktopUiScale.value = await useDesktopService().app.getDesktopUiScale()
   } catch (error) {
     reportError(`Failed to load desktop UI scale: ${error}`, error instanceof Error ? error.stack : undefined)
     toast.fail(t('common.loadFailed'))
@@ -70,7 +70,7 @@ onMounted(async () => {
 
   if (isWindowsDesktop) {
     try {
-      savedDesktopCloseBehavior = await usePlatformService().getDesktopCloseBehavior()
+      savedDesktopCloseBehavior = await useDesktopService().app.getDesktopCloseBehavior()
       desktopCloseBehavior.value = savedDesktopCloseBehavior
     } catch {
       desktopCloseBehavior.value = 'background'
@@ -80,7 +80,9 @@ onMounted(async () => {
 
 async function handleAutoLaunchChange(enabled: boolean) {
   if (!IS_ELECTRON) return
-  const { success } = await usePlatformService().setOpenAtLogin(enabled)
+  const { success } = await useDesktopService()
+    .app.setOpenAtLogin(enabled)
+    .catch(() => ({ success: false }))
   if (!success) {
     openAtLogin.value = !enabled
     isPackaged.value = false
@@ -92,7 +94,9 @@ async function handleDesktopCloseBehaviorChange(value: string | number) {
 
   const nextBehavior: DesktopCloseBehavior = value
   desktopCloseBehavior.value = nextBehavior
-  const result = await usePlatformService().setDesktopCloseBehavior(nextBehavior)
+  const result = await useDesktopService()
+    .app.setDesktopCloseBehavior(nextBehavior)
+    .catch(() => ({ success: false }))
   if (result.success) {
     savedDesktopCloseBehavior = nextBehavior
   } else {
@@ -103,7 +107,7 @@ async function handleDesktopCloseBehaviorChange(value: string | number) {
 async function handleDesktopUiScaleChange(value: number) {
   savingUiScale.value = true
   try {
-    const result = await usePlatformService().setDesktopUiScale(value)
+    const result = await useDesktopService().app.setDesktopUiScale(value)
     if (!result.success) throw new Error(result.error || 'Failed to save desktop UI scale')
     desktopUiScale.value = value
   } catch (error) {

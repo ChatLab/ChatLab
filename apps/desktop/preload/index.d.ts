@@ -19,13 +19,4 @@ export type CacheApi = DesktopBridge['cacheApi']
 export type NetworkApi = DesktopBridge['networkApi']
 export type InternalApi = DesktopBridge['internalApi']
 export type { ApiServerConfig, ApiServerStatus, InternalEndpoint, ProxyConfig } from '../shared/ipc'
-export type { AgentRuntimeStatus, SerializedErrorInfo, SecurityApi, TokenUsage } from '../shared/types'
-export type { DesensitizeRule, PreprocessConfig } from './apis/ai'
-export type {
-  ProviderDefinition,
-  ProviderKind,
-  ModelDefinition,
-  ModelCapability,
-  ModelStatus,
-  ModelRecommendedFor,
-} from './index'
+export type { SecurityApi } from '../shared/types'

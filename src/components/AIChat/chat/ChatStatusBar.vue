@@ -5,7 +5,7 @@ import { useI18n } from 'vue-i18n'
 import { usePromptStore } from '@/stores/prompt'
 import { useLayoutStore } from '@/stores/layout'
 import { useLLMStore } from '@/stores/llm'
-import type { AgentRuntimeStatus } from '@electron/shared/types'
+import type { AgentRuntimeStatus } from '@openchatlab/shared-types'
 import { getSupportedThinkingLevels, type ThinkingLevel } from '@openchatlab/core'
 
 const { t } = useI18n()

@@ -1,18 +1,6 @@
-/**
- * CliWebPlatformAdapter — CLI Web 平台能力实现
- *
- * 大部分原生平台能力在 CLI Web 下不可用，提供安全的降级行为。
- */
+import type { AnalyticsEventName } from '@openchatlab/shared-types'
+import type { PlatformAdapter, RemoteConfigResult, CheckUpdateResult } from './types'
 
-import type {
-  PlatformAdapter,
-  OpenDialogOptions,
-  OpenDialogResult,
-  RemoteConfigResult,
-  CheckUpdateResult,
-  PerformUpdateResult,
-} from './types'
-import type { AnalyticsEventName, DesktopCloseBehavior } from '@openchatlab/shared-types'
 import { fetchWithAuth } from '../utils/http'
 import { reportError } from '../log-report'
 
@@ -34,34 +22,6 @@ export class CliWebPlatformAdapter implements PlatformAdapter {
     } catch (e) {
       return { success: false, error: String(e) }
     }
-  }
-
-  setThemeSource(_theme: 'system' | 'light' | 'dark'): void {
-    // Web 模式下主题通过 CSS class 切换，不需要 IPC
-  }
-
-  async getOpenAtLogin(): Promise<boolean> {
-    return false
-  }
-
-  async setOpenAtLogin(_enabled: boolean): Promise<{ success: boolean; error?: string }> {
-    return { success: false, error: 'Not available in CLI Web' }
-  }
-
-  async getDesktopCloseBehavior(): Promise<DesktopCloseBehavior> {
-    return 'background'
-  }
-
-  async setDesktopCloseBehavior(_behavior: DesktopCloseBehavior): Promise<{ success: boolean; error?: string }> {
-    return { success: false, error: 'Not available in CLI Web' }
-  }
-
-  async getDesktopUiScale(): Promise<number> {
-    return 1
-  }
-
-  async setDesktopUiScale(_scale: number): Promise<{ success: boolean; error?: string }> {
-    return { success: false, error: 'Not available in CLI Web' }
   }
 
   async getAnalyticsEnabled(): Promise<boolean> {
@@ -103,10 +63,6 @@ export class CliWebPlatformAdapter implements PlatformAdapter {
     }).catch(() => {})
   }
 
-  async showOpenDialog(_options: OpenDialogOptions): Promise<OpenDialogResult> {
-    return { canceled: true, filePaths: [] }
-  }
-
   async copyImageToClipboard(dataUrl: string): Promise<{ success: boolean; error?: string }> {
     if (globalThis.isSecureContext === false) {
       return { success: false, error: 'Image clipboard requires HTTPS or localhost' }
@@ -138,7 +94,7 @@ export class CliWebPlatformAdapter implements PlatformAdapter {
     }
   }
 
-  async checkUpdate(): Promise<CheckUpdateResult> {
+  async getUpdateInfo(): Promise<CheckUpdateResult> {
     try {
       const resp = await fetchWithAuth('/_web/system/check-update')
       return await resp.json()
@@ -149,16 +105,5 @@ export class CliWebPlatformAdapter implements PlatformAdapter {
         error: err instanceof Error ? err.message : String(err),
       }
     }
-  }
-
-  async performUpdate(): Promise<PerformUpdateResult> {
-    return {
-      success: false,
-      error: 'Web update is unavailable. Run clb update in your terminal.',
-    }
-  }
-
-  async relaunch(): Promise<void> {
-    window.location.reload()
   }
 }

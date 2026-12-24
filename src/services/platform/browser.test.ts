@@ -8,11 +8,8 @@ test('provides browser-local platform defaults without a CLI Web backend', async
   assert.equal(await adapter.getVersion(), '0.32.0')
   assert.equal(await adapter.getAnalyticsEnabled(), false)
   assert.deepEqual(await adapter.setAnalyticsEnabled(true), { success: false })
-  assert.deepEqual(await adapter.showOpenDialog({ properties: ['openFile'] }), {
-    canceled: true,
-    filePaths: [],
-  })
-  assert.deepEqual(await adapter.checkUpdate(), {
+  assert.equal((await adapter.copyImageToClipboard('data:image/png;base64,')).success, false)
+  assert.deepEqual(await adapter.getUpdateInfo(), {
     hasUpdate: false,
     currentVersion: '0.32.0',
   })

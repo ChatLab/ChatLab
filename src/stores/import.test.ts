@@ -4,6 +4,7 @@ import test from 'node:test'
 import { createPinia, setActivePinia } from 'pinia'
 import { createApp, nextTick } from 'vue'
 import piniaPluginPersistedstate from 'pinia-plugin-persistedstate'
+import { FetchMergeAdapter } from '@/services/merge/fetch'
 import { registerAdapter } from '@/services/registry'
 import type { DataAdapter, ImportAdapter, SessionIndexAdapter, ImportResult } from '@/services'
 
@@ -383,11 +384,6 @@ test('loss of final confirmation invalidates open views without exposing provisi
 })
 
 test('a merge settles once, keeps its result for navigation and cleans up only its own failed parses', async (t) => {
-  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window')
-  t.after(() => {
-    if (previous) Object.defineProperty(globalThis, 'window', previous)
-    else Reflect.deleteProperty(globalThis, 'window')
-  })
   const store = await createImportStore({})
   const { useSessionStore } = await import('./session')
   const sessions = useSessionStore()
@@ -396,31 +392,42 @@ test('a merge settles once, keeps its result for navigation and cleans up only i
   const outputs: string[] = []
   const paths = ['first.json', 'second.json']
   let failed = true
-  const api: Partial<Window['mergeApi']> = {
-    parseFileInfo: async (path) => {
+  let failExecute = false
+  registerAdapter('merge', new FetchMergeAdapter('electron'))
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    const request = JSON.parse(String(options.body))
+    if (url === '/_web/merge/parse') {
+      const path = request.filePath
       if (failed && path === paths[1]) throw Error('invalid file')
-      cached.add(path)
-      return {
+      const handle = 'preview-' + path
+      cached.add(handle)
+      return Response.json({
+        handle,
         name: path === paths[0] ? 'Example' : 'Other',
         messageCount: 2,
         memberCount: 1,
         format: 'json',
         platform: 'example',
-      }
-    },
-    mergeFiles: async (options) => {
-      outputs.push(options.outputName)
+      })
+    }
+    if (url === '/_web/merge/execute') {
+      if (failExecute) throw new Error('Could not save')
+      outputs.push(request.outputName)
+      assert.deepEqual(
+        request.handles,
+        paths.map((path) => 'preview-' + path)
+      )
+      assert.equal(request.andImport, true)
       await pending.promise
-      for (const path of options.filePaths) cached.delete(path)
-      return { success: true, sessionId: 'one' }
-    },
-    clearCache: async (path) => {
-      if (path) cached.delete(path)
-      else cached.clear()
-      return true
-    },
-  }
-  Object.defineProperty(globalThis, 'window', { configurable: true, value: { mergeApi: api } })
+      for (const handle of request.handles) cached.delete(handle)
+      return Response.json({ success: true, sessionId: 'one' })
+    }
+    if (url === '/_web/merge/clear') {
+      cached.delete(request.handle)
+      return Response.json({ success: true })
+    }
+    throw Error('Unexpected merge request: ' + url)
+  })
   await store.mergeImportFiles(paths)
   assert.equal(store.isBusy, false)
   assert.equal(store.merge?.result?.success, false)
@@ -448,10 +455,11 @@ test('a merge settles once, keeps its result for navigation and cleans up only i
   assert.deepEqual(outputs, ['Example'])
   assert.deepEqual([...cached], ['other client'])
 
-  api.mergeFiles = async () => ({ success: false, error: 'Could not save' })
+  failExecute = true
   const failure = await store.mergeImportFiles(paths)
   assert.equal(store.isBusy, false)
   assert.deepEqual(failure, { success: false, error: 'Could not save' })
+  assert.ok(sessions.getSessionDataVersion('other') > 0)
   assert.deepEqual([...cached], ['other client'])
   store.clearMergeImportResult()
   assert.equal(store.merge, null)

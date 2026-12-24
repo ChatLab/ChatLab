@@ -212,13 +212,10 @@ export function registerMergeRoutes(server: FastifyInstance, ctx: MergeRoutesCon
 
   // ── clear ──────────────────────────────────────────────────────────
 
-  server.post<{ Body: { handle?: string } }>('/_web/merge/clear', async (request) => {
-    const { handle } = (request.body as any) || {}
-    if (handle) {
-      mergeCache.delete(handle)
-    } else {
-      mergeCache.clear()
-    }
+  server.post<{ Body: { handle?: string } }>('/_web/merge/clear', async (request, reply) => {
+    const handle = request.body?.handle
+    if (typeof handle !== 'string' || !handle) return reply.code(400).send({ error: 'Missing merge handle' })
+    mergeCache.delete(handle)
     return { success: true }
   })
 

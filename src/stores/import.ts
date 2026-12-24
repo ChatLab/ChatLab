@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, reactive, shallowRef } from 'vue'
 import {
   useImportService,
+  useMergeService,
   type ImportResult,
   type IncrementalImportResult,
   type BatchImportItemResult,
@@ -265,12 +266,16 @@ export const useImportStore = defineStore('import', () => {
       files: filePaths.map((path) => ({ path, name: path.split(/[\\/]/).pop() || path, status: 'pending' as const })),
     })
     batchImportResult.value = null
+    const service = useMergeService()
+    const handles: string[] = []
     merge.value = task
     try {
       for (const file of task.files) {
         file.status = 'parsing'
         try {
-          file.info = await window.mergeApi.parseFileInfo(file.path)
+          const { handle, ...info } = await service.parseFile(file.path)
+          handles.push(handle)
+          file.info = info
           file.status = 'done'
         } catch (error) {
           throw Error(`${file.name} - ${error instanceof Error ? error.message : String(error)}`)
@@ -278,22 +283,12 @@ export const useImportStore = defineStore('import', () => {
       }
       task.stage = 'merging'
       const outputName = task.files.find((file) => file.info?.name)?.info?.name || '合并记录'
-      const result = await window.mergeApi.mergeFiles({
-        filePaths,
-        outputName,
-        conflictResolutions: [],
-        andAnalyze: true,
-        sessionGapThreshold: getSessionGapThreshold(),
-      })
-      if (!result.success || !result.sessionId) throw Error(result.error || 'error.import_result_unconfirmed')
-      // A successful execute releases its handles on both sides of the merge facade.
-      await sessions.refreshSessionData([result.sessionId])
-      task.result = { success: true, sessionId: result.sessionId }
+      const sessionId = await service.execute({ handles, outputName, sessionGapThreshold: getSessionGapThreshold() })
+      handles.length = 0
+      await sessions.refreshSessionData([sessionId])
+      task.result = { success: true, sessionId }
     } catch (error) {
-      // Only release handles created by this task. Settings and other clients share the cache.
-      await Promise.allSettled(
-        task.files.filter((file) => file.info).map((file) => window.mergeApi.clearCache(file.path))
-      )
+      await service.release(handles)
       if (task.stage === 'merging') await sessions.refreshSessionData(null)
       task.result = { success: false, error: error instanceof Error ? error.message : String(error) }
     }

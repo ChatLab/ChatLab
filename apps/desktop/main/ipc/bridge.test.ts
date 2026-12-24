@@ -72,7 +72,7 @@ test('desktop bridge scopes credentials, window commands and import events to th
       ipcRenderer: renderer,
       webUtils: { getPathForFile: (file: { path: string }) => file.path },
       app: { getVersion: () => '1.0.0' },
-      dialog: {},
+      dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
       clipboard: {},
       nativeTheme: {},
     },
@@ -95,10 +95,7 @@ test('desktop bridge scopes credentials, window commands and import events to th
       loadProxyConfig: () => ({ mode: 'off', url: '' }),
     },
   })
-  await t.mock.module('../paths/locations', { namedExports: { ensureAppDirs: () => undefined } })
-  await t.mock.module('../paths/data-dir-switch', {
-    namedExports: { setCustomDataDir: (path: string | null) => ({ success: true, requiresRelaunch: !!path }) },
-  })
+  await t.mock.module('../paths/locations', { namedExports: { getUserDataDir: () => '/data' } })
   await t.mock.module('../runtime/compat', { namedExports: { getDesktopAppVersion: () => '1.0.0' } })
   await t.mock.module('../window/windows-tray', { namedExports: { destroyWindowsTray: () => undefined } })
   await t.mock.module('../update/manager', {
@@ -173,8 +170,7 @@ test('desktop bridge scopes credentials, window commands and import events to th
   registerNetworkHandlers(ctx)
   registerCacheHandlers(ctx)
   assert.equal((await api.networkApi.saveProxyConfig({ mode: 'system', url: '' })).success, false)
-  assert.equal((await api.cacheApi.setDataDir(null)).requiresRelaunch, false)
-  assert.equal((await api.cacheApi.setDataDir('/temp')).requiresRelaunch, true)
+  assert.deepEqual(await api.cacheApi.selectDataDir(), { success: false })
   assert.deepEqual(await api.internalApi.getEndpoint(), entry)
   assert.equal((await api.api.app.fetchRemoteConfig('http://invalid.test/')).success, false)
   assert.deepEqual(await api.api.app.checkUpdate(), { hasUpdate: false, currentVersion: '1.0.0' })

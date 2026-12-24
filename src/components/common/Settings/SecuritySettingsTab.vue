@@ -1,8 +1,9 @@
 <script setup lang="ts">
+import { useDesktopService, type DesktopService } from '@/services/desktop'
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 
-type SecurityApi = Window['securityApi']
+type SecurityApi = DesktopService['security']
 type LockConfig = Awaited<ReturnType<SecurityApi['getConfig']>>
 type LockConfigUpdate = Parameters<SecurityApi['updateConfig']>[0]
 
@@ -43,7 +44,7 @@ onMounted(async () => {
 
 async function loadConfig(): Promise<void> {
   try {
-    config.value = await window.securityApi.getConfig()
+    config.value = await useDesktopService().security.getConfig()
   } catch {
     operationError.value = t('settings.security.password.errorFailed')
   }
@@ -53,7 +54,7 @@ async function applyConfig(updates: LockConfigUpdate): Promise<void> {
   isSaving.value = true
   operationError.value = ''
   try {
-    const result = await window.securityApi.updateConfig(updates)
+    const result = await useDesktopService().security.updateConfig(updates)
     if (result.success && result.config) config.value = result.config
     else operationError.value = t('settings.security.password.errorFailed')
   } catch {
@@ -108,8 +109,8 @@ async function handleSetOrChangePassword(): Promise<void> {
   isSubmitting.value = true
   try {
     const result = isEnabled.value
-      ? await window.securityApi.changePassword(oldPassword.value, newPassword.value)
-      : await window.securityApi.setPassword(newPassword.value)
+      ? await useDesktopService().security.changePassword(oldPassword.value, newPassword.value)
+      : await useDesktopService().security.setPassword(newPassword.value)
     if (!result.success) {
       passwordError.value = t('settings.security.password.errorFailed')
       return
@@ -127,7 +128,7 @@ async function handleDisableLock(): Promise<void> {
   if (!confirm(t('settings.security.lock.disableConfirm'))) return
   operationError.value = ''
   try {
-    const result = await window.securityApi.resetPassword()
+    const result = await useDesktopService().security.resetPassword()
     if (result.success) await loadConfig()
     else operationError.value = t('settings.security.password.errorFailed')
   } catch {
@@ -138,7 +139,7 @@ async function handleDisableLock(): Promise<void> {
 async function handleManualLock(): Promise<void> {
   operationError.value = ''
   try {
-    const result = await window.securityApi.lock()
+    const result = await useDesktopService().security.lock()
     if (!result.success) operationError.value = t('settings.security.password.errorFailed')
   } catch {
     operationError.value = t('settings.security.password.errorFailed')
