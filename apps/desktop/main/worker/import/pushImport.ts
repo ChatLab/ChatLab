@@ -1,7 +1,7 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { BetterSqliteAdapter } from '@openchatlab/node-runtime/src/better-sqlite3-adapter'
-import { computeAndSetOverviewCache, deleteSessionCache } from '@openchatlab/node-runtime/src/cache/session-cache'
+import { getDbPath, refreshImportCaches } from './utils'
 import {
   executeAnalyzePushImport,
   executePushImportUnlocked,
@@ -10,15 +10,12 @@ import {
   type PushImportOutcome,
   type PushImportPayload,
 } from '@openchatlab/node-runtime/src/services/push-importer'
-import { closeDatabase, getCacheDir, getDbDir, openRawDatabase } from '../core/dbCore'
-
-function getDbPath(sessionId: string): string {
-  return path.join(getDbDir(), `${sessionId}.db`)
-}
+import { closeDatabase, openRawDatabase } from '../core/dbCore'
 
 function createPushImportExecutionDeps(): PushImportExecutionDeps {
   return {
     getDbPath,
+    postImportHook: refreshImportCaches,
     openDatabase(id, options) {
       const dbPath = getDbPath(id)
       if (!options.create && !fs.existsSync(dbPath)) throw new Error(`Session database not found: ${id}`)
@@ -39,30 +36,8 @@ function createPushImportExecutionDeps(): PushImportExecutionDeps {
   }
 }
 
-function refreshImportCaches(sessionId: string): void {
-  const cacheDir = getCacheDir()
-  try {
-    const rawDb = openRawDatabase(getDbPath(sessionId))
-    try {
-      computeAndSetOverviewCache(new BetterSqliteAdapter(rawDb), sessionId, cacheDir)
-    } finally {
-      rawDb.close()
-    }
-  } catch (error) {
-    // Cache refresh is best-effort and must not turn a successful import into a failure.
-    console.warn('[Worker] pushImport: failed to refresh overview cache', error)
-  }
-
-  if (cacheDir) {
-    deleteSessionCache(sessionId, path.join(cacheDir, 'query'))
-  }
-}
-
 export async function pushImport(sessionId: string, payload: PushImportPayload): Promise<PushImportOutcome> {
-  const outcome = await executePushImportUnlocked(createPushImportExecutionDeps(), sessionId, payload)
-
-  if (outcome.ok) refreshImportCaches(sessionId)
-  return outcome
+  return executePushImportUnlocked(createPushImportExecutionDeps(), sessionId, payload)
 }
 
 /** 只读复用 Push Import 的校验、去重和成员推断，不刷新缓存也不创建数据库。 */

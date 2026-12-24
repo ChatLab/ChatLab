@@ -219,6 +219,22 @@ test('continues incremental push indexing with the stored gap threshold', async 
   } finally {
     readDb.close()
   }
+
+  // A historical message can bridge two segments. Replaying it must leave the new summary intact.
+  const bridge = { messages: [{ sender: 'wxid_alice', timestamp: 150, type: 0, content: 'bridge' }] }
+  const backfill = await pushImport(manager, sessionId, bridge)
+  assert.equal(backfill.ok, true)
+  const merged = manager.openRawSessionDatabase(sessionId)
+  assert.deepEqual(merged.prepare('SELECT start_ts,end_ts,message_count FROM segment').all(), [
+    { start_ts: 100, end_ts: 200, message_count: 3 },
+  ])
+  merged.exec("UPDATE segment SET summary='kept'")
+  merged.close()
+  const replay = await pushImport(manager, sessionId, bridge)
+  assert.equal(replay.ok && replay.result.batch.writtenCount, 0)
+  const unchanged = manager.openRawSessionDatabase(sessionId, { readonly: true })
+  assert.deepEqual(unchanged.prepare('SELECT summary FROM segment').all(), [{ summary: 'kept' }])
+  unchanged.close()
 })
 
 test('rejects push imports while any writer holds the data-directory import lock', async (t) => {

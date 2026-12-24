@@ -41,6 +41,7 @@
     "viewConversionGuide": "View conversion guide",
     "errors": {
       "no_file_selected": "No file selected",
+      "import_result_unconfirmed": "The import result could not be confirmed. Check the session list before retrying.",
       "import_failed": "Import failed",
       "import_in_progress": "Another import is already in progress. Please try again later.",
       "unrecognized_format": "Unrecognized file format",

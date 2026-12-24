@@ -9,8 +9,35 @@ import {
   generateIncrementalSessionIndex as coreGenerateIncrementalSessionIndex,
   clearSessionIndex as coreClearSessionIndex,
   getSessionIndexStats,
+  normalizeSessionGapThreshold,
+  type DatabaseAdapter,
 } from '@openchatlab/core'
 import type { SessionRuntimeAdapter } from './adapters'
+import { appLogger } from '../logging/app-logger'
+
+/** Keep each writer's transaction boundary. Only newly accepted timestamps can turn an append into a backfill. */
+export function updateImportedSessionIndex(
+  db: DatabaseAdapter,
+  change:
+    | { mode: 'create'; gapThreshold?: number; generate?: typeof coreGenerateSessionIndex }
+    | { mode: 'append'; writtenCount: number; minWrittenTs: number; preWriteMaxTs: number }
+): boolean {
+  if (change.mode === 'append' && change.writtenCount === 0) return false
+  try {
+    if (change.mode === 'create') {
+      const generate = change.generate ?? coreGenerateSessionIndex
+      generate(db, normalizeSessionGapThreshold(change.gapThreshold))
+    } else {
+      const threshold = getSessionIndexStats(db).gapThreshold
+      if (change.minWrittenTs < change.preWriteMaxTs) coreGenerateSessionIndex(db, threshold)
+      else coreGenerateIncrementalSessionIndex(db, threshold)
+    }
+    return true
+  } catch (error) {
+    appLogger.warn('import', 'Failed to update the segment index during ' + change.mode, error)
+    return false
+  }
+}
 
 export function generateIndex(adapter: SessionRuntimeAdapter, sessionId: string, gapThreshold: number = 1800): number {
   const db = adapter.ensureWritable(sessionId)

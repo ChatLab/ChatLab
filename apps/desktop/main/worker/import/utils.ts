@@ -8,7 +8,7 @@ import * as path from 'path'
 import { parentPort } from 'worker_threads'
 import { getDbDir, getCacheDir, openRawDatabase } from '../core/dbCore'
 import { computeAndSetOverviewCache, deleteSessionCache } from '@openchatlab/node-runtime/src/cache/session-cache'
-import { appLogger } from '@openchatlab/node-runtime/src/logging/app-logger'
+import { invalidateMemberMutationCaches } from '@openchatlab/node-runtime/src/services/member-service'
 import type { DatabaseAdapter } from '@openchatlab/core'
 import { CHAT_DB_TABLES, CHAT_DB_INDEXES } from '@openchatlab/core'
 import type { ParseProgress } from '@openchatlab/parser'
@@ -59,12 +59,10 @@ export function createDatabaseWithoutIndexes(sessionId: string): Database.Databa
 
 export function refreshImportCaches(db: DatabaseAdapter, sessionId: string) {
   const cacheDir = getCacheDir()
-  try {
-    computeAndSetOverviewCache(db, sessionId, cacheDir)
-  } catch (error) {
-    appLogger.warn('import', 'Failed to refresh overview cache', error)
-  }
-  if (cacheDir) deleteSessionCache(sessionId, path.join(cacheDir, 'query'))
+  if (!cacheDir) return
+  invalidateMemberMutationCaches(sessionId, cacheDir)
+  deleteSessionCache(sessionId, path.join(cacheDir, 'query'))
+  computeAndSetOverviewCache(db, sessionId, cacheDir)
 }
 
 /**

@@ -128,3 +128,50 @@ test('batch import delegates scheduling and cancellation to a capable backend ad
   )
   assert.equal(cancelCalls, 1)
 })
+
+test('final batch results remove provisional session links and apply identity only to confirmed sessions', async () => {
+  Object.defineProperties(globalThis, {
+    localStorage: { configurable: true, value: createMemoryStorage() },
+    sessionStorage: { configurable: true, value: createMemoryStorage() },
+  })
+  const applied: string[] = []
+  const sessions = [{ id: 'kept', name: 'Kept' }]
+  registerAdapter('data', {
+    getSessions: async () => sessions,
+    tryApplyOwnerProfile: async (id: string) => {
+      applied.push(id)
+      return { applied: false }
+    },
+  } as unknown as DataAdapter)
+  setActivePinia(createPinia())
+  const { useSessionStore } = await import('./session')
+  const store = useSessionStore()
+  registerAdapter('import', {
+    async importBatch(items, _options, onProgress) {
+      const first = {
+        id: items[0].id,
+        status: 'success' as const,
+        result: {
+          success: true,
+          sessionId: 'removed',
+          importMode: 'created' as const,
+          newMessageCount: 8,
+          duplicateCount: 1,
+        },
+      }
+      onProgress?.({ index: 0, event: 'complete', result: first })
+      assert.equal(store.batchFiles[0].status, 'success')
+      assert.deepEqual(applied, [])
+      return [
+        { id: first.id, status: 'failed' as const, error: 'gate failed' },
+        { id: items[1].id, status: 'success' as const, result: { success: true, sessionId: 'kept' } },
+      ]
+    },
+  } as ImportAdapter)
+  const result = await store.importFiles(['first.json', 'second.json'])
+  assert.equal(result.success, 1)
+  assert.equal(result.failed, 1)
+  assert.deepEqual(result.files[0], { name: 'first.json', path: 'first.json', status: 'failed', error: 'gate failed' })
+  assert.deepEqual(applied, ['kept'])
+  assert.equal(store.sessions[0]?.id, 'kept')
+})

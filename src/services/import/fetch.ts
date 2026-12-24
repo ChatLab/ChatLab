@@ -125,7 +125,10 @@ export class FetchImportAdapter implements ImportAdapter {
 
     const activeBatch = { id: crypto.randomUUID(), cancelRequested: false }
     this.activeBatch = activeBatch
-    const completedResults: Array<BatchImportItemResult | undefined> = Array(items.length)
+    const settled: Array<BatchImportItemResult | undefined> = Array(items.length)
+    let confirmed: BatchImportItemResult[] | undefined
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+    let terminalError = 'error.import_result_unconfirmed'
     try {
       const response = await fetchWithAuth(`${getBaseUrl()}/import/batch`, {
         method: 'POST',
@@ -134,7 +137,7 @@ export class FetchImportAdapter implements ImportAdapter {
       })
       if (activeBatch.cancelRequested) await this.requestBatchCancellation(activeBatch.id)
       if (!response.ok || !response.body) {
-        const error = await uploadError(response)
+        const error = response.ok ? terminalError : await uploadError(response)
         return items.map((item) => ({
           id: item.id,
           status: 'failed',
@@ -142,11 +145,9 @@ export class FetchImportAdapter implements ImportAdapter {
         }))
       }
 
-      const reader = response.body.getReader()
+      reader = response.body.getReader()
       const decoder = new TextDecoder()
       let buffer = ''
-      let results: BatchImportItemResult[] | null = null
-      let terminalError: string | null = null
       let eventType = ''
 
       while (true) {
@@ -168,39 +169,27 @@ export class FetchImportAdapter implements ImportAdapter {
             onProgress?.({ index: data.index, event: 'progress', progress: data.progress })
           } else if (eventType === 'batch-complete') {
             const result = normalizeBatchResult(items, data.index, data.result)
-            completedResults[data.index] = result
+            if (result.status !== 'success') settled[data.index] = result
             onProgress?.({ index: data.index, event: 'complete', result })
           } else if (eventType === 'done') {
-            results = (data as unknown[]).map((result, index) => normalizeBatchResult(items, index, result))
+            if (isCompleteBatch(data, items.length)) {
+              confirmed = data.map((result, index) => normalizeBatchResult(items, index, result))
+            }
           } else if (eventType === 'error') {
             terminalError = typeof data?.error === 'string' ? data.error : 'Batch import failed'
           }
           eventType = ''
         }
       }
-      return (
-        results ??
-        items.map(
-          (item, index): BatchImportItemResult =>
-            completedResults[index] ?? {
-              id: item.id,
-              status: 'failed',
-              error: terminalError ?? 'Batch response ended without results',
-            }
-        )
-      )
-    } catch (error) {
-      return items.map(
-        (item, index): BatchImportItemResult =>
-          completedResults[index] ?? {
-            id: item.id,
-            status: 'failed',
-            error: error instanceof Error ? error.message : String(error),
-          }
-      )
+    } catch {
+      // A read can fail even after a complete done event. Only that event can confirm success.
     } finally {
+      reader?.releaseLock()
       if (this.activeBatch === activeBatch) this.activeBatch = null
     }
+    return (
+      confirmed ?? items.map((item, index) => settled[index] ?? { id: item.id, status: 'failed', error: terminalError })
+    )
   }
 
   cancelActiveImport(): void {
@@ -411,6 +400,21 @@ export class FetchImportAdapter implements ImportAdapter {
       await consumeSseStream<ImportResult>(res, { success: false, error: 'Unknown error' }, onProgress)
     )
   }
+}
+
+// CLI Web numbers files in upload order, independently of the caller's IDs.
+function isCompleteBatch(data: unknown, size: number): data is BatchImportItemResult[] {
+  if (!Array.isArray(data) || data.length !== size) return false
+  return data.every((row, index) => {
+    if (row?.id !== String(index)) return false
+    if (row.status === 'failed' || row.status === 'cancelled') return true
+    return (
+      row.status === 'success' &&
+      row.result?.success === true &&
+      typeof row.result.sessionId === 'string' &&
+      row.result.sessionId.length > 0
+    )
+  })
 }
 
 function normalizeBatchResult(items: BatchImportItem[], index: number, raw: any): BatchImportItemResult {

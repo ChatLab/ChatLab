@@ -41,6 +41,7 @@
     "viewConversionGuide": "変換ガイドを見る",
     "errors": {
       "no_file_selected": "ファイルが選択されていません",
+      "import_result_unconfirmed": "インポート結果を確認できませんでした。再試行する前にセッション一覧をご確認ください。",
       "import_failed": "インポートに失敗しました",
       "import_in_progress": "別のインポートが実行中です。しばらくしてから再試行してください。",
       "unrecognized_format": "認識できないファイル形式です",

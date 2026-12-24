@@ -41,6 +41,7 @@
     "viewConversionGuide": "查看转换指南",
     "errors": {
       "no_file_selected": "未选择文件",
+      "import_result_unconfirmed": "未能确认导入结果，请先查看会话列表再决定是否重试。",
       "import_failed": "导入失败",
       "import_in_progress": "已有导入任务正在进行，请稍后重试",
       "unrecognized_format": "无法识别的文件格式",

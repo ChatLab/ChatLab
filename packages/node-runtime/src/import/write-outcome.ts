@@ -1,3 +1,4 @@
+import type { DatabaseAdapter } from '@openchatlab/core'
 import { appLogger } from '../logging/app-logger'
 
 /** Internal facts sent from the writer to the host, including after a failed finalization. */
@@ -32,5 +33,16 @@ export async function removeFailedImport(
       state: 'cleanup-failed',
       cleanupError: error instanceof Error ? error.message : String(error),
     }
+  }
+}
+
+export type PostImportHook = (db: DatabaseAdapter, sessionId: string) => void | Promise<void>
+
+/** Optional cache work must never turn an accepted import into a replay. */
+export async function runPostImportHook(hook: PostImportHook | undefined, db: DatabaseAdapter, sessionId: string) {
+  try {
+    await hook?.(db, sessionId)
+  } catch (error) {
+    appLogger.warn('import', 'Failed to refresh caches after a committed import', error)
   }
 }

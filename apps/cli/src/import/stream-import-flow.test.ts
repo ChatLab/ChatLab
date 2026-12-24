@@ -276,6 +276,19 @@ test('autoImport refreshes the cached list and details when only a silent member
   assert.equal(result.session?.memberCount, 2)
   assert.equal(sessionService.listAnalysisSessions(adapter, options)[0].memberCount, 2)
   assert.equal(sessionService.getAnalysisSession(adapter, created.sessionId, options)?.memberCount, 2)
+
+  // A failed timestamp update cannot roll back the roster that already committed.
+  const target = manager.openRawSessionDatabase(created.sessionId)
+  target.exec(
+    "CREATE TRIGGER abort_timestamp BEFORE UPDATE OF imported_at ON meta BEGIN SELECT RAISE(ABORT,'timestamp failed'); END;"
+  )
+  target.close()
+  data.members.push({ platformId: 'u3', accountName: 'Eve' })
+  fs.writeFileSync(file, JSON.stringify(data))
+  const failed = await incrementalImport(manager, created.sessionId, file, { metaUpdateMode: 'none' })
+  assert.equal(failed.failure?.state, 'committed')
+  assert.equal(failed.newMessageCount, 0)
+  assert.equal(sessionService.listAnalysisSessions(adapter, options)[0].memberCount, 3)
 })
 
 test('autoImportBatch holds one lock, coalesces the same target, and preserves independent results', async (t) => {
@@ -503,10 +516,18 @@ test('autoImportBatch removes newly created sessions when the shared compatibili
   }
   const file = writeBatchChatFile(root, 'gate.json', 'gate', 'message')
 
-  const results = await autoImportBatch(manager, [{ id: 'gate', filePath: file, sessionId: 'gate-session' }])
-
-  assert.equal(results[0].status, 'failed')
-  assert.equal(results[0].status === 'failed' && results[0].error, 'compatibility gate unavailable')
+  const second = writeBatchChatFile(root, 'next.json', 'gate', 'follow-up')
+  const results = await autoImportBatch(manager, [
+    { id: 'gate', filePath: file, sessionId: 'gate-session' },
+    { id: 'next', filePath: second, sessionId: 'gate-session' },
+  ])
+  for (const item of results) {
+    assert.equal(item.status, 'failed')
+    if (item.status !== 'failed') continue
+    assert.equal(item.error, 'compatibility gate unavailable')
+    assert.equal(item.result?.failure?.state, 'removed')
+    assert.equal(item.result?.sessionId, undefined)
+  }
   assert.equal(fs.existsSync(path.join(root, 'data', 'databases', 'gate-session.db')), false)
 })
 

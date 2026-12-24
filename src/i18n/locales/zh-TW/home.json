@@ -41,6 +41,7 @@
     "viewConversionGuide": "查看轉換指南",
     "errors": {
       "no_file_selected": "未選擇檔案",
+      "import_result_unconfirmed": "無法確認匯入結果，請先查看對話列表再決定是否重試。",
       "import_failed": "匯入失敗",
       "import_in_progress": "已有匯入工作正在進行，請稍後再試",
       "unrecognized_format": "無法識別的檔案格式",

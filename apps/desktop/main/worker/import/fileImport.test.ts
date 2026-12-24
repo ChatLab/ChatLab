@@ -4,11 +4,22 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { ImportInProgressError, withDataDirImportLock } from '@openchatlab/node-runtime/src/import/import-lock'
+import { CHAT_DB_TABLES } from '@openchatlab/core'
+import { BetterSqliteAdapter } from '@openchatlab/node-runtime/src/better-sqlite3-adapter'
+import {
+  getCache,
+  getValidatedOverviewCache,
+  CACHE_KEY_MEMBERS,
+  CACHE_KEY_OVERVIEW,
+} from '@openchatlab/node-runtime/src/cache/session-cache'
+import { refreshImportCaches } from './utils'
+import { runPostImportHook } from '@openchatlab/node-runtime/src/import/write-outcome'
+
 import { NodePathProvider } from '@openchatlab/node-runtime/src/node-path-provider'
 import { raiseChatDbCompatibilityGate } from '@openchatlab/node-runtime/src/migrations/chat-db-migrations'
 import { readDataDirCompatibilityMeta } from '@openchatlab/node-runtime/src/data-dir-compat'
 import { runImportWrite } from '@openchatlab/node-runtime/src/services/import-service'
-import { initDbDir, openDatabase, closeDatabase, closeAllDatabases } from '../core/dbCore'
+import { openRawDatabase, initDbDir, openDatabase, closeDatabase, closeAllDatabases } from '../core/dbCore'
 import { streamImport, autoImport } from './streamImport'
 import { incrementalImport } from './incrementalImport'
 
@@ -76,4 +87,29 @@ test('Desktop holds the host lock through dispatch and cleanup and repairs the m
   assert.equal(fs.existsSync(path.join(dbDir, 'new-session.db')), false)
   assert.equal(fs.existsSync(path.join(dbDir, 'existing.db')), true)
   await withDataDirImportLock(root, async () => {})
+})
+
+test('a failed Desktop prewarm leaves a cache miss and the next read sees the committed roster', async (t) => {
+  const root = fs.mkdtempSync(path.join(process.env.CHATLAB_TEST_TMPDIR ?? os.tmpdir(), 'chatlab-prewarm-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const cache = path.join(root, 'cache')
+  initDbDir(root, cache, path.join(root, 'temp'), nativeBinding, path.join(root, 'logs'))
+  const id = 'prewarm'
+  const dbPath = path.join(root, id + '.db')
+  const db = new BetterSqliteAdapter(openRawDatabase(dbPath))
+  db.exec(CHAT_DB_TABLES)
+  db.exec("INSERT INTO member(platform_id,account_name) VALUES ('a','Alice')")
+  assert.equal(getValidatedOverviewCache(db, id, cache).totalMembers, 1)
+  db.exec("INSERT INTO member(platform_id,account_name) VALUES ('b','Bob')")
+  db.close()
+  // The optional warm-up query cannot run, but the old cache must not win on the same MAX(message.id).
+  await runPostImportHook(refreshImportCaches, db, id)
+  assert.equal(getCache(id, CACHE_KEY_MEMBERS, cache), null)
+  assert.equal(getCache(id, CACHE_KEY_OVERVIEW, cache), null)
+  const current = new BetterSqliteAdapter(openRawDatabase(dbPath, { readonly: true }))
+  try {
+    assert.equal(getValidatedOverviewCache(current, id, cache).totalMembers, 2)
+  } finally {
+    current.close()
+  }
 })
