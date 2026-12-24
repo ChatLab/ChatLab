@@ -14,6 +14,7 @@ import { resolveDesktopNativeBinding } from '../runtime/native-sqlite'
 import { assertDesktopDataDirCompatible, createDesktopRuntimeIdentity, getDesktopAppVersion } from '../runtime/compat'
 import { getPathProvider } from '../paths/provider'
 import {
+  appLogger,
   DatabaseManager,
   IMPORT_IN_PROGRESS_ERROR_KEY,
   runImportWrite,
@@ -29,12 +30,14 @@ import type {
   PushImportOutcome,
   PushImportPayload,
 } from '@openchatlab/node-runtime'
-import { getWorkerRequestTimeoutMs, isRestartableReadOnlyRequestType } from './workerTimeoutPolicy'
+import {
+  getWorkerRequestTimeoutMs,
+  isImportWriteRequest,
+  isRestartableReadOnlyRequestType,
+} from './workerTimeoutPolicy'
 
-interface WorkerRequestOptions {
-  timeoutMs?: number
-  restartOnTimeout?: boolean
-}
+let unconfirmedImport = false
+const unconfirmedMessage = 'Worker exited during import. Restart ChatLab and check the session before retrying.'
 
 // Worker 实例
 let worker: Worker | null = null
@@ -46,6 +49,7 @@ const pendingRequests = new Map<
     resolve: (value: any) => void
     reject: (error: Error) => void
     timeout?: ReturnType<typeof setTimeout>
+    type: string
     restartOnTimeout: boolean
     onProgress?: (progress: ParseProgress) => void // 进度回调
   }
@@ -159,12 +163,17 @@ export function initWorker(): void {
       const { id, type, success, result, error, payload } = message
 
       const pending = pendingRequests.get(id)
-      if (!pending) return
+      if (!pending || worker !== initializedWorker) return
 
       // 处理进度消息（不删除 pending，因为还没完成）
       if (type === 'progress') {
         if (pending.onProgress) {
-          pending.onProgress(payload)
+          try {
+            pending.onProgress(payload)
+          } catch (error) {
+            pending.onProgress = undefined
+            appLogger.warn('worker', 'Import progress listener unavailable', error)
+          }
         }
         return
       }
@@ -194,8 +203,12 @@ export function initWorker(): void {
       }
       worker = null
 
-      // 拒绝所有等待中的请求
-      rejectAllPending(new Error('Worker exited unexpectedly'))
+      // An exit without a reply cannot distinguish a rolled-back write from a committed one.
+      if ([...pendingRequests.values()].some((p) => isImportWriteRequest(p.type))) {
+        unconfirmedImport = true
+        appLogger.error('worker', unconfirmedMessage)
+      }
+      rejectAllPending(new Error(unconfirmedImport ? unconfirmedMessage : 'Worker exited unexpectedly'))
     })
 
     console.log('[WorkerManager] Worker initialized successfully')
@@ -208,77 +221,35 @@ export function initWorker(): void {
 /**
  * 发送消息到 Worker 并等待响应
  */
-function sendToWorker<T>(type: string, payload: any, options: number | WorkerRequestOptions = {}): Promise<T> {
-  return new Promise((resolve, reject) => {
-    if (!worker) {
-      try {
-        initWorker()
-      } catch (error) {
-        reject(new Error('Worker not initialized'))
-        return
-      }
-    }
-
-    const timeoutMs = typeof options === 'number' ? options : (options.timeoutMs ?? getWorkerRequestTimeoutMs(type))
-    const restartOnTimeout =
-      typeof options === 'number'
-        ? isRestartableReadOnlyRequestType(type)
-        : (options.restartOnTimeout ?? isRestartableReadOnlyRequestType(type))
-    const requestWorker = worker!
-    const id = `req_${++requestIdCounter}`
-
-    const timeout = setTimeout(() => {
-      if (pendingRequests.has(id)) {
-        pendingRequests.delete(id)
-        reject(new Error(`Worker request timeout: ${type}`))
-        if (restartOnTimeout) {
-          terminateWorkerAfterQueryTimeout(type, requestWorker)
-        }
-      }
-    }, timeoutMs)
-
-    pendingRequests.set(id, { resolve, reject, timeout, restartOnTimeout })
-
-    requestWorker.postMessage({ id, type, payload })
-  })
-}
-
-/**
- * 发送消息到 Worker 并等待响应（带进度回调）
- * 用于流式导入等长时间操作
- */
-function sendToWorkerWithProgress<T>(
+function sendToWorker<T>(
   type: string,
-  payload: any,
-  onProgress?: (progress: ParseProgress) => void,
-  timeoutMs: number | null = 600000 // 默认 10 分钟超时；null 表示由调用方持有直至 Worker 完成
+  payload: unknown,
+  options: { timeoutMs?: number; onProgress?: (progress: ParseProgress) => void } = {}
 ): Promise<T> {
   return new Promise((resolve, reject) => {
-    if (!worker) {
-      try {
-        initWorker()
-      } catch (error) {
-        reject(new Error('Worker not initialized'))
-        return
-      }
-    }
-
+    if (unconfirmedImport && isImportWriteRequest(type)) throw new Error(unconfirmedMessage)
+    if (!worker) initWorker()
     const requestWorker = worker!
     const id = `req_${++requestIdCounter}`
-
+    const restartOnTimeout = isRestartableReadOnlyRequestType(type)
+    const timeoutMs = options.timeoutMs ?? getWorkerRequestTimeoutMs(type)
     const timeout =
       timeoutMs === null
         ? undefined
         : setTimeout(() => {
-            if (pendingRequests.has(id)) {
-              pendingRequests.delete(id)
-              reject(new Error(`Worker request timeout: ${type}`))
-            }
+            if (!pendingRequests.delete(id)) return
+            reject(new Error(`Worker request timeout: ${type}`))
+            if (restartOnTimeout) terminateWorkerAfterQueryTimeout(type, requestWorker)
           }, timeoutMs)
 
-    pendingRequests.set(id, { resolve, reject, timeout, restartOnTimeout: false, onProgress })
-
-    requestWorker.postMessage({ id, type, payload })
+    pendingRequests.set(id, { type, resolve, reject, timeout, restartOnTimeout, onProgress: options.onProgress })
+    try {
+      requestWorker.postMessage({ id, type, payload })
+    } catch (error) {
+      pendingRequests.delete(id)
+      if (timeout) clearTimeout(timeout)
+      reject(error)
+    }
   })
 }
 
@@ -338,7 +309,7 @@ export async function pluginQuery<T = Record<string, any>>(
   sql: string,
   params: any[] | Record<string, any> = []
 ): Promise<T[]> {
-  return sendToWorker('pluginQuery', { sessionId, sql, params }, 120000)
+  return sendToWorker('pluginQuery', { sessionId, sql, params }, { timeoutMs: 120000 })
 }
 
 // ==================== 导出的异步 API ====================
@@ -446,7 +417,7 @@ export async function getChatOverview(
 }
 
 export async function closeDatabase(sessionId: string): Promise<void> {
-  return sendToWorker('closeDatabase', { sessionId })
+  if (worker) await sendToWorker('closeDatabase', { sessionId })
 }
 
 // ==================== 成员管理 API ====================
@@ -527,7 +498,7 @@ export async function streamParseFileInfo(
   fileSize: number
   tempDbPath: string
 }> {
-  return sendToWorkerWithProgress('streamParseFileInfo', { filePath }, onProgress)
+  return sendToWorker('streamParseFileInfo', { filePath }, { onProgress })
 }
 
 const desktopImportHost: ImportWriteHost = {
@@ -559,10 +530,10 @@ export async function streamImport(
   return runImportWrite<StreamImportResult>(
     desktopImportHost,
     () =>
-      sendToWorkerWithProgress<StreamImportResult>(
+      sendToWorker<StreamImportResult>(
         'streamImport',
         { filePath, formatOptions, externalSessionId, sessionGapThreshold },
-        onProgress
+        { onProgress }
       ),
     () => ({ success: false, error: IMPORT_IN_PROGRESS_ERROR_KEY })
   )
@@ -578,10 +549,10 @@ export async function autoImport(
   return runImportWrite<AutoImportResult>(
     desktopImportHost,
     () =>
-      sendToWorkerWithProgress<AutoImportResult>(
+      sendToWorker<AutoImportResult>(
         'autoImport',
         { filePath, formatOptions, explicitSessionId, sessionGapThreshold },
-        onProgress
+        { onProgress }
       ),
     () => ({ success: false, error: IMPORT_IN_PROGRESS_ERROR_KEY })
   )
@@ -609,7 +580,7 @@ export async function autoImportBatch(
   return runImportWrite<AutoImportBatchItemResult[]>(
     desktopImportHost,
     () =>
-      sendToWorkerWithProgress<AutoImportBatchItemResult[]>(
+      sendToWorker<AutoImportBatchItemResult[]>(
         'autoImportBatch',
         {
           batchId,
@@ -617,8 +588,7 @@ export async function autoImportBatch(
           concurrency: options?.concurrency ?? resolveDefaultBatchConcurrency(items.length),
           sessionGapThreshold: options?.sessionGapThreshold,
         },
-        onProgress as (progress: ParseProgress) => void,
-        null
+        { onProgress: onProgress as (progress: ParseProgress) => void }
       ),
 
     () => items.map((item) => ({ id: item.id, status: 'failed', error: IMPORT_IN_PROGRESS_ERROR_KEY }))
@@ -655,7 +625,10 @@ export async function analyzePushImport(
 export async function deleteImportedSession(sessionId: string): Promise<void> {
   await closeDatabase(sessionId)
   const runtime = createDesktopRuntimeIdentity(getDesktopAppVersion(app.getVersion()))
-  new DatabaseManager(getPathProvider(), { runtime }).deleteSessionDatabaseFiles(sessionId)
+  new DatabaseManager(getPathProvider(), {
+    runtime,
+    nativeBinding: resolveDesktopNativeBinding(),
+  }).deleteSessionDatabaseFiles(sessionId)
 }
 
 /**
@@ -979,7 +952,7 @@ export interface ExportFileParams {
 export async function exportFilterResultToFile(
   params: ExportFileParams
 ): Promise<{ success: boolean; filePath?: string; error?: string }> {
-  return sendToWorker('exportFilterResultToFile', params, 600000)
+  return sendToWorker('exportFilterResultToFile', params, { timeoutMs: 600000 })
 }
 
 // ==================== 增量导入 ====================
@@ -1015,12 +988,7 @@ export async function incrementalImport(
 ): Promise<IncrementalImportResult> {
   return runImportWrite<IncrementalImportResult>(
     desktopImportHost,
-    () =>
-      sendToWorkerWithProgress<IncrementalImportResult>(
-        'incrementalImport',
-        { sessionId, filePath, options },
-        onProgress
-      ),
+    () => sendToWorker<IncrementalImportResult>('incrementalImport', { sessionId, filePath, options }, { onProgress }),
     () => ({ success: false, newMessageCount: 0, error: IMPORT_IN_PROGRESS_ERROR_KEY })
   )
 }
