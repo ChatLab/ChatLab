@@ -10,7 +10,7 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import * as os from 'os'
-import { execSync } from 'child_process'
+import { execSync, execFileSync } from 'child_process'
 import { resolveCliPath } from '../paths'
 
 const SERVICE_LABEL = 'fun.chatlab.daemon'
@@ -110,10 +110,10 @@ function getUid(): string {
 
 function launchctlLoad(plistPath: string): void {
   try {
-    execSync(`launchctl bootstrap gui/${getUid()} "${plistPath}"`, { stdio: 'pipe' })
+    execFileSync('launchctl', ['bootstrap', `gui/${getUid()}`, plistPath], { stdio: 'pipe' })
   } catch {
     try {
-      execSync(`launchctl load "${plistPath}"`, { stdio: 'pipe' })
+      execFileSync('launchctl', ['load', plistPath], { stdio: 'pipe' })
     } catch (err) {
       throw new Error(`launchctl load failed: ${err instanceof Error ? err.message : err}`)
     }
@@ -122,10 +122,10 @@ function launchctlLoad(plistPath: string): void {
 
 function launchctlUnload(plistPath: string): void {
   try {
-    execSync(`launchctl bootout gui/${getUid()}/${SERVICE_LABEL}`, { stdio: 'pipe' })
+    execFileSync('launchctl', ['bootout', `gui/${getUid()}/${SERVICE_LABEL}`], { stdio: 'pipe' })
   } catch {
     try {
-      execSync(`launchctl unload "${plistPath}"`, { stdio: 'pipe' })
+      execFileSync('launchctl', ['unload', plistPath], { stdio: 'pipe' })
     } catch {
       // already unloaded, ignore
     }
