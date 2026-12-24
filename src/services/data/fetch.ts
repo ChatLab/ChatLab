@@ -94,8 +94,13 @@ export class FetchDataAdapter implements DataAdapter {
     return get('/sessions')
   }
 
-  getSession(sessionId: string): Promise<AnalysisSession | null> {
-    return get(`/sessions/${sessionId}`)
+  async getSession(sessionId: string): Promise<AnalysisSession | null> {
+    try {
+      return await get<AnalysisSession>(`/sessions/${sessionId}`)
+    } catch (error) {
+      if (error instanceof Error && 'status' in error && error.status === 404) return null
+      throw error
+    }
   }
 
   async deleteSession(sessionId: string): Promise<boolean> {

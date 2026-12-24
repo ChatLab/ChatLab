@@ -5,6 +5,7 @@ import type { AnalysisSession, MessageType } from '@/types/base'
 import type { MemberActivity, HourlyActivity, DailyActivity } from '@/types/analysis'
 import { useI18n } from 'vue-i18n'
 import { formatLocalizedDate } from '@/utils'
+import { useSessionStore } from '@/stores/session'
 import { getRouteSessionId } from '@/routes/session'
 import { useTimeSelect } from './useTimeSelect'
 import { useDataService } from '@/services'
@@ -32,7 +33,10 @@ export function useSessionAnalysisPageBase(options: UseSessionAnalysisPageBaseOp
   const isLoading = ref(true)
   const isInitialLoad = ref(true)
   const isSessionSwitching = ref(true)
-  const session = ref<AnalysisSession | null>(null)
+  const sessionStore = useSessionStore()
+  // A listed chat can still have an unavailable detail. Only show it after a successful read.
+  const detailAvailable = ref(false)
+  const session = computed(() => (detailAvailable.value ? sessionStore.getSessionById(currentSessionId.value) : null))
   const memberActivity = ref<MemberActivity[]>([])
   const hourlyActivity = ref<HourlyActivity[]>([])
   const dailyActivity = ref<DailyActivity[]>([])
@@ -168,13 +172,12 @@ export function useSessionAnalysisPageBase(options: UseSessionAnalysisPageBaseOp
     const loadVersion = ++baseLoadVersion
     isInitialLoad.value = true
     try {
-      const sessionData = await useDataService().getSession(sessionId)
+      const sessionData = await sessionStore.loadSession(sessionId)
       if (loadVersion !== baseLoadVersion || currentSessionId.value !== sessionId) return
-      session.value = sessionData
+      detailAvailable.value = !!sessionData
     } catch (error) {
       if (loadVersion === baseLoadVersion && currentSessionId.value === sessionId) {
-        session.value = null
-        console.error('加载基础数据失败:', error)
+        console.error('Failed to load session details:', error)
       }
     } finally {
       if (loadVersion === baseLoadVersion && currentSessionId.value === sessionId) {
@@ -220,7 +223,7 @@ export function useSessionAnalysisPageBase(options: UseSessionAnalysisPageBaseOp
     currentSessionId,
     (sessionId) => {
       activeTab.value = resolveActiveTabFromRoute()
-      session.value = null
+      detailAvailable.value = false
       analysisLoadVersion++
       loadedAnalysisScopeKey = null
       resetTimeRange()

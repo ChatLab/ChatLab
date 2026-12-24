@@ -153,7 +153,7 @@ function viewSource(entry: AIMemoryManagementEntry): void {
 function getEntityLabel(entry: AIMemoryManagementEntry): string {
   if (!entry.scopeId) return ''
   if (entry.scopeType === 'contact') return contactNames.value.get(entry.scopeId) ?? entry.scopeId
-  return sessionStore.sessions.find((session) => session.id === entry.scopeId)?.name ?? entry.scopeId
+  return sessionStore.getSessionById(entry.scopeId)?.name ?? entry.scopeId
 }
 
 async function loadContactNames(memories: AIMemoryManagementEntry[]): Promise<void> {

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import test, { beforeEach } from 'node:test'
+import { createPinia, setActivePinia } from 'pinia'
 import { effectScope, nextTick, reactive, watch } from 'vue'
 import { createMemoryHistory, createRouter, type RouteLocationNormalizedLoaded, type Router } from 'vue-router'
 import { deleteSessionAndLeave, getSessionRoute } from '@/routes/session'
@@ -7,6 +8,11 @@ import { ChatType, MessageType } from '@/types/base'
 import type { DailyActivity, HourlyActivity, MemberActivity } from '@/types/analysis'
 import { registerAdapter } from '@/services/registry'
 import type { DataAdapter } from '@/services/data/types'
+
+beforeEach(() => {
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => null } })
+  setActivePinia(createPinia())
+})
 
 interface Deferred<T> {
   promise: Promise<T>
@@ -140,6 +146,63 @@ test('only a successful delete of the still visible chat leaves its page', async
   assert.equal(router.currentRoute.value.path, '/')
 })
 
+test('the page and catalog show the same title, counts and owner without losing a valid page on refresh failure', async (t) => {
+  await t.mock.module('@/utils', { namedExports: { formatLocalizedDate: () => '' } })
+  const { useSessionAnalysisPageBase } = await import('./useSessionAnalysisPageBase')
+  const { useSessionStore } = await import('@/stores/session')
+  const store = useSessionStore()
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  t.mock.method(console, 'error', () => undefined)
+  const chat = { id: 'first', name: 'First', messageCount: 5, ownerId: null }
+  let detail: typeof chat | null | Error = chat
+  const catalog = createDeferred<object[]>()
+  let list = catalog.promise
+  registerAdapter('data', {
+    getSessions: () => list,
+    getSession: async () => {
+      if (detail instanceof Error) throw detail
+      return detail
+    },
+    renameSession: async () => true,
+  })
+  const loading = store.loadSessions()
+  const page = scope.run(() =>
+    useSessionAnalysisPageBase({
+      route: reactive({
+        name: 'group-chat',
+        params: { id: chat.id },
+        query: {},
+      }) as unknown as RouteLocationNormalizedLoaded,
+      router: { replace: async () => undefined } as unknown as Router,
+      defaultTab: 'ai-chat',
+      validTabIds: ['ai-chat'],
+    })
+  )!
+  await flushPromises()
+  assert.equal(page.session.value?.messageCount, 5)
+  assert.equal(store.sessions.length, 0)
+  await store.renameSession(chat.id, 'Updated')
+  assert.equal(page.session.value?.name, 'Updated')
+  catalog.resolve([{ ...chat, name: 'Stale', messageCount: 3 }])
+  await loading
+  assert.equal(store.sessions[0].name, 'Updated')
+  assert.equal(store.sessions[0].messageCount, 5)
+  list = Promise.resolve([{ ...chat, name: 'Updated', messageCount: 8, ownerId: 'alice', groupAvatar: 'new' }])
+  await store.loadSessions()
+  assert.equal(page.session.value?.messageCount, 8)
+  assert.equal(page.session.value?.ownerId, 'alice')
+  assert.equal(page.session.value?.groupAvatar, 'new')
+  detail = new Error('temporary outage')
+  await page.loadData()
+  assert.equal(page.session.value?.messageCount, 8)
+  detail = null
+  await page.loadData()
+  assert.equal(page.session.value, null)
+  assert.equal(page.isSessionSwitching.value, false)
+  assert.equal(store.sessions[0].name, 'Updated')
+})
+
 test('only the latest analysis load may update results and loading state', async (t) => {
   await t.mock.module('@/utils', {
     namedExports: {
@@ -192,7 +255,10 @@ test('only the latest analysis load may update results and loading state', async
   ])
   typeLoads[0]!.resolve([{ type: MessageType.TEXT, count: 1 }])
   await staleLoad
+  // Let the independent detail request complete while the active analysis is still pending.
+  await flushPromises()
 
+  assert.equal(page.session.value?.id, 'session-one')
   assert.equal(page.memberActivity.value.length, 0)
   assert.equal(page.isLoading.value, true)
   assert.equal(page.isSessionSwitching.value, true)

@@ -41,7 +41,7 @@ function setup(t: test.TestContext, service: object) {
   const runList = listComponent({
     vue: { ...Vue, onUnmounted: Vue.onScopeDispose },
     'vue-i18n': { useI18n: () => ({}) },
-    '@/stores/session': { useSessionStore: () => ({ sessions: [] }) },
+    '@/stores/session': { useSessionStore: () => ({ getSessionById: () => null }) },
     '@/services': { useMessageService: () => service },
     '@tanstack/vue-virtual': {
       useVirtualizer: () =>
@@ -79,7 +79,9 @@ test('record bubbles use the source owner even when a different chat is open', a
   const mocks = {
     vue: Vue,
     'vue-i18n': { useI18n: () => ({ t: (key: string) => key }) },
-    '@/stores/session': { useSessionStore: () => ({ sessions, currentSession: sessions[0], currentSessionId: 'a' }) },
+    '@/stores/session': {
+      useSessionStore: () => ({ getSessionById: (id: string) => sessions.find((item) => item.id === id) ?? null }),
+    },
   }
   const list = compileComponent(
     './MessageList.vue',

@@ -11,7 +11,7 @@ import { useRouter } from 'vue-router'
 import { getSessionRoute } from '@/routes/session'
 import { useI18n } from 'vue-i18n'
 import { useSessionStore, type BatchFileInfo, type MergeFileInfo } from '@/stores/session'
-import { useDataService, useImportService, usePlatformService, type ImportOptions, type ImportResult } from '@/services'
+import { useImportService, usePlatformService, type ImportOptions, type ImportResult } from '@/services'
 import { IS_ELECTRON } from '@/utils/platform'
 import { useCacheService } from '@/services/cache/service'
 import { getSessionGapThreshold } from '@/composables/useUiConfig'
@@ -152,8 +152,7 @@ function translateError(error: string): string {
 
 // 根据会话类型导航到对应页面
 async function navigateToSession(sessionId: string) {
-  const session =
-    sessionStore.sessions.find((item) => item.id === sessionId) ?? (await useDataService().getSession(sessionId))
+  const session = sessionStore.getSessionById(sessionId) ?? (await sessionStore.loadSession(sessionId))
   if (session) await router.push(getSessionRoute(session))
 }
 

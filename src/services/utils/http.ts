@@ -82,7 +82,7 @@ export async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
   handle401(resp)
   if (!resp.ok) {
     const text = await resp.text().catch(() => '')
-    throw new Error(`HTTP ${resp.status}: ${text}`)
+    throw Object.assign(new Error(`HTTP ${resp.status}: ${text}`), { status: resp.status })
   }
   return resp.json() as Promise<T>
 }

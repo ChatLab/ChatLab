@@ -24,7 +24,9 @@ test('generated turns keep the correct history, usage and save outcome', async (
       manager.replaceLatestMessageRound(...args),
   }
   try {
-    await t.mock.module('@/stores/session', { namedExports: { useSessionStore: () => ({ sessions: [] }) } })
+    await t.mock.module('@/stores/session', {
+      namedExports: { useSessionStore: () => ({ getSessionById: () => null }) },
+    })
     await t.mock.module('@/stores/settings', {
       namedExports: {
         useSettingsStore: () => ({

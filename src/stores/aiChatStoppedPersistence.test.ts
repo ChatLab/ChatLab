@@ -52,7 +52,7 @@ test('stopped turns survive reload and continuation without saving cancelled edi
   }
   try {
     await Promise.all([
-      t.mock.module('@/stores/session', { namedExports: { useSessionStore: () => ({ sessions: [] }) } }),
+      t.mock.module('@/stores/session', { namedExports: { useSessionStore: () => ({ getSessionById: () => null }) } }),
       t.mock.module('@/stores/settings', { namedExports: { useSettingsStore: () => settings } }),
       t.mock.module('@/stores/assistant', {
         namedExports: {
