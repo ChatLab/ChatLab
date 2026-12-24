@@ -211,6 +211,12 @@ export const useSessionStore = defineStore(
     // 批量导入状态
     const isBatchImporting = ref(false)
     const batchFiles = ref<BatchFileInfo[]>([])
+    function refreshBatchSessions() {
+      const ids = batchFiles.value.flatMap((file) =>
+        file.status === 'success' && file.sessionId ? [file.sessionId] : []
+      )
+      return refreshSessionData(ids)
+    }
     const batchImportCancelled = ref(false)
     const batchImportResult = ref<BatchImportResult | null>(null)
 
@@ -449,9 +455,8 @@ export const useSessionStore = defineStore(
         await new Promise((resolve) => setTimeout(resolve, 300))
 
         if (importResult.success && importResult.sessionId) {
-          await loadSessions()
-
           await applyOwnerProfileAfterImport(importResult.sessionId)
+          await refreshSessionData([importResult.sessionId])
 
           return {
             success: true,
@@ -552,7 +557,7 @@ export const useSessionStore = defineStore(
           result.status === 'success' && result.result.sessionId ? [result.result.sessionId] : []
         )
         for (const sessionId of successfulSessionIds) await applyOwnerProfileAfterImport(sessionId)
-        await loadSessions()
+        await refreshSessionData(successfulSessionIds)
 
         const result: BatchImportResult = {
           total: sources.length,
@@ -695,8 +700,7 @@ export const useSessionStore = defineStore(
         }
       }
 
-      // 刷新会话列表
-      await loadSessions()
+      await refreshBatchSessions()
 
       // 生成结果
       const result: BatchImportResult = {
@@ -842,6 +846,13 @@ export const useSessionStore = defineStore(
       mergeError.value = null
     }
 
+    function handleSessionDeleted(id: string) {
+      catalogChanges?.set(id, null)
+      catalogIds.value = catalogIds.value.filter((sessionId) => sessionId !== id)
+      forgetSession(id)
+      return loadSessions()
+    }
+
     /**
      * 删除会话
      */
@@ -849,10 +860,7 @@ export const useSessionStore = defineStore(
       try {
         const success = await useDataService().deleteSession(id)
         if (success) {
-          catalogChanges?.set(id, null)
-          catalogIds.value = catalogIds.value.filter((sessionId) => sessionId !== id)
-          forgetSession(id)
-          await loadSessions()
+          await handleSessionDeleted(id)
         }
         return success
       } catch (error) {
@@ -915,7 +923,7 @@ export const useSessionStore = defineStore(
     /**
      * 尝试用已保存的平台 owner profile 自动补全会话 owner（唯一匹配才写入）
      */
-    async function tryApplyOwnerProfile(id: string) {
+    async function tryApplyOwnerProfile(id: string, notify = true) {
       const result = await useDataService().tryApplyOwnerProfile(id)
       if (result.applied && result.ownerId) {
         patchSession(id, {
@@ -924,7 +932,7 @@ export const useSessionStore = defineStore(
           ownerStatus: 'resolved',
           ownerExcluded: false,
         })
-        invalidateSessionData([id])
+        if (notify) invalidateSessionData([id])
       }
       return result
     }
@@ -946,7 +954,8 @@ export const useSessionStore = defineStore(
      */
     async function applyOwnerProfileAfterImport(id: string): Promise<void> {
       try {
-        await tryApplyOwnerProfile(id)
+        // Notify once alongside the final import results, including any new owner.
+        await tryApplyOwnerProfile(id, false)
       } catch (error) {
         console.warn('导入后应用 owner profile 失败:', error)
       }
@@ -1045,6 +1054,7 @@ export const useSessionStore = defineStore(
       importFile,
       importFileFromPath,
       deleteSession,
+      handleSessionDeleted,
       renameSession,
       updateSessionOwnerId,
       setOwnerAndApplyProfile,
@@ -1055,6 +1065,7 @@ export const useSessionStore = defineStore(
       // 批量导入
       isBatchImporting,
       batchFiles,
+      refreshBatchSessions,
       batchImportCancelled,
       batchImportResult,
       importFiles,

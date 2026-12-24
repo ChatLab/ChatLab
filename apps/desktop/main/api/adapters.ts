@@ -173,7 +173,7 @@ export class BrowserWindowNotifier implements SyncNotifier {
   onSessionListChanged(): void {
     try {
       for (const win of BrowserWindow.getAllWindows()) {
-        win.webContents.send('api:importCompleted')
+        win.webContents.send('api:importCompleted', 'pull')
       }
     } catch {
       /* ignore */

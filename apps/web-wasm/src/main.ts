@@ -65,25 +65,7 @@ async function start(): Promise<void> {
   installInsightPluginRuntime(app, webWasmInsightRuntime)
 
   const sessionStore = useSessionStore(pinia)
-  let refreshRequested = false
-  let refreshInProgress = false
-  const refreshSessions = async () => {
-    refreshRequested = true
-    if (refreshInProgress) return
-    refreshInProgress = true
-    try {
-      // 连续收到多个标签页事件时至少执行到最后一次，避免导入/重命名紧邻发生时漏掉最新状态。
-      while (refreshRequested) {
-        refreshRequested = false
-        await sessionStore.loadSessions()
-      }
-    } finally {
-      refreshInProgress = false
-    }
-  }
-  const unsubscribeSessionSync = sessionSync.subscribe(() => {
-    void refreshSessions()
-  })
+  const unsubscribeSessionSync = sessionSync.subscribeToSessions(sessionStore)
 
   window.addEventListener('pagehide', (event) =>
     handleWebWasmPageHide(event, () => {

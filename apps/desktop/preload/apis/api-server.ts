@@ -47,8 +47,8 @@ export const apiServerApi = {
     return () => ipcRenderer.removeListener('api:startupError', handler)
   },
 
-  onImportCompleted: (callback: () => void): (() => void) => {
-    const handler = () => callback()
+  onImportCompleted: (callback: (source?: 'pull') => void): (() => void) => {
+    const handler = (_event: IpcRendererEvent, source?: 'pull') => callback(source)
     ipcRenderer.on('api:importCompleted', handler)
     return () => ipcRenderer.removeListener('api:importCompleted', handler)
   },

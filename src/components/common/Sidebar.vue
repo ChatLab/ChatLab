@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { storeToRefs } from 'pinia'
-import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, computed, onMounted, nextTick } from 'vue'
 import { useVirtualizer } from '@tanstack/vue-virtual'
 import { useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -165,8 +165,6 @@ function toggleSearch() {
   }
 }
 
-let unlistenImportCompleted: (() => void) | null = null
-
 onMounted(async () => {
   try {
     version.value = await usePlatformService().getVersion()
@@ -174,16 +172,6 @@ onMounted(async () => {
   } catch (e) {
     console.error('Failed to get version', e)
   }
-
-  if (IS_ELECTRON) {
-    unlistenImportCompleted = window.apiServerApi.onImportCompleted(() => {
-      sessionStore.loadSessions()
-    })
-  }
-})
-
-onUnmounted(() => {
-  unlistenImportCompleted?.()
 })
 
 function handleImport() {

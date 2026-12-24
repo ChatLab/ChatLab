@@ -9,6 +9,7 @@ import { createImportSelection } from '@/components/import/preparedImportFlow'
 import { useI18n } from 'vue-i18n'
 import { FileDropZone } from '@/components/UI'
 import { useImportService } from '@/services'
+import { useSessionStore } from '@/stores/session'
 import type { ImportProgress } from '@/types/base'
 import { IS_ELECTRON } from '@/utils/platform'
 
@@ -20,11 +21,10 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
-  /** 导入完成后触发，携带新增消息数 */
-  imported: [newMessageCount: number]
 }>()
 
 const { t } = useI18n()
+const sessionStore = useSessionStore()
 
 // 状态
 type Stage = 'select' | 'analyzing' | 'preview' | 'importing' | 'done' | 'error'
@@ -161,7 +161,7 @@ async function executeImport() {
       },
       sourceId
     )
-    if (result.success && props.sessionId === sessionId) emit('imported', result.newMessageCount)
+    if (result.success) void sessionStore.refreshSessionData([sessionId])
     if (!isCurrent()) return
     if (result.success) {
       importResult.value = { newMessageCount: result.newMessageCount }

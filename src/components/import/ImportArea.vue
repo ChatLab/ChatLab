@@ -350,7 +350,7 @@ async function importSingleWebFile(file: File, options?: ImportOptions) {
     await new Promise((resolve) => setTimeout(resolve, 300))
 
     if (result.success && result.sessionId) {
-      await sessionStore.loadSessions()
+      await sessionStore.refreshSessionData([result.sessionId])
       showImportOutcome(result)
       await navigateToSession(result.sessionId)
     } else {
@@ -423,7 +423,7 @@ async function importDirectory(source: File[] | string) {
     await new Promise((resolve) => setTimeout(resolve, 300))
 
     if (result.success && result.sessionId) {
-      await sessionStore.loadSessions()
+      await sessionStore.refreshSessionData([result.sessionId])
       showImportOutcome(result)
       await navigateToSession(result.sessionId)
     } else {
@@ -535,7 +535,7 @@ async function handleFormatSelect(formatId: string) {
     await new Promise((resolve) => setTimeout(resolve, 300))
 
     if (result.success && result.sessionId) {
-      await sessionStore.loadSessions()
+      await sessionStore.refreshSessionData([result.sessionId])
       showImportOutcome(result)
       await navigateToSession(result.sessionId)
     } else {
@@ -574,7 +574,7 @@ async function handleChatSelect(selectedChats: ChatInfo[]) {
           if (progress.stage !== 'done') importProgress.value = progress
         })
         if (result.success && result.sessionId) {
-          await sessionStore.loadSessions()
+          await sessionStore.refreshSessionData([result.sessionId])
           showImportOutcome(result)
           await navigateToSession(result.sessionId)
         } else {
@@ -631,7 +631,7 @@ async function handleChatSelect(selectedChats: ChatInfo[]) {
       if (item.status === 'cancelled') file.status = 'cancelled'
     }
 
-    await sessionStore.loadSessions()
+    await sessionStore.refreshBatchSessions()
     isBatchImporting.value = false
     batchImportResult.value = {
       total: batchResult.total,
@@ -681,7 +681,7 @@ async function handleChatSelect(selectedChats: ChatInfo[]) {
       await new Promise((resolve) => setTimeout(resolve, 300))
 
       if (result.success && result.sessionId) {
-        await sessionStore.loadSessions()
+        await sessionStore.refreshSessionData([result.sessionId])
         showImportOutcome(result)
         await navigateToSession(result.sessionId)
       } else {
@@ -741,7 +741,7 @@ async function handleChatSelect(selectedChats: ChatInfo[]) {
       }
     }
 
-    await sessionStore.loadSessions()
+    await sessionStore.refreshBatchSessions()
 
     isBatchImporting.value = false
     batchImportResult.value = {
