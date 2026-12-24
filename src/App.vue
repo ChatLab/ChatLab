@@ -14,11 +14,7 @@ import { useLLMStore } from '@/stores/llm'
 import { useAuthStore } from '@/stores/auth'
 import { useApiServerStore } from '@/stores/apiServer'
 import { initServices } from '@/services'
-import {
-  applyPresentationPreferences,
-  initPreferencesSync,
-  loadPresentationPreferences,
-} from '@/composables/usePreferencesSync'
+import { initPreferencesSync, loadPresentationPreferences } from '@/composables/usePreferencesSync'
 import { useWindowsTitleBarOverlay } from '@/composables/useWindowsTitleBarOverlay'
 import { configureHttpClient } from '@/services/utils/http'
 import { reportError } from '@/services/log-report'
@@ -185,7 +181,7 @@ async function initializeApp() {
           return presentationPromise
         },
         applyPresentation: async (presentation) => {
-          applyPresentationPreferences(presentation)
+          settingsStore.applyPresentation(presentation)
           presentationInitialized = true
           await settingsStore.initLocale()
           markStartupPhase('locale-settled')

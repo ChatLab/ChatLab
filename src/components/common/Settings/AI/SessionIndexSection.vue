@@ -7,12 +7,8 @@ import { ref, onMounted, onUnmounted, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import UITabs from '@/components/UI/Tabs.vue'
 import { useDataService, useSessionIndexService } from '@/services'
-import {
-  getSessionGapThreshold,
-  getSummaryStrategy,
-  patchUiConfig,
-  type SummaryStrategy,
-} from '@/composables/useUiConfig'
+import { getSessionGapThreshold } from '@/composables/useUiConfig'
+import { useSettingsStore } from '@/stores/settings'
 
 const { t } = useI18n()
 
@@ -24,12 +20,16 @@ interface SessionIndexStatus {
   sessionCount: number
 }
 
-// 会话索引配置
-const DEFAULT_GAP_MINUTES = 30 // 默认30分钟
-const sessionGapMinutes = ref(DEFAULT_GAP_MINUTES)
+const settingsStore = useSettingsStore()
+// Only the uncommitted minutes belong to the input. Index tasks always use the saved unit (seconds).
+const draftMinutes = ref<number>()
+const sessionGapMinutes = computed({
+  get: () => draftMinutes.value ?? Math.round(getSessionGapThreshold() / 60),
+  set: (value) => {
+    draftMinutes.value = value
+  },
+})
 
-// 摘要策略
-const summaryStrategy = ref<SummaryStrategy>('standard')
 const summaryStrategyItems = computed(() => [
   { label: t('settings.ai.session.summaryBrief'), value: 'brief' },
   { label: t('settings.ai.session.summaryStandard'), value: 'standard' },
@@ -57,19 +57,14 @@ const batchProgressPercent = computed(() => {
 })
 
 function saveSessionThreshold() {
-  if (sessionGapMinutes.value < 1) sessionGapMinutes.value = 1
-  if (sessionGapMinutes.value > 1440) sessionGapMinutes.value = 1440
-  patchUiConfig({ session_gap_threshold: sessionGapMinutes.value * 60 })
+  if (draftMinutes.value === undefined) return
+  const minutes = Math.max(1, Math.min(1440, draftMinutes.value))
+  draftMinutes.value = undefined
+  settingsStore.setUiConfig('session_gap_threshold', minutes * 60)
 }
 
-function loadSessionThreshold() {
-  const threshold = getSessionGapThreshold()
-  sessionGapMinutes.value = Math.round(threshold / 60)
-}
-
-function onSummaryStrategyChange(val: string | number) {
-  summaryStrategy.value = val as SummaryStrategy
-  patchUiConfig({ summary_strategy: val as SummaryStrategy })
+function onSummaryStrategyChange(value: string | number) {
+  if (value === 'brief' || value === 'standard') settingsStore.setUiConfig('summary_strategy', value)
 }
 
 // 加载所有会话的索引状态（单次批量请求）
@@ -107,7 +102,7 @@ async function batchGenerateIndex() {
   batchProgress.value = { current: 0, total: notGeneratedSessions.length, currentName: '' }
 
   // 获取阈值
-  const gapThreshold = sessionGapMinutes.value * 60
+  const gapThreshold = getSessionGapThreshold()
 
   for (let i = 0; i < notGeneratedSessions.length; i++) {
     const session = notGeneratedSessions[i]
@@ -151,7 +146,7 @@ async function batchRegenerateAll() {
   batchProgress.value = { current: 0, total: allSessionsStatus.value.length, currentName: '' }
 
   // 获取阈值
-  const gapThreshold = sessionGapMinutes.value * 60
+  const gapThreshold = getSessionGapThreshold()
 
   for (let i = 0; i < allSessionsStatus.value.length; i++) {
     const session = allSessionsStatus.value[i]
@@ -185,9 +180,6 @@ let observer: IntersectionObserver | null = null
 let hasLoadedStatus = false
 
 onMounted(() => {
-  loadSessionThreshold()
-  summaryStrategy.value = getSummaryStrategy()
-
   observer = new IntersectionObserver(
     (entries) => {
       if (entries[0]?.isIntersecting && !hasLoadedStatus) {
@@ -243,7 +235,7 @@ onUnmounted(() => {
           </p>
         </div>
         <UITabs
-          :model-value="summaryStrategy"
+          :model-value="settingsStore.uiConfig.summary_strategy"
           :items="summaryStrategyItems"
           size="xs"
           @update:model-value="onSummaryStrategyChange"

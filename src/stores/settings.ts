@@ -1,13 +1,15 @@
 import { defineStore } from 'pinia'
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import dayjs from 'dayjs'
 import 'dayjs/locale/zh-cn'
 import 'dayjs/locale/zh-tw'
 import 'dayjs/locale/en'
 import 'dayjs/locale/ja'
-import { type LocaleType, setLocale as setI18nLocale, getLocale, getDayjsLocale } from '@/i18n'
+import { type LocaleType, setLocale as setI18nLocale, getLocale, getDayjsLocale, isValidLocale } from '@/i18n'
 import type { PreprocessConfig } from '@electron/preload/index'
 import type { AIPreprocessConfig } from '@openchatlab/shared-types'
+import { createPreferenceWriter } from '@/services/preferences/writer'
+import type { PreferencesAdapter, PresentationPreferences, UiConfig } from '@/services/preferences/types'
 import { useAIService, usePlatformService } from '@/services'
 import { PLATFORM_CAPABILITIES } from '@/utils/platform-capabilities'
 import { DEFAULT_INSIGHT_CARD_THEME, type InsightCardThemeId } from '@/utils/insight-card-theme'
@@ -34,7 +36,67 @@ export const useSettingsStore = defineStore(
   () => {
     const locale = ref<LocaleType>(getLocale())
 
-    const defaultSessionTab = ref<'insights' | 'ai-chat' | 'memory'>('insights')
+    const uiConfig = ref<Required<UiConfig>>({
+      default_session_tab: 'insights',
+      session_gap_threshold: 1800,
+      summary_strategy: 'standard',
+    })
+    const defaultSessionTab = computed(() => uiConfig.value.default_session_tab)
+    let earlyEdits: Set<keyof UiConfig | 'locale'> | undefined = new Set()
+    let saveConfig: ((patch: Partial<UiConfig>) => void) | undefined
+    let saveLocale: ((lang: LocaleType) => void) | undefined
+    let requestedLocale: LocaleType | undefined
+
+    function bindPresentationSaves(service: PreferencesAdapter, onUnsaved: (retry: () => void) => void) {
+      saveConfig = createPreferenceWriter<Partial<UiConfig>>(
+        'ui',
+        (patch) => service.saveUiConfig(patch),
+        (previous, next) => ({ ...previous, ...next }),
+        onUnsaved
+      )
+      saveLocale = createPreferenceWriter<LocaleType>(
+        'locale',
+        (lang) => {
+          requestedLocale = lang
+          return service.saveLocale(lang)
+        },
+        (_, next) => next,
+        (retry) => {
+          requestedLocale = undefined
+          onUnsaved(retry)
+        }
+      )
+    }
+
+    // Hydration has no persistence side effects. A late bootstrap must respect earlier edits.
+    function applyPresentation(presentation: PresentationPreferences, includeLocale = true) {
+      const config = presentation.uiConfig
+      if (!earlyEdits?.has('default_session_tab')) uiConfig.value.default_session_tab = config.default_session_tab
+      if (!earlyEdits?.has('session_gap_threshold')) uiConfig.value.session_gap_threshold = config.session_gap_threshold
+      if (!earlyEdits?.has('summary_strategy')) uiConfig.value.summary_strategy = config.summary_strategy ?? 'standard'
+      if (includeLocale && !earlyEdits?.has('locale') && isValidLocale(presentation.locale)) {
+        locale.value = presentation.locale
+        requestedLocale = presentation.locale
+      }
+      earlyEdits = undefined
+    }
+
+    function setUiConfig<K extends keyof UiConfig>(field: K, value: Required<UiConfig>[K]) {
+      earlyEdits?.add(field)
+      uiConfig.value[field] = value
+      saveConfig?.({ [field]: value })
+    }
+
+    // The first-run default also needs a write. A selection already queued or saved needs no second one.
+    function confirmLocale() {
+      earlyEdits?.add('locale')
+      if (requestedLocale === locale.value) return
+      // The renderer and Electron can detect different system languages on the first launch.
+      window.electron?.ipcRenderer.send('locale:change', locale.value)
+      if (!saveLocale) return
+      requestedLocale = locale.value
+      saveLocale(locale.value)
+    }
 
     const insightCardTheme = ref<InsightCardThemeId>(DEFAULT_INSIGHT_CARD_THEME)
 
@@ -94,12 +156,11 @@ export const useSettingsStore = defineStore(
      */
     async function setLocale(newLocale: LocaleType) {
       locale.value = newLocale
+      confirmLocale()
 
       setI18nLocale(newLocale)
 
       dayjs.locale(getDayjsLocale(newLocale))
-
-      window.electron?.ipcRenderer.send('locale:change', newLocale)
 
       if (PLATFORM_CAPABILITIES.initializesLlm) await ensureDesensitizeRules()
 
@@ -130,7 +191,12 @@ export const useSettingsStore = defineStore(
     return {
       locale,
       setLocale,
+      confirmLocale,
       initLocale,
+      uiConfig,
+      setUiConfig,
+      bindPresentationSaves,
+      applyPresentation,
       defaultSessionTab,
       insightCardTheme,
       debugMode,

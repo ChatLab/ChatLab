@@ -89,7 +89,8 @@ test('batch import delegates scheduling and cancellation to a capable backend ad
     async importFile() {
       throw new Error('single-file fallback should not run')
     },
-    async importBatch(items, _options, onProgress) {
+    async importBatch(items, options, onProgress) {
+      assert.equal(options?.sessionGapThreshold, 3600)
       receivedFiles = items.map((item) => item.file)
       onProgress?.({ index: 0, event: 'start' })
       assert.deepEqual(
@@ -117,6 +118,8 @@ test('batch import delegates scheduling and cancellation to a capable backend ad
   setActivePinia(createPinia())
   const { useSessionStore } = await import('./session')
   const store = useSessionStore()
+  const { useSettingsStore } = await import('./settings')
+  useSettingsStore().setUiConfig('session_gap_threshold', 3600)
   const files = [new File(['a'], 'first.json'), new File(['b'], 'second.json')]
   const result = await store.importFiles(files)
 
