@@ -629,6 +629,7 @@ describe('registerSharedRoutes smoke tests', () => {
       },
       pullEngine: {
         isConnectorAvailable: () => false,
+        withPullsStopped: async (_id, _session, remove) => remove(),
         cancelConnectorPulls: async () => 0,
         triggerAddedSessions: async () => undefined,
         triggerPull: async () => ({ success: true, newMessageCount: 0 }),

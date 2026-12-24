@@ -140,13 +140,14 @@ export function registerAutomationRoutes(server: FastifyInstance, ctx: Automatio
   server.delete<{ Params: { id: string } }>('/_web/automation/data-sources/:id', async (request, reply) => {
     const automation = requireAutomation(ctx)
     if (!automation) return reply.code(404).send({ error: 'Automation is not enabled' })
-    automation.stopTimer?.(request.params.id)
-    const wasConnector = automation.dsManager.get(request.params.id)?.accountKey
-    await automation.pullEngine.cancelConnectorPulls(request.params.id)
-    const ok = automation.dsManager.delete(request.params.id)
-    if (ok && wasConnector) automation.connectors?.saveCredentials(request.params.id)
-    if (!ok) return reply.code(404).send({ error: 'Data source not found' })
-    return { success: true }
+    const { id } = request.params
+    return automation.pullEngine.withPullsStopped(id, undefined, () => {
+      const wasConnector = automation.dsManager.get(id)?.accountKey
+      if (!automation.dsManager.delete(id)) return reply.code(404).send({ error: 'Data source not found' })
+      automation.stopTimer?.(id)
+      if (wasConnector) automation.connectors?.saveCredentials(id)
+      return { success: true }
+    })
   })
 
   server.post<{
@@ -170,14 +171,16 @@ export function registerAutomationRoutes(server: FastifyInstance, ctx: Automatio
   }>('/_web/automation/data-sources/:id/sessions/:sessId', async (request, reply) => {
     const automation = requireAutomation(ctx)
     if (!automation) return reply.code(404).send({ error: 'Automation is not enabled' })
-    await automation.pullEngine.cancelConnectorPulls(request.params.id, request.params.sessId)
-    const removed = automation.dsManager.removeSession(request.params.id, request.params.sessId)
-    if (!removed) return reply.code(404).send({ error: 'Session not found' })
-    automation.reloadTimer?.(request.params.id, !!automation.dsManager.get(request.params.id)?.accountKey)
-    if (request.query.deleteData === 'true' && removed.targetSessionId) {
-      automation.deleteSessionData?.(removed.targetSessionId)
-    }
-    return { success: true }
+    const { id, sessId } = request.params
+    return automation.pullEngine.withPullsStopped(id, sessId, () => {
+      const removed = automation.dsManager.removeSession(id, sessId)
+      if (!removed) return reply.code(404).send({ error: 'Session not found' })
+      automation.reloadTimer?.(id, true)
+      if (request.query.deleteData === 'true' && removed.targetSessionId) {
+        automation.deleteSessionData?.(removed.targetSessionId)
+      }
+      return { success: true }
+    })
   })
 
   server.post<{ Params: { id: string }; Body: { sessionId?: string } }>(

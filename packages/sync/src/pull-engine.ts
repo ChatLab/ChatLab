@@ -11,6 +11,7 @@ import { isConnectorSource, NOOP_LOGGER } from './types'
 import type {
   DataSource,
   ConnectorDataSource,
+  HttpDataSource,
   ConnectorProvider,
   ImportSession,
   HttpFetcher,
@@ -206,12 +207,33 @@ export interface PullEngineOptions {
   onSessionImported?: (localSessionId: string) => void
 }
 
+interface PullRun {
+  sourceId: string
+  sessionId: string
+  localId: string
+  derivedId: string
+  connector: boolean
+  writing: boolean
+  controller: AbortController
+}
+
+async function waitForRetry(ms: number, signal: AbortSignal): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>()
+  const timer = setTimeout(resolve, ms)
+  const wake = () => resolve()
+  signal.addEventListener('abort', wake, { once: true })
+  try {
+    await promise
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', wake)
+  }
+}
+
 export class PullEngine {
   private readonly connector?: ConnectorProvider
-  private readonly connectorRuns = new Map<
-    string,
-    { sourceId: string; sessionId: string; controller: AbortController; task: Promise<PullSessionResult> }
-  >()
+  private readonly runs = new Map<PullRun, Promise<PullSessionResult>>()
+  private readonly removing = new Map<string, string | undefined>()
   private stopping = false
   private fetcher: HttpFetcher
   private importer: DataImporter
@@ -254,18 +276,43 @@ export class PullEngine {
         batch.pending.clear()
       }
     }
-    const runs = [...this.connectorRuns.values()].filter(
-      (run) => (!sourceId || run.sourceId === sourceId) && (!sessionId || run.sessionId === sessionId)
+    const runs = [...this.runs.keys()].filter(
+      (run) => run.connector && (!sourceId || run.sourceId === sourceId) && (!sessionId || run.sessionId === sessionId)
     )
     for (const run of runs) run.controller.abort()
-    await Promise.allSettled(runs.map((run) => run.task))
+    await Promise.allSettled(runs.map((run) => this.runs.get(run)))
     return queued + runs.length
+  }
+
+  isPullingSession(id: string): boolean {
+    return [...this.runs.keys()].some((run) => run.localId === id || run.derivedId === id)
+  }
+
+  // Block new work until the caller finishes changing the subscription, including any rollback.
+  async withPullsStopped<T>(sourceId: string, sessionId: string | undefined, remove: () => T | Promise<T>): Promise<T> {
+    const active = [...this.runs.keys()].filter(
+      (run) => run.sourceId === sourceId && (!sessionId || sessionId === run.sessionId)
+    )
+    if (this.removing.has(sourceId) || active.some((run) => run.writing)) {
+      throw Object.assign(new Error('Import in progress'), { statusCode: 409 })
+    }
+    this.removing.set(sourceId, sessionId)
+    try {
+      const pending = this.batches.get(sourceId)?.pending
+      if (sessionId) pending?.delete(sessionId)
+      else pending?.clear()
+      for (const run of active) run.controller.abort()
+      await Promise.allSettled(active.map((run) => this.runs.get(run)))
+      return await remove()
+    } finally {
+      this.removing.delete(sourceId)
+    }
   }
 
   stopConnectorPulls() {
     this.stopping = true
     const setup = this.connector?.stopSetup?.()
-    const pulls = this.connectorRuns.size ? this.cancelConnectorPulls() : undefined
+    const pulls = [...this.runs.keys()].some((run) => run.connector) ? this.cancelConnectorPulls() : undefined
     return setup || pulls ? Promise.all([setup, pulls]) : undefined
   }
 
@@ -298,31 +345,65 @@ export class PullEngine {
       return { success: true, newMessageCount: 0 }
     }
 
-    if (isConnectorSource(currentDs)) {
-      const localId = deriveConnectorLocalSessionId(
-        currentDs.connectorId,
-        currentDs.accountKey,
-        current.remoteSessionId
-      )
-      if (this.stopping) return { success: false, newMessageCount: 0, error: 'CANCELLED' }
-      if (this.connectorRuns.has(localId) || this.isImporting(localId))
-        return { success: false, newMessageCount: 0, error: 'Import in progress' }
-      const controller = new AbortController()
-      const task = this.pullConnector(currentDs, current, localId, controller.signal)
-      this.connectorRuns.set(localId, { sourceId, sessionId: current.id, controller, task })
-      try {
-        return await task
-      } finally {
-        this.connectorRuns.delete(localId)
-      }
+    if (
+      this.stopping ||
+      (this.removing.has(sourceId) && (!this.removing.get(sourceId) || this.removing.get(sourceId) === sess.id))
+    ) {
+      return { success: false, newMessageCount: 0, error: 'CANCELLED' }
     }
-    if (isConnectorSource(ds)) return { success: false, newMessageCount: 0, error: 'Source changed' }
-    const importStatusSessionId = sess.targetSessionId || deriveLocalSessionId(ds.baseUrl, sess.remoteSessionId)
-    if (this.isImporting(importStatusSessionId)) {
-      this.logger.info(`[Pull] Skipping ${sess.id}: import in progress`)
+    if (currentDs.connectorId !== ds.connectorId || current.remoteSessionId !== sess.remoteSessionId) {
+      return { success: false, newMessageCount: 0, error: 'Source changed' }
+    }
+    const derivedId = isConnectorSource(currentDs)
+      ? deriveConnectorLocalSessionId(currentDs.connectorId, currentDs.accountKey, current.remoteSessionId)
+      : deriveLocalSessionId(currentDs.baseUrl, current.remoteSessionId)
+    const localId = current.targetSessionId || derivedId
+    if (
+      this.isPullingSession(localId) ||
+      this.isImporting(localId) ||
+      (localId !== derivedId && this.isPullingSession(derivedId))
+    ) {
       return { success: false, newMessageCount: 0, error: 'Import in progress' }
     }
+    const run: PullRun = {
+      sourceId,
+      sessionId: current.id,
+      localId,
+      derivedId,
+      controller: new AbortController(),
+      writing: false,
+      connector: isConnectorSource(currentDs),
+    }
+    const task = isConnectorSource(currentDs)
+      ? this.pullConnector(currentDs, current, derivedId, run)
+      : this.pullHttp(currentDs, current, run)
+    this.runs.set(run, task)
+    try {
+      return await task
+    } finally {
+      this.runs.delete(run)
+    }
+  }
 
+  private async pullHttp(ds: HttpDataSource, sess: ImportSession, run: PullRun): Promise<PullSessionResult> {
+    const sourceId = ds.id
+    const signal = run.controller.signal
+    const checkCurrent = () => {
+      const latest = this.dsManager.get(sourceId)
+      const current = latest?.sessions.find((s) => s.id === sess.id)
+      if (
+        signal.aborted ||
+        !latest ||
+        isConnectorSource(latest) ||
+        latest.baseUrl !== ds.baseUrl ||
+        !current ||
+        current.remoteSessionId !== sess.remoteSessionId ||
+        current.targetSessionId !== sess.targetSessionId
+      ) {
+        run.controller.abort()
+        throw new Error('CANCELLED')
+      }
+    }
     let totalNewMessages = 0
     let since = sess.lastPullAt
     let offset: number | undefined
@@ -335,129 +416,47 @@ export class PullEngine {
     try {
       while (pageCount < MAX_PAGES_PER_PULL) {
         pageCount++
-        const tempFile = await this.fetcher.fetchToTempFile(ds.baseUrl, sess.remoteSessionId, ds.token, {
-          since,
-          offset,
-          limit: ds.pullLimit,
-        })
-
+        const fetchPage = () => {
+          checkCurrent()
+          return this.fetcher.fetchToTempFile(
+            ds.baseUrl,
+            sess.remoteSessionId,
+            ds.token,
+            { since, offset, limit: ds.pullLimit },
+            signal
+          )
+        }
+        let tempFile = await fetchPage()
         try {
-          const stat = fs.statSync(tempFile)
-          this.logger.info(`[Pull] ${sess.id} page ${pageCount}: fetched ${stat.size} bytes`)
-
-          const sync0 = parseSyncFromFile(tempFile)
-          if (stat.size < 1024) {
-            if (!fileContainsMessages(tempFile) && sync0?.hasMore === false) {
-              cleanupTempFile(tempFile)
-              if (sync0?.nextSince !== undefined) nextPullSince = Math.max(nextPullSince, sync0.nextSince)
-              const retryDelays = [2000, 3000, 5000]
-              let retrySuccess = false
-              let retryHasMore = false
-              for (let ri = 0; ri < retryDelays.length; ri++) {
-                this.logger.info(
-                  `[Pull] ${sess.id} page ${pageCount} got empty response, retry ${ri + 1}/${retryDelays.length} after ${retryDelays[ri]}ms`
-                )
-                await new Promise((r) => setTimeout(r, retryDelays[ri]))
-                const retryFile = await this.fetcher.fetchToTempFile(ds.baseUrl, sess.remoteSessionId, ds.token, {
-                  since,
-                  offset,
-                  limit: ds.pullLimit,
-                })
-                const retryStat = fs.statSync(retryFile)
-                this.logger.info(`[Pull] ${sess.id} retry ${ri + 1}: fetched ${retryStat.size} bytes`)
-                const retrySync = parseSyncFromFile(retryFile)
-                if (retryStat.size < 1024 && !fileContainsMessages(retryFile) && retrySync?.hasMore === false) {
-                  // 空 retry 页也可能只返回服务端 watermark，跳过导入前仍要推进保存游标。
-                  if (retrySync.nextSince !== undefined) nextPullSince = Math.max(nextPullSince, retrySync.nextSince)
-                  cleanupTempFile(retryFile)
-                  continue
-                }
-                const retryMaxTs = getMaxMessageTimestampFromFile(retryFile)
-                const retryResult = await this.importTempFile(ds.baseUrl, sess, retryFile)
-                cleanupTempFile(retryFile)
-
-                if (retryResult.needFullResync && !resyncAttempted) {
-                  resyncAttempted = true
-                  this.logger.info(`[Pull] Resetting since=0 for ${sess.id} full resync`)
-                  since = 0
-                  offset = undefined
-                  nextPullSince = 0
-                  pageCount = 0
-                  sess.targetSessionId = ''
-                  sess.lastPullAt = 0
-                  this.dsManager.updateSession(sourceId, sess.id, { targetSessionId: '', lastPullAt: 0 })
-                  retrySuccess = true
-                  retryHasMore = true
-                  break
-                }
-
-                if (retryResult.needFullResync) {
-                  const errMsg = 'Full resync failed'
-                  this.logger.error(`[Pull] Full resync already attempted for ${sess.id}, aborting`)
-                  this.dsManager.updateSession(sourceId, sess.id, {
-                    lastStatus: 'error',
-                    lastNewMessages: totalNewMessages,
-                    lastError: errMsg,
-                  })
-                  this.notifier.onPullResult(sourceId, sess.id, 'error', errMsg)
-                  this.markProgressDone(sess.id)
-                  return { success: false, newMessageCount: 0, error: errMsg }
-                }
-
-                if (!retryResult.success) {
-                  if (retryResult.retryable) return this.deferRetryableImport(sess, retryResult.error)
-
-                  const errMsg = retryResult.error || 'Import failed'
-                  this.dsManager.updateSession(sourceId, sess.id, {
-                    lastStatus: 'error',
-                    lastNewMessages: totalNewMessages,
-                    lastError: errMsg,
-                  })
-                  this.notifier.onPullResult(sourceId, sess.id, 'error', errMsg)
-                  this.markProgressDone(sess.id)
-                  return { success: false, newMessageCount: 0, error: errMsg }
-                }
-
-                if (retryResult.success && retryResult.sessionId && !sess.targetSessionId) {
-                  sess.targetSessionId = retryResult.sessionId
-                  this.dsManager.updateSession(sourceId, sess.id, { targetSessionId: retryResult.sessionId })
-                }
-                totalNewMessages += retryResult.newMessageCount
-                if (retryMaxTs !== null) nextPullSince = Math.max(nextPullSince, retryMaxTs)
-                // retry 终止页也可能携带服务端 watermark，必须保存，否则下次会重复拉取尾部窗口。
-                if (retrySync?.nextSince !== undefined) nextPullSince = Math.max(nextPullSince, retrySync.nextSince)
-                this.progressMap.set(sess.id, {
-                  sessionId: sess.id,
-                  sessionName: sess.name,
-                  current: totalNewMessages,
-                  pages: pageCount,
-                  done: false,
-                })
-                if (retrySync?.hasMore && retrySync.nextSince !== undefined) {
-                  since = retrySync.nextSince
-                  offset = undefined
-                } else if (retrySync?.hasMore && retrySync.nextOffset !== undefined) {
-                  offset = retrySync.nextOffset
-                }
-                retryHasMore = !!retrySync?.hasMore
-                retrySuccess = true
-                break
-              }
-              if (!retrySuccess) break
-              if (!retryHasMore) break
-              continue
+          // Empty terminal pages can carry a watermark. Retried pages have the same cancellation and write rules.
+          const retryDelays = [2000, 3000, 5000]
+          let sync: SyncMeta | null
+          let empty = false
+          for (let retry = 0; ; retry++) {
+            checkCurrent()
+            const size = fs.statSync(tempFile).size
+            sync = parseSyncFromFile(tempFile)
+            if (size === 0) {
+              empty = true
+              break
             }
-          }
-
-          if (stat.size === 0) {
+            if (size >= 1024 || sync?.hasMore !== false || fileContainsMessages(tempFile)) break
+            if (sync.nextSince !== undefined) nextPullSince = Math.max(nextPullSince, sync.nextSince)
+            if (retry === retryDelays.length) {
+              empty = true
+              break
+            }
             cleanupTempFile(tempFile)
-            break
+            this.logger.info(`[Pull] ${sess.id} page ${pageCount}: retrying empty response`)
+            await waitForRetry(retryDelays[retry], signal)
+            tempFile = await fetchPage()
           }
-
-          const sync = sync0
+          if (empty) break
           const maxMessageTs = getMaxMessageTimestampFromFile(tempFile)
+          run.writing = true
           const result = await this.importTempFile(ds.baseUrl, sess, tempFile)
-          cleanupTempFile(tempFile)
+          run.writing = false
+          checkCurrent()
 
           if (result.needFullResync && !resyncAttempted) {
             resyncAttempted = true
@@ -528,9 +527,9 @@ export class PullEngine {
             this.logger.warn(`[Pull] ${sess.id} returned hasMore=true without nextSince or nextOffset, stopping`)
             break
           }
-        } catch (importErr) {
+        } finally {
+          run.writing = false
           cleanupTempFile(tempFile)
-          throw importErr
         }
       }
 
@@ -548,6 +547,10 @@ export class PullEngine {
       })
       return this.completePull(sourceId, sess.id, sess.targetSessionId, totalNewMessages)
     } catch (error: any) {
+      if (signal.aborted) {
+        this.markProgressDone(sess.id)
+        return { success: false, newMessageCount: totalNewMessages, error: 'CANCELLED' }
+      }
       const sourceUnavailable = describeSourceUnavailableError(error)
       const errMsg = sourceUnavailable ?? getErrorMessage(error)
       if (!sourceUnavailable) {
@@ -578,8 +581,9 @@ export class PullEngine {
     ds: ConnectorDataSource,
     sess: ImportSession,
     localId: string,
-    signal: AbortSignal
+    run: PullRun
   ): Promise<PullSessionResult> {
+    const signal = run.controller.signal
     const progress = { sourceId: ds.id, sessionId: sess.id, sessionName: sess.name, current: 0, pages: 0, done: false }
     this.progressMap.set(sess.id, progress)
     try {
@@ -613,6 +617,8 @@ export class PullEngine {
             async (file) => {
               if (signal.aborted || !this.dsManager.get(ds.id)?.sessions.some((s) => s.id === sess.id))
                 throw new Error('CANCELLED')
+              // A connector checkpoints its binding and cursor only after the export finishes.
+              run.writing = true
               const imported = await this.importer.importFile(file, target, localId, {
                 preserveFallbackMultiplicity: true,
               })
