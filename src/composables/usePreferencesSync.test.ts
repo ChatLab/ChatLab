@@ -6,6 +6,7 @@ import { usePromptStore } from '@/stores/prompt'
 import { createApp, effectScope } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import type { Preferences, PreferencesAdapter, PresentationPreferences, UiConfig } from '@/services'
+import { BrowserPreferencesAdapter } from '@/services/preferences/browser'
 import { registerAdapter } from '@/services/registry'
 
 interface Deferred<T> {
@@ -50,6 +51,16 @@ test('keeps early UI edits and retries unreadable preferences before saving mode
   const savedUiConfig: Array<Partial<UiConfig>> = []
   const savedLocales: string[] = []
 
+  const storage = createMemoryStorage()
+  let unavailable = false
+  const browser = new BrowserPreferencesAdapter({
+    getItem: (key) => storage.getItem(key),
+    setItem: (key, value) => {
+      if (unavailable) throw new Error('Storage full')
+      storage.setItem(key, value)
+    },
+  })
+  const notices: Array<() => void> = []
   registerAdapter('preferences', {
     getPresentationPreferences: async () => {
       throw new Error('the existing bootstrap request should be reused')
@@ -69,12 +80,13 @@ test('keeps early UI edits and retries unreadable preferences before saving mode
     }),
     saveUiConfig: async (partial) => {
       savedUiConfig.push(partial)
-      return { success: true }
+      return browser.saveUiConfig(partial)
     },
     getLocale: async () => '',
     saveLocale: async (locale) => {
       savedLocales.push(locale)
-      return { success: true }
+      if (unavailable) throw new Error('Disconnected')
+      return browser.saveLocale(locale)
     },
   } satisfies PreferencesAdapter)
 
@@ -92,6 +104,7 @@ test('keeps early UI edits and retries unreadable preferences before saving mode
     initialization = initPreferencesSync({
       onUnsaved: (action) => {
         retry = action
+        notices.push(action)
       },
       presentationPromise: presentation.promise,
       hydratePresentationLocale: false,
@@ -102,7 +115,7 @@ test('keeps early UI edits and retries unreadable preferences before saving mode
   patchUiConfig({ session_gap_threshold: 3600 })
   settingsStore.$patch({ locale: 'zh-TW' })
 
-  assert.deepEqual(savedUiConfig, [{ default_session_tab: 'ai-chat' }, { session_gap_threshold: 3600 }])
+  await waitForImmediate()
   assert.deepEqual(savedLocales, ['zh-TW'])
 
   presentation.resolve({
@@ -125,6 +138,7 @@ test('keeps early UI edits and retries unreadable preferences before saving mode
   assert.deepEqual(savedUiConfig, [{ default_session_tab: 'ai-chat' }, { session_gap_threshold: 3600 }])
 
   patchUiConfig({ summary_strategy: 'standard' })
+  await waitForImmediate()
   assert.deepEqual(savedUiConfig, [
     { default_session_tab: 'ai-chat' },
     { session_gap_threshold: 3600 },
@@ -148,5 +162,19 @@ test('keeps early UI edits and retries unreadable preferences before saving mode
   await waitForImmediate()
   assert.equal(prompt.customKeywordTemplates[0].id, 'old')
   assert.deepEqual(saved, [{ thinkingLevels: { 'model:one': 'low', 'model:two': 'high' } }])
+  // Storage errors and a rejected locale request share a retry for the affected settings.
+  unavailable = true
+  notices.length = 0
+  patchUiConfig({ session_gap_threshold: 7200 })
+  settingsStore.$patch({ locale: 'ja-JP' })
+  await waitForImmediate()
+  assert.equal((await browser.getUiConfig()).session_gap_threshold, 3600)
+  assert.equal(await browser.getLocale(), 'zh-TW')
+  assert.equal(notices.length, 1)
+  unavailable = false
+  notices[0]()
+  await waitForImmediate()
+  assert.equal((await browser.getUiConfig()).session_gap_threshold, 7200)
+  assert.equal(await browser.getLocale(), 'ja-JP')
   scope.stop()
 })

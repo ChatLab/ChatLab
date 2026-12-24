@@ -1,4 +1,5 @@
 import type { Preferences, PreferencesPatch, PreferencesAdapter, PresentationPreferences, UiConfig } from './types'
+import { mergePreferencePatches } from './writer'
 
 const PREFERENCES_KEY = 'chatlab:web-wasm:preferences'
 const UI_CONFIG_KEY = 'chatlab:web-wasm:ui-config'
@@ -40,11 +41,7 @@ export class BrowserPreferencesAdapter implements PreferencesAdapter {
 
   async savePreferences(partial: PreferencesPatch): Promise<{ success: boolean; error?: string }> {
     try {
-      const current = this.readPreferences()
-      const next = { ...current, ...partial }
-      if (partial.aiGlobalSettings) next.aiGlobalSettings = { ...current.aiGlobalSettings, ...partial.aiGlobalSettings }
-      if (partial.thinkingLevels) next.thinkingLevels = { ...current.thinkingLevels, ...partial.thinkingLevels }
-      if (partial.wordFilter) next.wordFilter = { ...current.wordFilter, ...partial.wordFilter }
+      const next = mergePreferencePatches(this.readPreferences(), partial)
       this.storage.setItem(PREFERENCES_KEY, JSON.stringify(next))
       return { success: true }
     } catch {

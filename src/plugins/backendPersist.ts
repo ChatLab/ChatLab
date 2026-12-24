@@ -1,6 +1,7 @@
 import type { PiniaPlugin, StoreGeneric } from 'pinia'
 import { watch } from 'vue'
 import type { Preferences, PreferencesPatch } from '@openchatlab/shared-types'
+import { createPreferenceWriter, mergePreferencePatches } from '@/services/preferences/writer'
 import type { PreferencesAdapter } from '@/services/preferences/types'
 
 export interface BackendPersistConfig {
@@ -25,6 +26,7 @@ interface Registration {
 
 const stores = new Map<string, Registration>()
 let service: Pick<PreferencesAdapter, 'getPreferences' | 'savePreferences'> | undefined
+let saveChanges: (patch: PreferencesPatch) => void
 let onUnsaved: ((retry: () => void) => void) | undefined
 let hydrated: Preferences | undefined
 let reading = false
@@ -118,9 +120,7 @@ async function flushSave() {
     onUnsaved?.(flushSave)
     return
   }
-  await service.savePreferences(collectChanges()).catch((err) => {
-    console.warn('[BackendPersist] Save failed:', err)
-  })
+  saveChanges(collectChanges())
 }
 
 function scheduleSave() {
@@ -135,6 +135,12 @@ export async function initBackendPersist(
 ) {
   service = adapter
   onUnsaved = notifyUnsaved
+  saveChanges = createPreferenceWriter(
+    'preferences',
+    (patch) => adapter.savePreferences(patch),
+    mergePreferencePatches,
+    notifyUnsaved
+  )
   await readPreferences()
   if (hasChanges()) scheduleSave()
 }
