@@ -35,45 +35,62 @@ function getTempFilePath(ext: string): string {
 // ==================== ElectronFetcher ====================
 
 export class ElectronFetcher implements HttpFetcher {
-  fetchToTempFile(baseUrl: string, remoteSessionId: string, token: string, params: FetchParams): Promise<string> {
-    return new Promise<string>((resolve, reject) => {
-      const url = buildPullUrl(baseUrl, remoteSessionId, params)
-      const request = net.request(url)
-
-      if (token) request.setHeader('Authorization', `Bearer ${token}`)
-      request.setHeader('Accept', 'application/json')
-
-      let tempFile = ''
-      let writeStream: fs.WriteStream | null = null
-
+  async fetchToTempFile(
+    baseUrl: string,
+    remoteSessionId: string,
+    token: string,
+    params: FetchParams,
+    signal?: AbortSignal
+  ): Promise<string> {
+    signal?.throwIfAborted()
+    const request = net.request(buildPullUrl(baseUrl, remoteSessionId, params))
+    if (token) request.setHeader('Authorization', `Bearer ${token}`)
+    request.setHeader('Accept', 'application/json')
+    const download = Promise.withResolvers<string>()
+    let file = ''
+    let output: fs.WriteStream | undefined
+    const abort = () => {
+      download.reject(signal?.reason)
+      request.abort()
+    }
+    signal?.addEventListener('abort', abort, { once: true })
+    try {
+      request.on('error', download.reject)
       request.on('response', (response) => {
+        if (signal?.aborted) return
         if (response.statusCode !== 200) {
-          reject(new Error(`HTTP ${response.statusCode}`))
+          download.reject(new Error(`HTTP ${response.statusCode}`))
           return
         }
-
-        const contentType = (response.headers['content-type'] as string) || 'application/json'
-        const isJsonl = contentType.includes('ndjson') || contentType.includes('jsonl')
-        tempFile = getTempFilePath(isJsonl ? '.jsonl' : '.json')
-        writeStream = fs.createWriteStream(tempFile)
-
-        response.on('data', (chunk: Buffer) => writeStream!.write(chunk))
-        response.on('end', () => writeStream!.end(() => resolve(tempFile)))
-        response.on('error', (err: Error) => {
-          writeStream?.end()
-          cleanupTempFile(tempFile)
-          reject(err)
+        const contentType = response.headers['content-type']?.[0] ?? ''
+        const jsonl = contentType.includes('ndjson') || contentType.includes('jsonl')
+        file = getTempFilePath(jsonl ? '.jsonl' : '.json')
+        const stream = fs.createWriteStream(file)
+        output = stream
+        stream.on('error', download.reject)
+        stream.once('close', () => download.resolve(file))
+        response.on('data', (chunk) => {
+          if (!stream.destroyed) stream.write(chunk)
         })
+        response.on('end', () => stream.end())
+        response.on('error', download.reject)
+        response.on('aborted', () => download.reject(new Error('Pull response aborted')))
       })
-
-      request.on('error', (err: Error) => {
-        if (writeStream) writeStream.end()
-        if (tempFile) cleanupTempFile(tempFile)
-        reject(err)
-      })
-
       request.end()
-    })
+      return await download.promise
+    } catch (error) {
+      if (output && !output.closed) {
+        const stream = output
+        await new Promise<void>((resolve) => {
+          stream.once('close', resolve)
+          stream.destroy()
+        })
+      }
+      if (file) cleanupTempFile(file)
+      throw error
+    } finally {
+      signal?.removeEventListener('abort', abort)
+    }
   }
 }
 

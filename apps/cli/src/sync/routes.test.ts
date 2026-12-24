@@ -23,6 +23,7 @@ async function createFixture(t: TestContext) {
   const [session] = dsManager.addSessions(ds.id, [{ name: 'First chat', remoteSessionId: 'remote-1' }])
   dsManager.updateSession(ds.id, session.id, { targetSessionId: 'local-1' })
 
+  const reloads: Array<[string, boolean | undefined]> = []
   const deletedSessionIds: string[] = []
   const app = createApiServer()
   t.after(async () => {
@@ -31,6 +32,7 @@ async function createFixture(t: TestContext) {
   })
   const pullEngine: AutomationRouteContext['pullEngine'] = {
     isConnectorAvailable: () => false,
+    withPullsStopped: async (_id, _session, remove) => remove(),
     cancelConnectorPulls: async () => 0,
     triggerAddedSessions: async () => {},
     triggerPull: async () => ({ success: true, newMessageCount: 0 }),
@@ -42,17 +44,18 @@ async function createFixture(t: TestContext) {
       dsManager,
       pullEngine,
       serverInfo: { port: 5200, host: '127.0.0.1', token: 'api-token' },
+      reloadTimer: (id, skip) => reloads.push([id, skip]),
       deleteSessionData: (sessionId: string) => {
         deletedSessionIds.push(sessionId)
       },
     },
   })
   await app.ready()
-  return { app, dsManager, ds, session, deletedSessionIds, file: path.join(settingsDir, 'data-sources.json') }
+  return { app, dsManager, ds, session, deletedSessionIds, reloads, file: path.join(settingsDir, 'data-sources.json') }
 }
 
 test('DELETE import session deletes imported local session when deleteData=true', async (t) => {
-  const { app, dsManager, ds, session, deletedSessionIds } = await createFixture(t)
+  const { app, dsManager, ds, session, deletedSessionIds, reloads } = await createFixture(t)
   const resp = await app.inject({
     method: 'DELETE',
     url: `/_web/automation/data-sources/${ds.id}/sessions/${session.id}?deleteData=true`,
@@ -60,6 +63,7 @@ test('DELETE import session deletes imported local session when deleteData=true'
 
   assert.equal(resp.statusCode, 200)
   assert.deepEqual(deletedSessionIds, ['local-1'])
+  assert.deepEqual(reloads, [[ds.id, true]])
   assert.equal(dsManager.get(ds.id)?.sessions.length, 0)
 })
 

@@ -150,7 +150,13 @@ export interface ConnectorProvider {
  * Platform implementations: Electron uses `net.request`, Node.js uses `fetch`.
  */
 export interface HttpFetcher {
-  fetchToTempFile(baseUrl: string, remoteSessionId: string, token: string, params: FetchParams): Promise<string>
+  fetchToTempFile(
+    baseUrl: string,
+    remoteSessionId: string,
+    token: string,
+    params: FetchParams,
+    signal?: AbortSignal
+  ): Promise<string>
 }
 
 /** Connector snapshots include the entire overlapping second, including identical ID-less messages. */

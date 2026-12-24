@@ -46,6 +46,7 @@ export interface AutomationRouteContext {
   }
   pullEngine: {
     isConnectorAvailable: (id: string) => boolean
+    withPullsStopped: <T>(sourceId: string, sessionId: string | undefined, remove: () => T | Promise<T>) => Promise<T>
     cancelConnectorPulls: (sourceId: string, sessionId?: string) => Promise<number>
     triggerAddedSessions: (sourceId: string, sessions: Array<{ id: string }>) => Promise<void>
     triggerPull: (sourceId: string, sessionId?: string) => Promise<unknown>
@@ -54,7 +55,7 @@ export interface AutomationRouteContext {
   }
   serverInfo?: { port: number; host: string; socket?: string; token: string }
   deleteSessionData?: (sessionId: string) => void
-  reloadTimer?: (sourceId: string, immediate?: boolean) => void
+  reloadTimer?: (sourceId: string, skipInitialPull?: boolean) => void
   stopTimer?: (sourceId: string) => void
 }
 

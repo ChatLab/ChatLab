@@ -151,6 +151,98 @@ function createEngine(options: {
 }
 
 describe('PullEngine', () => {
+  for (const phase of ['first', 'page', 'retry', 'resync']) {
+    it('discards a late HTTP response during removal: ' + phase, async (t) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'remove-pull-'))
+      t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+      const dsManager = new DataSourceManager(dir)
+      const ds = dsManager.add({ baseUrl: 'example.test', token: '', intervalMinutes: 5 })
+      const [sub] = dsManager.addSessions(ds.id, [{ name: 'a', remoteSessionId: 'a' }])
+      if (phase === 'resync') dsManager.updateSession(ds.id, sub.id, { targetSessionId: 'gone' })
+      const waiting = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      let fetches = 0,
+        writes = 0
+      const finalFile = writeTempJson({ messages: [{ timestamp: 999 }], sync: { hasMore: false } })
+      const engine = new PullEngine({
+        dsManager,
+        fetcher: {
+          async fetchToTempFile() {
+            if (++fetches === 1 && phase !== 'first') {
+              if (phase === 'retry') return writeTempJson({ messages: [], sync: { hasMore: false } })
+              return writeTempJson({ messages: [{ timestamp: 100 }], sync: { hasMore: true, nextSince: 100 } })
+            }
+            waiting.resolve()
+            await release.promise
+            return finalFile
+          },
+        },
+        importer: {
+          sessionExists: () => false,
+          async importFile() {
+            writes++
+            return phase === 'resync'
+              ? { success: false, needFullResync: true, newMessageCount: 0 }
+              : { success: true, sessionId: 'bound', newMessageCount: 1 }
+          },
+        },
+        notifier: {
+          onSessionListChanged: () => assert.fail('stale notification'),
+          onPullResult: () => assert.fail('stale result'),
+        },
+      })
+      await withImmediateTimers(async () => {
+        const task = engine.triggerPull(ds.id, sub.id)
+        await waiting.promise
+        const removing = engine.withPullsStopped(ds.id, sub.id, () => dsManager.removeSession(ds.id, sub.id))
+        release.resolve()
+        await removing
+        assert.equal((await task).success, false)
+      })
+      assert.equal(writes, phase === 'first' || phase === 'retry' ? 0 : 1)
+      assert.equal(fs.existsSync(finalFile), false)
+      assert.equal(dsManager.get(ds.id)?.sessions.length, 0)
+    })
+  }
+
+  it('refuses removal during a first write and preserves the confirmed binding for the retry', async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pull-write-'))
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+    const dsManager = new DataSourceManager(dir)
+    const ds = dsManager.add({ baseUrl: 'example.test', token: '', intervalMinutes: 5 })
+    const [sub] = dsManager.addSessions(ds.id, [{ name: 'a', remoteSessionId: 'a' }])
+    const writing = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    const engine = new PullEngine({
+      dsManager,
+      fetcher: {
+        async fetchToTempFile() {
+          return writeTempJson({ messages: [{ timestamp: 200 }], sync: { hasMore: false } })
+        },
+      },
+      importer: {
+        sessionExists: () => false,
+        async importFile() {
+          writing.resolve()
+          await finish.promise
+          return { success: true, sessionId: 'bound', newMessageCount: 1 }
+        },
+      },
+      notifier: { onSessionListChanged: () => undefined, onPullResult: () => undefined },
+    })
+    const pulling = engine.triggerPull(ds.id, sub.id)
+    await writing.promise
+    const remove = () => dsManager.removeSession(ds.id, sub.id)
+    await assert.rejects(engine.withPullsStopped(ds.id, sub.id, remove), { statusCode: 409 })
+    finish.resolve()
+    await pulling
+    const removed = await engine.withPullsStopped(ds.id, sub.id, async () => {
+      assert.equal((await engine.triggerPull(ds.id, sub.id)).success, false)
+      return remove()
+    })
+    assert.equal(removed?.targetSessionId, 'bound')
+  })
+
   it('runs subscriptions added during a manual pull and cancels only the selected session', async (t) => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chatlab-pull-queue-'))
     t.after(() => fs.rmSync(root, { recursive: true, force: true }))

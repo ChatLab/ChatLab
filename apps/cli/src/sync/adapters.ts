@@ -32,14 +32,21 @@ function getTempFilePath(ext: string): string {
 // ==================== NodeFetcher ====================
 
 export class NodeFetcher implements HttpFetcher {
-  async fetchToTempFile(baseUrl: string, remoteSessionId: string, token: string, params: FetchParams): Promise<string> {
+  async fetchToTempFile(
+    baseUrl: string,
+    remoteSessionId: string,
+    token: string,
+    params: FetchParams,
+    signal?: AbortSignal
+  ): Promise<string> {
     const url = buildPullUrl(baseUrl, remoteSessionId, params)
     const headers: Record<string, string> = {
       Accept: 'application/json',
     }
     if (token) headers['Authorization'] = `Bearer ${token}`
 
-    const response = await fetch(url, { headers, signal: AbortSignal.timeout(120_000) })
+    const timeout = AbortSignal.timeout(120_000)
+    const response = await fetch(url, { headers, signal: signal ? AbortSignal.any([signal, timeout]) : timeout })
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}`)
     }
