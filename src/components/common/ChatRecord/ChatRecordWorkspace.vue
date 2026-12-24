@@ -7,10 +7,10 @@
  */
 import { computed, ref, shallowRef, toRaw, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { storeToRefs } from 'pinia'
+import { useRoute } from 'vue-router'
 import { useToast } from '@/composables/useToast'
 import { useSessionIndexService, type ChatSessionItem } from '@/services'
-import { useSessionStore } from '@/stores/session'
+import { getRouteSessionId } from '@/routes/session'
 import FilterPanel from './FilterPanel.vue'
 import MessageList from './MessageList.vue'
 import SessionTimeline from './SessionTimeline.vue'
@@ -44,8 +44,7 @@ const props = withDefaults(
 
 const { t } = useI18n()
 const toast = useToast()
-const sessionStore = useSessionStore()
-const { currentSessionId } = storeToRefs(sessionStore)
+const route = useRoute()
 
 const localQuery = ref<ChatRecordQuery>({})
 const timelineCollapsed = ref(false)
@@ -63,7 +62,7 @@ const isPageMode = computed(() => props.mode === 'page')
 const indexAction = computed<ChatRecordIndexAction>(() =>
   isPageMode.value ? resolveChatRecordIndexAction(indexState.value) : null
 )
-const fallbackSessionId = computed(() => props.sessionId || currentSessionId.value)
+const fallbackSessionId = computed(() => props.sessionId?.trim() || getRouteSessionId(route))
 const initialSessionId = computed(() => resolveChatRecordSessionId(props.initialQuery ?? {}, fallbackSessionId.value))
 const effectiveSessionId = computed(() =>
   props.active ? resolveChatRecordSessionId(localQuery.value, fallbackSessionId.value) : null

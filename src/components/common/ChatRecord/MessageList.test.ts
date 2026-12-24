@@ -5,25 +5,27 @@ import { createRequire } from 'node:module'
 import { setImmediate as settle } from 'node:timers/promises'
 import ts from 'typescript'
 import * as Vue from 'vue'
+import { renderToString } from '@vue/server-renderer'
 import { compileScript, parse } from 'vue/compiler-sfc'
 import type { ChatRecordMessage, ChatRecordQuery } from './types'
 
 // Execute the real SFC setup and watchers in an effect scope. Only the view and data adapters are stubbed.
 const load = createRequire(import.meta.url)
-function compileSetup(filename: string) {
+function compileComponent(filename: string, inlineTemplate = false) {
   const file = new URL(filename, import.meta.url)
   const script = compileScript(parse(readFileSync(file, 'utf8'), { filename: file.pathname }).descriptor, {
     id: filename,
+    inlineTemplate,
   })
   const js = ts.transpileModule(script.content, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, esModuleInterop: true },
   }).outputText
   const factory = new Function('require', 'exports', js + '\nreturn exports.default')
   return (mocks: Record<string, unknown>) =>
-    factory((name: string) => (name.endsWith('.vue') ? {} : (mocks[name] ?? load(name))), {}).setup
+    factory((name: string) => mocks[name] ?? (name.endsWith('.vue') ? {} : load(name)), {})
 }
-const listSetup = compileSetup('./MessageList.vue')
-const workspaceSetup = compileSetup('./ChatRecordWorkspace.vue')
+const listComponent = compileComponent('./MessageList.vue')
+const workspaceComponent = compileComponent('./ChatRecordWorkspace.vue')
 const message = (id: number) => ({ id, timestamp: id * 100, content: String(id) }) as ChatRecordMessage
 const page = (id: number, total = 1) => ({ messages: [message(id)], total, hasMore: true })
 
@@ -36,10 +38,10 @@ function setup(t: test.TestContext, service: object) {
   const positions: unknown[] = []
   const counts: number[] = []
   const times: number[][] = []
-  const runList = listSetup({
+  const runList = listComponent({
     vue: { ...Vue, onUnmounted: Vue.onScopeDispose },
     'vue-i18n': { useI18n: () => ({}) },
-    '@/stores/session': { useSessionStore: () => ({ currentSessionId: null }) },
+    '@/stores/session': { useSessionStore: () => ({ sessions: [] }) },
     '@/services': { useMessageService: () => service },
     '@tanstack/vue-virtual': {
       useVirtualizer: () =>
@@ -48,7 +50,7 @@ function setup(t: test.TestContext, service: object) {
           scrollToOffset: (offset: number) => positions.push(['offset', offset]),
         }),
     },
-  })
+  }).setup
   const scope = Vue.effectScope()
   t.after(() => scope.stop())
   const view = scope.run(() =>
@@ -68,6 +70,49 @@ function setup(t: test.TestContext, service: object) {
   }
   return { props, positions, counts, times, view, scope, ids: () => view.messages.value.map((m) => m.id) }
 }
+
+test('record bubbles use the source owner even when a different chat is open', async () => {
+  const sessions = [
+    { id: 'a', ownerId: 'alice' },
+    { id: 'b', ownerId: 'bob' },
+  ]
+  const mocks = {
+    vue: Vue,
+    'vue-i18n': { useI18n: () => ({ t: (key: string) => key }) },
+    '@/stores/session': { useSessionStore: () => ({ sessions, currentSession: sessions[0], currentSessionId: 'a' }) },
+  }
+  const list = compileComponent(
+    './MessageList.vue',
+    true
+  )({
+    ...mocks,
+    './MessageItem.vue': compileComponent('./MessageItem.vue', true)(mocks),
+    '@/services': {},
+    '@tanstack/vue-virtual': {
+      useVirtualizer: () =>
+        Vue.ref({
+          getTotalSize: () => 80,
+          getVirtualItems: () => [{ key: 1, index: 0, start: 0 }],
+          scrollToOffset: () => {},
+        }),
+    },
+  })
+  const render = async (senderPlatformId: string, sessionId: string) => {
+    const app = Vue.createSSRApp(list, {
+      query: { sessionId },
+      externalMessages: [{ ...message(1), senderPlatformId }],
+    })
+    app.component('UIcon', () => null)
+    const html = await renderToString(app)
+    assert.match(html, /data-message-id="1"/)
+    return html.includes('flex-row-reverse')
+  }
+  assert.equal(await render('bob', 'b'), true)
+  assert.equal(await render('alice', 'b'), false)
+  assert.equal(await render('alice', 'missing'), false)
+  sessions[1].ownerId = 'carol'
+  assert.equal(await render('carol', 'b'), true)
+})
 
 test('the last search owns rows, counts, timestamps and loading after stale successes and errors', async (t) => {
   const old = Promise.withResolvers<ReturnType<typeof page>>()
@@ -115,16 +160,59 @@ test('a late page cannot append to a different query or move its cursor', async 
   assert.deepEqual(ids(), [10, 11])
 })
 
+test('workspace keeps the explicit record target across filters, context jumps and non-chat routes', async (t) => {
+  const scope = Vue.effectScope()
+  t.after(() => scope.stop())
+  const route = Vue.reactive({ name: 'group-chat', params: { id: 'a' } })
+  const props = Vue.reactive<{ active: boolean; sessionId?: string; initialQuery?: ChatRecordQuery }>({
+    active: true,
+    sessionId: 'workspace',
+    initialQuery: { sessionId: 'b', scrollToMessageId: 7 },
+  })
+  const run = workspaceComponent({
+    vue: Vue,
+    'vue-router': { useRoute: () => route },
+    'vue-i18n': { useI18n: () => ({}) },
+    '@/composables/useToast': { useToast: () => ({}) },
+    '@/services': {
+      useSessionIndexService: () => ({ getStats: async () => ({ hasIndex: true }), getSessions: async () => [] }),
+    },
+  }).setup
+  const view = scope.run(() => run(props, { expose: () => {} })) as {
+    localQuery: Vue.Ref<ChatRecordQuery>
+    effectiveSessionId: Vue.Ref<string | null>
+    handleApplyFilter: (query: ChatRecordQuery) => void
+    handleJumpToMessage: (id: number) => void
+    handleResetFilter: () => void
+  }
+  view.handleApplyFilter({ keywords: ['term'] })
+  assert.equal(view.localQuery.value.sessionId, 'b')
+  route.name = 'global-ai'
+  await Vue.nextTick()
+  view.handleJumpToMessage(42)
+  assert.deepEqual(view.localQuery.value, { sessionId: 'b', scrollToMessageId: 42 })
+  view.handleResetFilter()
+  assert.equal(view.effectiveSessionId.value, 'b')
+  props.initialQuery = {}
+  await Vue.nextTick()
+  assert.equal(view.effectiveSessionId.value, 'workspace')
+  props.sessionId = undefined
+  await Vue.nextTick()
+  assert.equal(view.effectiveSessionId.value, null)
+  route.name = 'private-chat'
+  await Vue.nextTick()
+  assert.equal(view.localQuery.value.sessionId, 'a')
+})
+
 test('index generation preserves a newer search and matches messages that arrived before the timeline', async (t) => {
   const generation = Promise.withResolvers<number>()
   const scope = Vue.effectScope()
   t.after(() => scope.stop())
   let sessions: { id: number; startTs: number; endTs: number }[] = []
-  const runWorkspace = workspaceSetup({
+  const runWorkspace = workspaceComponent({
     vue: Vue,
     'vue-i18n': { useI18n: () => ({ t: (key: string) => key }) },
-    pinia: { storeToRefs: () => ({ currentSessionId: Vue.ref(null) }) },
-    '@/stores/session': { useSessionStore: () => ({}) },
+    'vue-router': { useRoute: () => ({ name: 'group-chat', params: { id: 'other' } }) },
     '@/composables/useToast': { useToast: () => ({ success: () => {} }) },
     '@/services': {
       useSessionIndexService: () => ({
@@ -133,7 +221,7 @@ test('index generation preserves a newer search and matches messages that arrive
         generate: () => generation.promise,
       }),
     },
-  })
+  }).setup
   const view = scope.run(() =>
     runWorkspace(Vue.reactive({ active: true, sessionId: 's', mode: 'page' }), { expose: () => {} })
   ) as {
