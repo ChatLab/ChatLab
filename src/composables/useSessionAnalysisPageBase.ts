@@ -1,6 +1,7 @@
 import { ref, watch, computed } from 'vue'
 import type { Ref } from 'vue'
 import type { RouteLocationNormalizedLoaded, Router } from 'vue-router'
+import type { TimeFilter } from '@openchatlab/shared-types'
 import type { AnalysisSession, MessageType } from '@/types/base'
 import type { MemberActivity, HourlyActivity, DailyActivity } from '@/types/analysis'
 import { useI18n } from 'vue-i18n'
@@ -34,6 +35,9 @@ export function useSessionAnalysisPageBase(options: UseSessionAnalysisPageBaseOp
   const isInitialLoad = ref(true)
   const isSessionSwitching = ref(true)
   const sessionStore = useSessionStore()
+  const dataVersion = computed(() => sessionStore.getSessionDataVersion(currentSessionId.value))
+  const rankingFilter = ref<TimeFilter>()
+  let waitingForRange = false
   // A listed chat can still have an unavailable detail. Only show it after a successful read.
   const detailAvailable = ref(false)
   const session = computed(() => (detailAvailable.value ? sessionStore.getSessionById(currentSessionId.value) : null))
@@ -51,7 +55,8 @@ export function useSessionAnalysisPageBase(options: UseSessionAnalysisPageBaseOp
     const sessionId = currentSessionId.value
     if (!sessionId) return null
     const filter = timeFilter.value
-    return filter ? `${sessionId}:${filter.startTs}:${filter.endTs}` : `${sessionId}:all`
+    const key = `${sessionId}:${dataVersion.value}`
+    return filter ? `${key}:${filter.startTs}:${filter.endTs}` : `${key}:all`
   }
 
   function finishSessionSwitchIfReady() {
@@ -94,7 +99,7 @@ export function useSessionAnalysisPageBase(options: UseSessionAnalysisPageBaseOp
     activeTab,
     isInitialLoad,
     currentSessionId,
-    onTimeRangeChange: () => loadAnalysisData(),
+    onTimeRangeChange: applyTimeRange,
   })
 
   async function loadAnalysisData() {
@@ -144,25 +149,35 @@ export function useSessionAnalysisPageBase(options: UseSessionAnalysisPageBaseOp
     }
   }
 
-  function invalidateAnalysisData() {
-    loadedAnalysisScopeKey = null
-    if (activeTabUsesOverviewAnalytics.value) void loadAnalysisData()
-  }
-
-  function refreshAfterImport() {
-    // Let TimeSelect resolve the current mode against the new bounds before loading analytics.
+  // Only the visible page cancels the shared analytics epoch. A reinitialized picker
+  // must not cancel it again when it emits its first range, even for unchanged dates.
+  watch([currentSessionId, dataVersion], ([id, version], [previousId, previousVersion]) => {
+    if (!id || id !== previousId || version <= previousVersion) return
     analysisLoadVersion++
     loadedAnalysisScopeKey = null
-    abortAnalyticsRequests()
+    waitingForRange = true
     timeSelectVersion.value++
-    if (activeTabUsesOverviewAnalytics.value) isLoading.value = true
-    void loadData()
+    if (activeTabUsesTimeRange.value) {
+      abortAnalyticsRequests()
+      isLoading.value = activeTabUsesOverviewAnalytics.value
+    } else {
+      rankingFilter.value = undefined
+    }
+  })
+
+  function applyTimeRange() {
+    if (!waitingForRange) abortAnalyticsRequests()
+    waitingForRange = false
+    // Publish to the current ranking tab only after resolving the bounds. An empty
+    // object is an initialized, unbounded filter and still refreshes an unchanged range.
+    rankingFilter.value = { ...timeFilter.value }
+    void loadAnalysisData()
   }
 
   function handleTimeRangeInitialized(hasRange: boolean) {
     if (hasRange) return
     timeRangeValue.value = null
-    void loadAnalysisData()
+    applyTimeRange()
   }
 
   async function loadData() {
@@ -194,6 +209,7 @@ export function useSessionAnalysisPageBase(options: UseSessionAnalysisPageBaseOp
       abortAnalyticsRequests()
       isLoading.value = false
       if (!activeTabUsesTimeRange.value) {
+        if (waitingForRange) rankingFilter.value = undefined
         analysisDataReady = true
         finishSessionSwitchIfReady()
       }
@@ -209,7 +225,7 @@ export function useSessionAnalysisPageBase(options: UseSessionAnalysisPageBaseOp
     }
 
     isLoading.value = true
-    if (currentSessionId.value && timeRangeValue.value) void loadAnalysisData()
+    if (!waitingForRange && currentSessionId.value && timeRangeValue.value) void loadAnalysisData()
   })
 
   watch(
@@ -226,6 +242,8 @@ export function useSessionAnalysisPageBase(options: UseSessionAnalysisPageBaseOp
       detailAvailable.value = false
       analysisLoadVersion++
       loadedAnalysisScopeKey = null
+      waitingForRange = false
+      rankingFilter.value = undefined
       resetTimeRange()
       baseDataReady = false
       analysisDataReady = !activeTabUsesTimeRange.value
@@ -257,8 +275,7 @@ export function useSessionAnalysisPageBase(options: UseSessionAnalysisPageBaseOp
     initialTimeState,
     loadData,
     loadAnalysisData,
-    invalidateAnalysisData,
-    refreshAfterImport,
+    rankingFilter,
     timeSelectVersion,
     handleTimeRangeInitialized,
   }

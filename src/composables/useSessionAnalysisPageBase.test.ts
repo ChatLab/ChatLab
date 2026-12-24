@@ -122,6 +122,20 @@ test('direct links and browser history select only the routed chat, even before 
   assert.equal(page.currentSessionId.value, null)
   assert.equal(page.session.value, null)
   assert.deepEqual(requests, ['b', 'a', 'b', 'a', 'b'])
+
+  const store = (await import('@/stores/session')).useSessionStore()
+  registerAdapter('data', {
+    deleteSession: async () => true,
+    getSession: async (id: string) => ({ id }),
+    getSessions: async () => [],
+  })
+  await store.deleteSession('a')
+  await router.push('/private/b')
+  assert.equal(page.initialTimeState.value.recentDays, 730)
+  await router.push('/')
+  await store.deleteSession('b')
+  await router.push('/private/b')
+  assert.equal(page.initialTimeState.value.recentDays, 365)
 })
 
 test('only a successful delete of the still visible chat leaves its page', async () => {
@@ -419,16 +433,23 @@ test('session loading coordinates required data, missing ranges, and non-analysi
 test('an append refreshes session details and analytics with the reinitialized selection, including unchanged dates', async (t) => {
   await t.mock.module('@/utils', { namedExports: { formatLocalizedDate: () => '' } })
   const { useSessionAnalysisPageBase } = await import('./useSessionAnalysisPageBase')
+  const store = (await import('@/stores/session')).useSessionStore()
   const start = new Date(2025, 11, 30).getTime() / 1000
   const messages = [start, start + 86400]
+  let analyses = 0
   registerAdapter('data', {
+    getSessions: async () => [{ id: 'append', messageCount: messages.length }],
+    renameSession: async () => true,
     getSession: async () => ({ id: 'append', messageCount: messages.length }),
     getMemberActivity: async (_id: string, filter: { endTs: number }) => [
       { ...createMember('Alice'), messageCount: messages.filter((ts) => ts <= filter.endTs).length },
     ],
     getHourlyActivity: async () => [],
     getDailyActivity: async () => [],
-    getMessageTypeDistribution: async () => [],
+    getMessageTypeDistribution: async () => {
+      analyses++
+      return []
+    },
   } as unknown as DataAdapter)
   t.mock.method(console, 'warn', () => undefined)
   const scope = effectScope()
@@ -465,8 +486,12 @@ test('an append refreshes session details and analytics with the reinitialized s
         : { ...selection }
     })
   )
+  await store.renameSession('append', 'New title')
+  await store.refreshSessionData(['other'])
+  await flushPromises()
+  assert.equal(analyses, 1)
   messages.push(start + 2 * 86400)
-  page.refreshAfterImport()
+  await store.refreshSessionData(['append', 'append'])
   await flushPromises()
   assert.equal(page.session.value?.messageCount, 3)
   assert.equal(page.memberActivity.value[0].messageCount, 3)
@@ -480,11 +505,75 @@ test('an append refreshes session details and analytics with the reinitialized s
   await flushPromises()
   assert.equal(page.memberActivity.value[0].messageCount, 2)
   messages.push(start + 1, start + 3 * 86400)
-  page.refreshAfterImport()
+  await store.refreshSessionData(['append'])
   await flushPromises()
+  assert.equal(analyses, 4)
   assert.equal(page.session.value?.messageCount, 5)
   assert.equal(page.memberActivity.value[0].messageCount, 3)
   assert.deepEqual(page.timeFilter.value, { startTs: start, endTs: start + 86400 })
+})
+
+test('unrelated writes allow analytics to finish and a matching write waits for fresh bounds even without dates', async (t) => {
+  await t.mock.module('@/utils', { namedExports: { formatLocalizedDate: () => '' } })
+  const { useSessionAnalysisPageBase } = await import('./useSessionAnalysisPageBase')
+  const { withAnalyticsRequestEpoch } = await import('@/services/utils/http')
+  const store = (await import('@/stores/session')).useSessionStore()
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const slow = createDeferred<MemberActivity[]>()
+  const signals: AbortSignal[] = []
+  registerAdapter('data', {
+    getSessions: async () => [{ id: 'a' }, { id: 'b' }],
+    getSession: async () => ({ id: 'b' }),
+    getMemberActivity: () =>
+      withAnalyticsRequestEpoch(async (signal) => {
+        signals.push(signal)
+        return signals.length === 1 ? slow.promise : [createMember('updated')]
+      }),
+    getHourlyActivity: async () => [],
+    getDailyActivity: async () => [],
+    getMessageTypeDistribution: async () => [],
+    setOwnerAndApplyProfile: async () => ({
+      ownerId: 'me',
+      updatedSessionIds: ['b'],
+      updatedSessionOwnerIds: { b: 'me-b' },
+    }),
+  })
+  const page = scope.run(() =>
+    useSessionAnalysisPageBase({
+      route: reactive({
+        name: 'group-chat',
+        params: { id: 'b' },
+        query: {},
+      }) as unknown as RouteLocationNormalizedLoaded,
+      router: { replace: async () => undefined } as unknown as Router,
+      defaultTab: 'insights',
+      validTabIds: ['insights', 'ranking'],
+    })
+  )!
+  await flushPromises()
+  page.handleTimeRangeInitialized(false)
+  await store.refreshSessionData(['a'])
+  assert.equal(signals[0].aborted, false)
+  slow.resolve([createMember('initial')])
+  await flushPromises()
+  assert.equal(page.memberActivity.value[0].name, 'initial')
+  await store.setOwnerAndApplyProfile('a', 'me')
+  assert.equal(page.session.value?.ownerId, 'me-b')
+  assert.equal(signals[0].aborted, true)
+  assert.equal(signals.length, 1)
+  page.handleTimeRangeInitialized(false)
+  await flushPromises()
+  assert.equal(signals.length, 2)
+  assert.equal(page.memberActivity.value[0].name, 'updated')
+  page.activeTab.value = 'ranking'
+  await nextTick()
+  const previousFilter = page.rankingFilter.value
+  await store.refreshSessionData(null)
+  assert.equal(page.rankingFilter.value, previousFilter)
+  page.handleTimeRangeInitialized(false)
+  assert.notEqual(page.rankingFilter.value, previousFilter)
+  assert.equal(signals.length, 2)
 })
 
 test('returning to insights reuses unchanged analytics and reloads invalidated data', async (t) => {
@@ -497,6 +586,7 @@ test('returning to insights reuses unchanged analytics and reloads invalidated d
 
   let analysisLoadCount = 0
   registerAdapter('data', {
+    getSessions: async () => [{ id: 'session-one' }],
     getSession: async () => ({ id: 'session-one' }),
     getMemberActivity: async () => [createMember('session-one')],
     getHourlyActivity: async () => [],
@@ -559,11 +649,14 @@ test('returning to insights reuses unchanged analytics and reloads invalidated d
 
   page.activeTab.value = 'ai-chat'
   await nextTick()
-  page.invalidateAnalysisData()
-
+  const store = (await import('@/stores/session')).useSessionStore()
+  await store.refreshSessionData(['session-one'])
   assert.equal(analysisLoadCount, 1)
 
   page.activeTab.value = 'insights'
+  await flushPromises()
+  assert.equal(analysisLoadCount, 1)
+  page.timeRangeValue.value = { ...page.timeRangeValue.value! }
   await flushPromises()
 
   assert.equal(analysisLoadCount, 2)

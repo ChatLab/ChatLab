@@ -225,3 +225,36 @@ test('deleting a session invalidates pending snapshots and a catalog removal can
   assert.equal(store.getSessionById('b'), null)
   assert.deepEqual(store.sessions, [])
 })
+
+test('only deleting the source closes a record panel, preserving its contact or underlying chat', async () => {
+  installMemoryStorage()
+  setActivePinia(createPinia())
+  const store = (await import('./session')).useSessionStore()
+  const layout = (await import('./layout')).useLayoutStore()
+  let ids = ['a', 'b', 'c']
+  registerAdapter('data', {
+    getSessions: async () => ids.map((id) => ({ id })),
+    deleteSession: async (id: string) => {
+      ids = ids.filter((item) => item !== id)
+      return true
+    },
+  })
+  await store.loadSessions()
+  const selectedId = () => layout.chatRecordQuery?.sessionId
+  layout.setSidePanelContext('a')
+  layout.openChatRecords({ sessionId: 'b' })
+  await store.deleteSession('c')
+  assert.equal(selectedId(), 'b')
+  await store.deleteSession('b')
+  assert.equal(layout.chatRecordQuery, null)
+  assert.equal(layout.sidePanelOpen, false)
+  layout.toggleSidePanel()
+  assert.equal(selectedId(), 'a')
+  layout.setSidePanelContext(null)
+  layout.openContactPanel()
+  layout.openChatRecords({ sessionId: 'a' })
+  ids = []
+  await store.loadSessions()
+  assert.equal(layout.chatRecordQuery, null)
+  assert.equal(layout.sidePanelView, 'contact')
+})

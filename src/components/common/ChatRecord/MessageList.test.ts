@@ -32,6 +32,7 @@ const page = (id: number, total = 1) => ({ messages: [message(id)], total, hasMo
 function setup(t: test.TestContext, service: object) {
   const props = Vue.reactive<{
     query: ChatRecordQuery
+    dataVersion?: number
     externalMessages?: ChatRecordMessage[]
     externalScrollBehavior?: string
   }>({ query: { sessionId: 's', keywords: ['first'] } })
@@ -174,6 +175,7 @@ test('workspace keeps the explicit record target across filters, context jumps a
   const run = workspaceComponent({
     vue: Vue,
     'vue-router': { useRoute: () => route },
+    '@/stores/session': { useSessionStore: () => ({ getSessionDataVersion: () => 0 }) },
     'vue-i18n': { useI18n: () => ({}) },
     '@/composables/useToast': { useToast: () => ({}) },
     '@/services': {
@@ -211,7 +213,9 @@ test('index generation preserves a newer search and matches messages that arrive
   const scope = Vue.effectScope()
   t.after(() => scope.stop())
   let sessions: { id: number; startTs: number; endTs: number }[] = []
+  const versions = Vue.reactive(new Map<string, number>())
   const runWorkspace = workspaceComponent({
+    '@/stores/session': { useSessionStore: () => ({ getSessionDataVersion: (id: string) => versions.get(id) ?? 0 }) },
     vue: Vue,
     'vue-i18n': { useI18n: () => ({ t: (key: string) => key }) },
     'vue-router': { useRoute: () => ({ name: 'group-chat', params: { id: 'other' } }) },
@@ -245,6 +249,39 @@ test('index generation preserves a newer search and matches messages that arrive
   await generating
   assert.deepEqual(view.localQuery.value, { sessionId: 's', keywords: ['search'] })
   assert.deepEqual(Array.from(view.matchedSessionIds.value ?? []), [2])
+  sessions = [{ id: 3, startTs: 190, endTs: 220 }]
+  versions.set('other', 1)
+  await settle()
+  assert.deepEqual(Array.from(view.matchedSessionIds.value ?? []), [2])
+  versions.set('s', 1)
+  await settle()
+  assert.deepEqual(Array.from(view.matchedSessionIds.value ?? []), [3])
+  assert.deepEqual(view.localQuery.value, { sessionId: 's', keywords: ['search'] })
+})
+
+test('a write refreshes an unchanged record filter and keeps explicit context positioning', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let latest = 1
+  const { props, positions, ids } = setup(t, {
+    searchMessages: async (_id: string, terms: string[]) => page(terms[0] === 'first' ? latest : 0),
+    getMessagesBefore: async () => page(2),
+    getMessageContext: async (_id: string, cursor: number) => [message(cursor)],
+    getMessagesAfter: async () => page(latest),
+  })
+  await settle()
+  latest = 2
+  props.dataVersion = 1
+  await settle()
+  assert.deepEqual(ids(), [2])
+  props.query = { sessionId: 's', scrollToMessageId: 3 }
+  await settle()
+  positions.length = 0
+  latest = 4
+  props.dataVersion = 2
+  await settle()
+  t.mock.timers.tick(150)
+  assert.deepEqual(ids(), [2, 3, 4])
+  assert.deepEqual(positions, [['index', 1]])
 })
 
 test('an old context page cannot prepend to a new target or reposition it', async (t) => {

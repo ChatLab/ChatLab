@@ -9,6 +9,8 @@ import type {
   AutoImportMode,
   ImportDiagnosticsInfo,
 } from '@/services'
+import { clearSessionTimeState } from '@/composables/useTimeSelect'
+import { useLayoutStore } from './layout'
 import { IS_ELECTRON } from '@/utils/platform'
 
 /** 侧边栏筛选类型 */
@@ -109,6 +111,37 @@ export const useSessionStore = defineStore(
 
     function getSessionById(id: string | null): AnalysisSession | null {
       return id ? (sessionsById.get(id) ?? null) : null
+    }
+
+    // Reads never advance these versions. A notification without an ID only wakes mounted consumers.
+    const dataVersions = reactive(new Map<string, number>())
+    const unknownTargetVersion = ref(0)
+    let nextVersion = 0
+
+    function getSessionDataVersion(id: string | null) {
+      return id ? Math.max(dataVersions.get(id) ?? 0, unknownTargetVersion.value) : 0
+    }
+
+    function invalidateSessionData(ids: readonly string[] | null) {
+      const version = ++nextVersion
+      if (ids === null) unknownTargetVersion.value = version
+      else
+        for (const id of new Set(ids)) {
+          if (id) dataVersions.set(id, version)
+        }
+    }
+
+    function refreshSessionData(ids: readonly string[] | null) {
+      invalidateSessionData(ids)
+      return loadSessions()
+    }
+
+    function forgetSession(id: string) {
+      detailRequests.delete(id)
+      sessionsById.delete(id)
+      dataVersions.delete(id)
+      clearSessionTimeState(id)
+      useLayoutStore().clearSessionRecords(id)
     }
 
     function mergeSession(data: AnalysisSession) {
@@ -257,8 +290,7 @@ export const useSessionStore = defineStore(
           if (changes.get(id)) {
             ids.add(id)
           } else {
-            detailRequests.delete(id)
-            sessionsById.delete(id)
+            forgetSession(id)
           }
         }
         catalogIds.value = [...ids]
@@ -818,9 +850,8 @@ export const useSessionStore = defineStore(
         const success = await useDataService().deleteSession(id)
         if (success) {
           catalogChanges?.set(id, null)
-          detailRequests.delete(id)
           catalogIds.value = catalogIds.value.filter((sessionId) => sessionId !== id)
-          sessionsById.delete(id)
+          forgetSession(id)
           await loadSessions()
         }
         return success
@@ -857,6 +888,7 @@ export const useSessionStore = defineStore(
             ownerStatus: ownerId ? 'unresolved' : 'missing',
             ...(ownerId ? { ownerExcluded: false } : {}),
           })
+          invalidateSessionData([id])
         }
         return success
       } catch (error) {
@@ -871,10 +903,12 @@ export const useSessionStore = defineStore(
      */
     async function setOwnerAndApplyProfile(id: string, ownerPlatformId: string) {
       const result = await useDataService().setOwnerAndApplyProfile(id, ownerPlatformId)
-      for (const sessionId of [id, ...result.updatedSessionIds]) {
+      const affectedIds = [id, ...result.updatedSessionIds]
+      for (const sessionId of affectedIds) {
         const ownerId = result.updatedSessionOwnerIds[sessionId] ?? result.ownerId
         patchSession(sessionId, { ownerId, ownerName: ownerId, ownerStatus: 'resolved', ownerExcluded: false })
       }
+      invalidateSessionData(affectedIds)
       return result
     }
 
@@ -890,6 +924,7 @@ export const useSessionStore = defineStore(
           ownerStatus: 'resolved',
           ownerExcluded: false,
         })
+        invalidateSessionData([id])
       }
       return result
     }
@@ -899,7 +934,10 @@ export const useSessionStore = defineStore(
      */
     async function excludeOwnerSession(id: string): Promise<boolean> {
       const success = await useDataService().excludeOwnerSession(id)
-      if (success) patchSession(id, { ownerExcluded: true })
+      if (success) {
+        patchSession(id, { ownerExcluded: true })
+        invalidateSessionData([id])
+      }
       return success
     }
 
@@ -982,6 +1020,8 @@ export const useSessionStore = defineStore(
       sessions,
       sortedSessions,
       getSessionById,
+      getSessionDataVersion,
+      refreshSessionData,
       loadSession,
       pinnedSessionIds,
       filterType,

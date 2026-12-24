@@ -24,6 +24,7 @@ const props = withDefaults(
   defineProps<{
     /** 当前查询条件 */
     query: ChatRecordQuery
+    dataVersion?: number
     /** 外部传入的消息列表（可选，传入后不自动加载） */
     externalMessages?: ChatRecordMessage[]
     /** 外部传入时需要高亮的消息 ID 列表（命中的消息） */
@@ -149,7 +150,7 @@ function clearPendingScroll() {
   visibleMessageTimer = undefined
 }
 
-async function loadInitialMessages() {
+async function loadInitialMessages(anchorId?: number) {
   const version = queryVersion.begin()
   const sessionId = effectiveSessionId.value
   clearPendingScroll()
@@ -184,7 +185,7 @@ async function loadInitialMessages() {
   isLoading.value = true
   const query = toRaw(props.query)
   const { filter, senderId, keywords } = buildFilterParams(query)
-  const targetId = query.scrollToMessageId
+  const targetId = anchorId ?? query.scrollToMessageId
   try {
     const service = useMessageService()
     if (targetId) {
@@ -523,15 +524,27 @@ function measureElement(el: Element | null) {
 }
 
 watch(
-  [() => (isExternalMode.value ? null : props.query), effectiveSessionId, () => props.externalMessages],
-  loadInitialMessages,
+  [
+    () => (isExternalMode.value ? null : props.query),
+    effectiveSessionId,
+    () => props.externalMessages,
+    () => (isExternalMode.value ? null : props.dataVersion),
+  ],
+  ([query, id, , version], [previousQuery, previousId, , previousVersion]) => {
+    const refreshing = query === previousQuery && id === previousId && version !== previousVersion
+    const container = scrollContainerRef.value
+    const readingHistory = container && container.scrollHeight - container.scrollTop - container.clientHeight > 50
+    const anchor =
+      refreshing && lastEmittedMessageId && (readingHistory || hasMoreAfter.value) ? lastEmittedMessageId : undefined
+    return loadInitialMessages(anchor)
+  },
   { deep: true, immediate: true }
 )
 onUnmounted(clearPendingScroll)
 
 // 暴露方法
 defineExpose({
-  refresh: loadInitialMessages,
+  refresh: () => loadInitialMessages(),
   scrollToMessage,
 })
 </script>

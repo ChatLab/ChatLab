@@ -10,6 +10,7 @@ import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { useToast } from '@/composables/useToast'
 import { useSessionIndexService, type ChatSessionItem } from '@/services'
+import { useSessionStore } from '@/stores/session'
 import { getRouteSessionId } from '@/routes/session'
 import FilterPanel from './FilterPanel.vue'
 import MessageList from './MessageList.vue'
@@ -45,6 +46,7 @@ const props = withDefaults(
 const { t } = useI18n()
 const toast = useToast()
 const route = useRoute()
+const sessionStore = useSessionStore()
 
 const localQuery = ref<ChatRecordQuery>({})
 const timelineCollapsed = ref(false)
@@ -67,6 +69,14 @@ const initialSessionId = computed(() => resolveChatRecordSessionId(props.initial
 const effectiveSessionId = computed(() =>
   props.active ? resolveChatRecordSessionId(localQuery.value, fallbackSessionId.value) : null
 )
+
+const dataVersion = computed(() => sessionStore.getSessionDataVersion(effectiveSessionId.value))
+
+watch([effectiveSessionId, dataVersion], ([id, version], [previousId, previousVersion]) => {
+  if (!id || id !== previousId || version <= previousVersion) return
+  timelineVersion.value++
+  void loadIndex()
+})
 
 function resetWorkspace() {
   localQuery.value = {}
@@ -305,6 +315,7 @@ watch([() => props.active, initialSessionId, () => props.initialQuery], () => in
           <MessageList
             v-if="active"
             :query="localQuery"
+            :data-version="dataVersion"
             :highlight-topic="highlightedTopic"
             @visible-message-change="handleVisibleMessageChange"
             @jump-to-message="handleJumpToMessage"

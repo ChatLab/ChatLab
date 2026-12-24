@@ -35,7 +35,9 @@ const {
   timeRangeValue,
   fullTimeRange,
   timeFilter,
+  rankingFilter,
   initialTimeState,
+  timeSelectVersion,
   handleTimeRangeInitialized,
 } = useSessionAnalysisPageBase({
   route,
@@ -112,7 +114,8 @@ watch(
         "
         :tabs="tabs"
         :current-session-id="currentSessionId"
-        :initial-time-state="initialTimeState"
+        :time-select-version="timeSelectVersion"
+        :initial-time-state="timeRangeValue?.state ?? initialTimeState"
         :show-session-actions="false"
         @update:full-range="fullTimeRange = $event"
         @time-range-initialized="handleTimeRangeInitialized"
@@ -137,10 +140,10 @@ watch(
         />
 
         <RankingView
-          v-else-if="activeTab === 'ranking'"
+          v-else-if="activeTab === 'ranking' && rankingFilter"
           :key="'ranking-' + currentSessionId"
           :session-id="currentSessionId!"
-          :time-filter="timeFilter"
+          :time-filter="rankingFilter"
           :visible-tab-ids="['interaction', 'proximity']"
         />
       </div>
