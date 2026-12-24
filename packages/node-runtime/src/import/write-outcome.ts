@@ -1,5 +1,12 @@
 import { appLogger } from '../logging/app-logger'
 
+/** Internal facts sent from the writer to the host, including after a failed finalization. */
+export interface ImportCommit {
+  sessionId: string
+  created: boolean
+  schemaVersion: number
+}
+
 // Success and failures before writing do not need compensation details.
 export interface ImportWriteFailure {
   sessionId: string

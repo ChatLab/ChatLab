@@ -37,7 +37,7 @@ import {
 import { deleteAnnualSummarySnapshots } from './services/global-insight/snapshot'
 import { deleteTimeInvestmentSnapshots } from './services/global-insight/time-investment-snapshot'
 import { getPeopleRelationshipsFactsCacheDir } from './services/people/relationships/paths'
-import { assertSessionChatTopicsIdle, deleteSessionChatTopics } from './services/topics'
+import { assertSessionChatTopicsIdle, deleteSessionChatTopics } from './services/topics/store'
 
 interface DatabaseManagerOptions {
   nativeBinding?: string
@@ -49,6 +49,7 @@ interface OpenRawSessionDatabaseOptions {
   readonly?: boolean
   create?: boolean
   initializeChatTables?: boolean
+  migrateExisting?: boolean
 }
 
 /**
@@ -394,11 +395,22 @@ export class DatabaseManager {
       nativeBinding: this.nativeBinding,
     })
 
-    if (options.initializeChatTables) {
-      adapter.exec(CHAT_DB_TABLES)
+    try {
+      if (options.initializeChatTables) adapter.exec(CHAT_DB_TABLES)
+      if (
+        options.migrateExisting &&
+        !options.readonly &&
+        isChatSessionDb(adapter) &&
+        coreNeedsMigration(adapter, CURRENT_SCHEMA_VERSION)
+      ) {
+        this.runMigrations(adapter, getChatDbMigrations())
+        this.assertCompatible()
+      }
+      return adapter
+    } catch (error) {
+      adapter.close()
+      throw error
     }
-
-    return adapter
   }
 
   /**
@@ -437,9 +449,9 @@ export class DatabaseManager {
     return existed
   }
 
-  raiseCurrentChatDbCompatibilityGate(): void {
+  raiseCurrentChatDbCompatibilityGate(schemaVersion?: number): void {
     if (!this.runtime) return
-    raiseChatDbCompatibilityGate(this.pathProvider, this.runtime)
+    raiseChatDbCompatibilityGate(this.pathProvider, this.runtime, schemaVersion)
   }
 
   /**
@@ -474,7 +486,7 @@ export class DatabaseManager {
     )
   }
 
-  private assertCompatible(): void {
+  assertCompatible(): void {
     if (!this.runtime) return
     assertDataDirCompatible(this.pathProvider, this.runtime)
   }
@@ -486,14 +498,14 @@ export class DatabaseManager {
 
     const afterVersion = getSchemaVersion(adapter)
     if (shouldRaiseCompatibilityGate(beforeVersion, afterVersion)) {
-      this.raiseCurrentChatDbCompatibilityGate()
+      this.raiseCurrentChatDbCompatibilityGate(afterVersion)
     }
   }
 
   private raiseCompatibilityGateIfNeeded(schemaVersion: number): void {
     if (!this.runtime) return
     if (shouldRepairCompatibilityGate(schemaVersion)) {
-      this.raiseCurrentChatDbCompatibilityGate()
+      this.raiseCurrentChatDbCompatibilityGate(schemaVersion)
     }
   }
 }

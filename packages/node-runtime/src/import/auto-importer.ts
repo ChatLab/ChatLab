@@ -1,3 +1,4 @@
+import { DataDirCompatibilityError } from '../data-dir-compat'
 import { appLogger } from '../logging/app-logger'
 import {
   resolveAutoImportTarget,
@@ -58,6 +59,7 @@ export interface AutoImportAnalysisDeps extends AutoImportMatcherDeps {
 }
 
 export interface AutoImportResult {
+  commit?: IncrementalImportResult['commit']
   failure?: IncrementalImportResult['failure']
   success: boolean
   sessionId?: string
@@ -155,6 +157,7 @@ function mapCreateResult(result: StreamImportResult, createReason?: AutoImportCr
   }
   return {
     success: true,
+    ...(result.commit && { commit: result.commit }),
     sessionId: result.sessionId,
     platform: result.platform,
     importMode: 'created',
@@ -185,6 +188,7 @@ function mapIncrementalResult(
   if (!result.success && !result.failure) return { success: false, ...incrementalResult, error: result.error }
   return {
     success: result.success,
+    ...(result.commit && { commit: result.commit }),
     ...(!result.success && { error: result.error, failure: result.failure }),
     ...incrementalResult,
     newMessageCount: result.newMessageCount,
@@ -239,6 +243,7 @@ export async function autoImportFile(
     })
     return result
   } catch (error) {
+    if (error instanceof DataDirCompatibilityError) throw error
     appLogger.error('import', 'Automatic import failed', error)
     return {
       success: false,
@@ -306,6 +311,7 @@ export async function analyzeAutoImportFile(
     })
     return result
   } catch (error) {
+    if (error instanceof DataDirCompatibilityError) throw error
     appLogger.error('import', 'Automatic import analysis failed', error)
     return { success: false, error: error instanceof Error ? error.message : String(error) }
   }

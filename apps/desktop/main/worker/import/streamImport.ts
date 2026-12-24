@@ -9,19 +9,18 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import type Database from 'better-sqlite3'
+import { BetterSqliteAdapter } from '@openchatlab/node-runtime/src/better-sqlite3-adapter'
+import { listDatabaseCandidateIds } from '@openchatlab/node-runtime/src/database-manager'
+import { createFileImportDeps } from '@openchatlab/node-runtime/src/services/import-service'
+import { deleteTempDatabase } from '@openchatlab/node-runtime/src/merger/temp-db'
+import { createImportPerfLogger } from '@openchatlab/node-runtime/src/import/perf-logger'
 import {
-  BetterSqliteAdapter,
   autoImportBatch as sharedAutoImportBatch,
   autoImportFile as sharedAutoImportFile,
   streamingImport,
   analyzeNewImport as sharedAnalyzeNewImport,
   streamParseFileInfo as sharedStreamParseFileInfo,
-  deleteTempDatabase,
-  computeAndSetOverviewCache,
-  createImportPerfLogger,
-  deleteSessionCache,
-  listDatabaseCandidateIds,
-} from '@openchatlab/node-runtime'
+} from '@openchatlab/node-runtime/src/import'
 import type {
   AutoImportBatchItemResult,
   AutoImportResult,
@@ -30,9 +29,9 @@ import type {
   ImportLogger,
   ImportProgressCallback,
 } from '@openchatlab/node-runtime'
-import { sendProgress, generateSessionId, getDbPath, createDatabaseWithoutIndexes } from './utils'
-import { incrementalImport } from './incrementalImport'
-import { getCacheDir, getDbDir, getLogsDir, getTempDir, openRawDatabase } from '../core'
+import { refreshImportCaches, sendProgress, generateSessionId, getDbPath, createDatabaseWithoutIndexes } from './utils'
+import { buildIncrementalDeps } from './incrementalImport'
+import { getDbDir, getLogsDir, getTempDir, openRawDatabase } from '../core/dbCore'
 import { getImportLogDir } from '../core/perfLogPath'
 
 export type { StreamImportResult }
@@ -74,19 +73,7 @@ function buildStreamImportDeps(
     },
     onProgress: onProgress ?? ((progress) => sendProgress(requestId, progress)),
     logger: buildElectronLogger(),
-    postImportHook(_db, sessionId) {
-      const cacheDir = getCacheDir()
-      try {
-        const rawDb = openRawDatabase(getDbPath(sessionId))
-        computeAndSetOverviewCache(new BetterSqliteAdapter(rawDb), sessionId, cacheDir)
-        rawDb.close()
-      } catch (err) {
-        console.warn('[Worker] postImportHook: failed to refresh overview cache', err)
-      }
-      if (cacheDir) {
-        deleteSessionCache(sessionId, path.join(cacheDir, 'query'))
-      }
-    },
+    postImportHook: refreshImportCaches,
     generateSessionId,
     sessionGapThreshold,
   }
@@ -111,6 +98,15 @@ export async function streamImport(
   )
 }
 
+function buildFileDeps(requestId: string, sessionGapThreshold?: number) {
+  return createFileImportDeps({
+    listSessionIds: () => listDatabaseCandidateIds(getDbDir()),
+    sessionExists: (id) => fs.existsSync(getDbPath(id)),
+    stream: () => buildStreamImportDeps(requestId, sessionGapThreshold),
+    incremental: buildIncrementalDeps(requestId),
+  })
+}
+
 export async function autoImport(
   filePath: string,
   requestId: string,
@@ -118,31 +114,10 @@ export async function autoImport(
   explicitSessionId?: string,
   sessionGapThreshold?: number
 ): Promise<AutoImportResult> {
-  return sharedAutoImportFile(
-    filePath,
-    {
-      listSessionIds: () => listDatabaseCandidateIds(getDbDir()),
-      openReadonly: (sessionId) => new BetterSqliteAdapter(openRawDatabase(getDbPath(sessionId), { readonly: true })),
-      onProgress: (progress) => sendProgress(requestId, progress),
-      sessionExists: (sessionId) => fs.existsSync(getDbPath(sessionId)),
-      createSession: (sourcePath, sourceFormatOptions, sessionId, itemProgress) =>
-        streamImport(sourcePath, requestId, sourceFormatOptions, sessionId, sessionGapThreshold, itemProgress),
-      appendSession: (sessionId, sourcePath, sourceFormatOptions, itemProgress, context) =>
-        incrementalImport(
-          sessionId,
-          sourcePath,
-          requestId,
-          {
-            formatId: typeof sourceFormatOptions?.formatId === 'string' ? sourceFormatOptions.formatId : undefined,
-            chatIndex: typeof sourceFormatOptions?.chatIndex === 'number' ? sourceFormatOptions.chatIndex : undefined,
-            platformMessageIdScope: context?.platformMessageIdScope,
-            senderPlatformIdMappings: context?.senderPlatformIdMappings,
-          },
-          itemProgress
-        ),
-    },
-    { explicitSessionId, formatOptions }
-  )
+  return sharedAutoImportFile(filePath, buildFileDeps(requestId, sessionGapThreshold), {
+    explicitSessionId,
+    formatOptions,
+  })
 }
 
 export interface WorkerAutoImportBatchItem {
@@ -168,26 +143,7 @@ export async function autoImportBatch(
         formatOptions: item.formatOptions,
       },
     })),
-    {
-      listSessionIds: () => listDatabaseCandidateIds(getDbDir()),
-      openReadonly: (sessionId) => new BetterSqliteAdapter(openRawDatabase(getDbPath(sessionId), { readonly: true })),
-      sessionExists: (sessionId) => fs.existsSync(getDbPath(sessionId)),
-      createSession: (sourcePath, sourceFormatOptions, sessionId, itemProgress) =>
-        streamImport(sourcePath, requestId, sourceFormatOptions, sessionId, sessionGapThreshold, itemProgress),
-      appendSession: (sessionId, sourcePath, sourceFormatOptions, itemProgress, context) =>
-        incrementalImport(
-          sessionId,
-          sourcePath,
-          requestId,
-          {
-            formatId: typeof sourceFormatOptions?.formatId === 'string' ? sourceFormatOptions.formatId : undefined,
-            chatIndex: typeof sourceFormatOptions?.chatIndex === 'number' ? sourceFormatOptions.chatIndex : undefined,
-            platformMessageIdScope: context?.platformMessageIdScope,
-            senderPlatformIdMappings: context?.senderPlatformIdMappings,
-          },
-          itemProgress
-        ),
-    },
+    buildFileDeps(requestId, sessionGapThreshold),
     {
       concurrency,
       signal,

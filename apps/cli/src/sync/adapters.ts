@@ -114,7 +114,7 @@ export class DirectImporter implements DataImporter {
         return { success: true, newMessageCount, sessionId }
       }
 
-      if (result.error === 'error.session_not_found' || result.error?.includes('no such table')) {
+      if (!result.failure && result.error === 'error.session_not_found' && !this.sessionExists(sessionId)) {
         return { success: false, newMessageCount: 0, sessionId, needFullResync: true }
       }
       if (result.error === IMPORT_IN_PROGRESS_ERROR_KEY) {
@@ -122,7 +122,7 @@ export class DirectImporter implements DataImporter {
         return { success: false, newMessageCount: 0, sessionId, error: result.error, retryable: true }
       }
 
-      return { success: false, newMessageCount: 0, sessionId, error: result.error }
+      return { success: false, newMessageCount: result.newMessageCount, sessionId, error: result.error }
     } catch (err: any) {
       this.logger.error(`[DirectImporter] Incremental import failed`, err)
       return { success: false, newMessageCount: 0, sessionId, error: err.message }

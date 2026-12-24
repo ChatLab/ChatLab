@@ -8,11 +8,10 @@
 
 import type { DatabaseManager } from '@openchatlab/node-runtime'
 import {
-  DataDirCompatibilityError,
+  createFileImportDeps,
   IMPORT_IN_PROGRESS_ERROR_KEY,
-  ImportInProgressError,
+  runImportWrite,
   memberService,
-  removeFailedImport,
   resolveDefaultBatchConcurrency,
   analyzeAutoImportFile as sharedAnalyzeAutoImportFile,
   autoImportBatch as sharedAutoImportBatch,
@@ -21,7 +20,6 @@ import {
   analyzeNewImport as sharedAnalyzeNewImport,
   analyzeIncrementalImport as sharedAnalyzeIncremental,
   incrementalImport as sharedIncrementalImport,
-  withDataDirImportLock,
 } from '@openchatlab/node-runtime'
 import type {
   StreamImportResult,
@@ -47,6 +45,7 @@ import {
   type MultiChatInfo,
   type ParseProgress,
 } from '@openchatlab/parser'
+import { existsSync } from 'node:fs'
 import * as crypto from 'crypto'
 
 // ==================== Legacy progress interface (for SSE routes) ====================
@@ -150,64 +149,37 @@ function createProgressAdapterValue(progress: Parameters<ImportProgressCallback>
   }
 }
 
-function deleteSessionDatabase(dbManager: DatabaseManager, sessionId: string): void {
-  dbManager.deleteSessionDatabaseFiles(sessionId)
+function buildFileDeps(dbManager: DatabaseManager, options?: StreamImportOptions) {
+  const progress = createProgressAdapter(options?.onProgress)
+  return createFileImportDeps({
+    listSessionIds: () => dbManager.listSessionCandidateIds(),
+    sessionExists: (id) => existsSync(dbManager.getDbPath(id)),
+    stream: () => buildStreamImportDeps(dbManager, progress, options?.sessionGapThreshold),
+    // Automatic imports used to migrate every candidate during discovery. Upgrade only the chosen write target.
+    incremental: buildIncrementalDeps(dbManager, progress, true),
+  })
 }
 
 /**
  * High-performance streaming import: parse a file and write to DB
  * with batched transactions and deferred indexes.
  */
-async function streamImportUnlocked(
-  dbManager: DatabaseManager,
-  filePath: string,
-  options?: StreamImportOptions,
-  updateCompatibilityGate = true,
-  progressOverride?: ImportProgressCallback
-): Promise<StreamImportResult> {
-  const { sessionGapThreshold, onProgress, sessionId } = options || {}
-  const formatOptions = getFileFormatOptions(options)
-
-  const progressAdapter = progressOverride ?? createProgressAdapter(onProgress)
-
-  const deps = buildStreamImportDeps(dbManager, progressAdapter, sessionGapThreshold)
-  const result = await streamingImport(filePath, deps, formatOptions, sessionId)
-  if (!result.success || !result.sessionId) return result
-
-  if (!updateCompatibilityGate) return result
-
-  try {
-    dbManager.raiseCurrentChatDbCompatibilityGate()
-  } catch (error) {
-    const failure = await removeFailedImport(result.sessionId, 'compatibility', (id) =>
-      deleteSessionDatabase(dbManager, id)
-    )
-    return {
-      failure,
-      success: false,
-      error: error instanceof Error ? error.message : String(error),
-      diagnostics: result.diagnostics,
-    }
-  }
-
-  return result
-}
-
 export async function streamImport(
   dbManager: DatabaseManager,
   filePath: string,
   options?: StreamImportOptions
 ): Promise<StreamImportResult> {
-  try {
-    return await withDataDirImportLock(dbManager.getUserDataDir(), () =>
-      streamImportUnlocked(dbManager, filePath, options)
-    )
-  } catch (error) {
-    if (error instanceof ImportInProgressError) {
-      return { success: false, error: IMPORT_IN_PROGRESS_ERROR_KEY }
-    }
-    throw error
-  }
+  return runImportWrite<StreamImportResult>(
+    dbManager,
+    () =>
+      streamingImport(
+        filePath,
+        buildStreamImportDeps(dbManager, createProgressAdapter(options?.onProgress), options?.sessionGapThreshold),
+        getFileFormatOptions(options),
+        options?.sessionId
+      ),
+    () => ({ success: false, error: IMPORT_IN_PROGRESS_ERROR_KEY })
+  )
 }
 
 export async function autoImport(
@@ -215,65 +187,14 @@ export async function autoImport(
   filePath: string,
   options?: StreamImportOptions
 ): Promise<AutoImportResult> {
-  try {
-    return await withDataDirImportLock(dbManager.getUserDataDir(), () =>
-      autoImportUnlocked(dbManager, filePath, options)
-    )
-  } catch (error) {
-    if (error instanceof ImportInProgressError) {
-      return { success: false, error: IMPORT_IN_PROGRESS_ERROR_KEY }
-    }
-    throw error
-  }
-}
-
-async function autoImportUnlocked(
-  dbManager: DatabaseManager,
-  filePath: string,
-  options?: StreamImportOptions,
-  updateCompatibilityGate = true
-): Promise<AutoImportResult> {
-  const { onProgress, sessionId } = options ?? {}
-  const formatOptions = getFileFormatOptions(options)
-  const progressAdapter = createProgressAdapter(onProgress)
-
-  return sharedAutoImportFile(
-    filePath,
-    {
-      listSessionIds: () => dbManager.listSessionIds(),
-      openReadonly: (candidateSessionId) => dbManager.openRawSessionDatabase(candidateSessionId, { readonly: true }),
-      onProgress: progressAdapter,
-      sessionExists: (candidateSessionId) => dbManager.listSessionIds().includes(candidateSessionId),
-      createSession: (sourcePath, sourceFormatOptions, explicitSessionId, itemProgress) =>
-        streamImportUnlocked(
-          dbManager,
-          sourcePath,
-          {
-            ...options,
-            ...sourceFormatOptions,
-            sessionId: explicitSessionId,
-          },
-          updateCompatibilityGate,
-          itemProgress
-        ),
-      appendSession: (targetSessionId, sourcePath, sourceFormatOptions, itemProgress, context) =>
-        incrementalImportUnlocked(
-          dbManager,
-          targetSessionId,
-          sourcePath,
-          {
-            ...sourceFormatOptions,
-            onProgress: itemProgress ?? progressAdapter,
-            platformMessageIdScope: context?.platformMessageIdScope,
-            senderPlatformIdMappings: context?.senderPlatformIdMappings,
-          },
-          updateCompatibilityGate
-        ),
-    },
-    {
-      explicitSessionId: sessionId,
-      formatOptions,
-    }
+  return runImportWrite<AutoImportResult>(
+    dbManager,
+    () =>
+      sharedAutoImportFile(filePath, buildFileDeps(dbManager, options), {
+        explicitSessionId: options?.sessionId,
+        formatOptions: getFileFormatOptions(options),
+      }),
+    () => ({ success: false, error: IMPORT_IN_PROGRESS_ERROR_KEY })
   )
 }
 
@@ -299,51 +220,21 @@ export async function autoImportBatch(
   items: AutoImportBatchRequest[],
   options: AutoImportBatchOptions = {}
 ): Promise<AutoImportBatchItemResult[]> {
-  try {
-    return await withDataDirImportLock(dbManager.getUserDataDir(), async () => {
-      const results = await sharedAutoImportBatch(
+  return runImportWrite<AutoImportBatchItemResult[]>(
+    dbManager,
+    () =>
+      sharedAutoImportBatch(
         items.map((item) => ({
           id: item.id,
           filePath: item.filePath,
           options: {
             explicitSessionId: item.sessionId,
-            formatOptions: {
-              ...(item.formatId ? { formatId: item.formatId } : {}),
-              ...(item.chatIndex !== undefined ? { chatIndex: item.chatIndex } : {}),
-            },
+
+            formatOptions: getFileFormatOptions(item),
           },
         })),
-        {
-          listSessionIds: () => dbManager.listSessionIds(),
-          openReadonly: (candidateSessionId) =>
-            dbManager.openRawSessionDatabase(candidateSessionId, { readonly: true }),
-          sessionExists: (candidateSessionId) => dbManager.listSessionIds().includes(candidateSessionId),
-          createSession: (sourcePath, sourceFormatOptions, explicitSessionId, itemProgress) =>
-            streamImportUnlocked(
-              dbManager,
-              sourcePath,
-              {
-                ...sourceFormatOptions,
-                sessionId: explicitSessionId,
-                sessionGapThreshold: options.sessionGapThreshold,
-              },
-              false,
-              itemProgress
-            ),
-          appendSession: (targetSessionId, sourcePath, sourceFormatOptions, itemProgress, context) =>
-            incrementalImportUnlocked(
-              dbManager,
-              targetSessionId,
-              sourcePath,
-              {
-                ...sourceFormatOptions,
-                onProgress: itemProgress,
-                platformMessageIdScope: context?.platformMessageIdScope,
-                senderPlatformIdMappings: context?.senderPlatformIdMappings,
-              },
-              false
-            ),
-        },
+
+        buildFileDeps(dbManager, options),
         {
           concurrency: options.concurrency ?? resolveDefaultBatchConcurrency(items.length),
           signal: options.signal,
@@ -352,42 +243,10 @@ export async function autoImportBatch(
             options.onItemProgress?.(items[index], index, createProgressAdapterValue(progress)),
           onItemComplete: (_item, index, result) => options.onItemComplete?.(items[index], index, result),
         }
-      )
+      ),
 
-      if (results.some((result) => result.status === 'success')) {
-        try {
-          dbManager.raiseCurrentChatDbCompatibilityGate()
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error)
-          for (const result of results) {
-            if (result.status === 'success' && result.result.importMode === 'created' && result.result.sessionId) {
-              deleteSessionDatabase(dbManager, result.result.sessionId)
-            }
-          }
-          return results.map((result) =>
-            result.status === 'success'
-              ? {
-                  id: result.id,
-                  status: 'failed' as const,
-                  error: message,
-                  result: { ...result.result, success: false, error: message },
-                }
-              : result
-          )
-        }
-      }
-      return results
-    })
-  } catch (error) {
-    if (error instanceof ImportInProgressError) {
-      return items.map((item) => ({
-        id: item.id,
-        status: 'failed' as const,
-        error: IMPORT_IN_PROGRESS_ERROR_KEY,
-      }))
-    }
-    throw error
-  }
+    () => items.map((item) => ({ id: item.id, status: 'failed', error: IMPORT_IN_PROGRESS_ERROR_KEY }))
+  )
 }
 
 export async function analyzeAutoImport(
@@ -395,33 +254,10 @@ export async function analyzeAutoImport(
   filePath: string,
   options?: StreamImportOptions
 ): Promise<AutoImportAnalysisResult> {
-  const { onProgress, sessionId } = options ?? {}
-  const formatOptions = getFileFormatOptions(options)
-  const progressAdapter = createProgressAdapter(onProgress)
-  let readonlySessionIds: string[] | undefined
-  const listSessionIdsReadonly = (): string[] => (readonlySessionIds ??= dbManager.listSessionIdsReadonly())
-
-  return sharedAnalyzeAutoImportFile(
-    filePath,
-    {
-      listSessionIds: listSessionIdsReadonly,
-      openReadonly: (candidateSessionId) => dbManager.openRawSessionDatabase(candidateSessionId, { readonly: true }),
-      onProgress: progressAdapter,
-      sessionExists: (candidateSessionId) => listSessionIdsReadonly().includes(candidateSessionId),
-      analyzeCreateSession: (sourcePath, sourceFormatOptions) =>
-        sharedAnalyzeNewImport(sourcePath, progressAdapter, sourceFormatOptions),
-      analyzeAppendSession: (targetSessionId, sourcePath, sourceFormatOptions, context) =>
-        sharedAnalyzeIncremental(targetSessionId, sourcePath, buildIncrementalDeps(dbManager, progressAdapter), {
-          ...sourceFormatOptions,
-          platformMessageIdScope: context?.platformMessageIdScope,
-          senderPlatformIdMappings: context?.senderPlatformIdMappings,
-        }),
-    },
-    {
-      explicitSessionId: sessionId,
-      formatOptions,
-    }
-  )
+  return sharedAnalyzeAutoImportFile(filePath, buildFileDeps(dbManager, options), {
+    explicitSessionId: options?.sessionId,
+    formatOptions: getFileFormatOptions(options),
+  })
 }
 
 // ==================== Incremental import ====================
@@ -429,16 +265,11 @@ export async function analyzeAutoImport(
 function buildIncrementalDeps(
   dbManager: DatabaseManager,
   onProgress?: ImportProgressCallback,
-  onCompatibilityError?: (error: DataDirCompatibilityError) => void
+  migrateExisting = false
 ): IncrementalImportDeps {
   return {
     openDatabase(sessionId: string, readonly?: boolean) {
-      try {
-        return dbManager.openRawSessionDatabase(sessionId, { readonly: readonly ?? false })
-      } catch (error) {
-        if (error instanceof DataDirCompatibilityError) onCompatibilityError?.(error)
-        throw error
-      }
+      return dbManager.openRawSessionDatabase(sessionId, { readonly: readonly ?? false, migrateExisting })
     },
     postImportHook(_db, sessionId) {
       // A new roster member can change the overview without advancing MAX(message.id).
@@ -448,57 +279,18 @@ function buildIncrementalDeps(
   }
 }
 
-async function incrementalImportUnlocked(
-  dbManager: DatabaseManager,
-  sessionId: string,
-  filePath: string,
-  options?: ImportOptions & { onProgress?: ImportProgressCallback },
-  updateCompatibilityGate = true
-): Promise<IncrementalImportResult> {
-  const { onProgress, ...importOpts } = options || {}
-  let compatibilityError: DataDirCompatibilityError | null = null
-  const result = await sharedIncrementalImport(
-    sessionId,
-    filePath,
-    buildIncrementalDeps(dbManager, onProgress, (error) => {
-      compatibilityError = error
-    }),
-    importOpts
-  )
-  if (compatibilityError) throw compatibilityError
-  if (!result.success) return result
-  if (!updateCompatibilityGate) return result
-
-  try {
-    dbManager.raiseCurrentChatDbCompatibilityGate()
-  } catch (error) {
-    return {
-      ...result,
-      success: false,
-      failure: { state: 'committed', sessionId, stage: 'compatibility' },
-      error: error instanceof Error ? error.message : String(error),
-    }
-  }
-
-  return result
-}
-
 export async function incrementalImport(
   dbManager: DatabaseManager,
   sessionId: string,
   filePath: string,
   options?: ImportOptions & { onProgress?: ImportProgressCallback }
 ): Promise<IncrementalImportResult> {
-  try {
-    return await withDataDirImportLock(dbManager.getUserDataDir(), () =>
-      incrementalImportUnlocked(dbManager, sessionId, filePath, options)
-    )
-  } catch (error) {
-    if (error instanceof ImportInProgressError) {
-      return { success: false, newMessageCount: 0, error: IMPORT_IN_PROGRESS_ERROR_KEY }
-    }
-    throw error
-  }
+  const { onProgress, ...importOptions } = options ?? {}
+  return runImportWrite<IncrementalImportResult>(
+    dbManager,
+    () => sharedIncrementalImport(sessionId, filePath, buildIncrementalDeps(dbManager, onProgress), importOptions),
+    () => ({ success: false, error: IMPORT_IN_PROGRESS_ERROR_KEY, newMessageCount: 0 })
+  )
 }
 
 export async function analyzeIncrementalImport(
@@ -508,17 +300,7 @@ export async function analyzeIncrementalImport(
   onProgress?: ImportProgressCallback,
   options?: ImportOptions
 ): Promise<IncrementalAnalyzeResult> {
-  let compatibilityError: DataDirCompatibilityError | null = null
-  const result = await sharedAnalyzeIncremental(
-    sessionId,
-    filePath,
-    buildIncrementalDeps(dbManager, onProgress, (error) => {
-      compatibilityError = error
-    }),
-    options
-  )
-  if (compatibilityError) throw compatibilityError
-  return result
+  return sharedAnalyzeIncremental(sessionId, filePath, buildIncrementalDeps(dbManager, onProgress), options)
 }
 
 export async function analyzeNewImport(

@@ -12,6 +12,8 @@ import {
   generateFallbackMessageKey,
   registerMessageAndCheckDuplicate,
   CHAT_DB_SCHEMA,
+  CURRENT_SCHEMA_VERSION,
+  getSchemaVersion,
   generateSessionIndex,
   generateIncrementalSessionIndex,
   getSessionIndexStats,
@@ -20,9 +22,9 @@ import {
 import type { DatabaseAdapter } from '@openchatlab/core'
 import type { DatabaseManager } from '../database-manager'
 import { writeParseResultToDb } from '../import'
-import { ImportInProgressError, withDataDirImportLock } from '../import/import-lock'
+import { runImportWrite } from './import-service'
 import { appLogger } from '../logging/app-logger'
-import { removeFailedImport, type ImportWriteFailure } from '../import/write-failure'
+import { removeFailedImport, type ImportWriteFailure, type ImportCommit } from '../import/write-outcome'
 import { isValidImportSessionId } from '../import/session-id'
 import { invalidateMemberMutationCaches } from './member-service'
 
@@ -77,7 +79,7 @@ export interface PushImportResult {
 }
 
 type PushChanges = Pick<PushImportResult, 'batch' | 'updates'>
-export type PushImportOutcome =
+export type PushImportOutcome = (
   | { ok: true; result: PushImportResult }
   | {
       ok: false
@@ -86,7 +88,7 @@ export type PushImportOutcome =
       failure?: ImportWriteFailure
       changes?: PushChanges
     }
-
+) & { commit?: ImportCommit }
 interface PushImportAnalysisResultBase {
   sessionId: string
   totalInFile: number
@@ -502,7 +504,7 @@ function writeIncrementalImport(db: DatabaseAdapter, payload: PushImportPayload)
     }
   }
 
-  if (!metaUpdated) {
+  if (!metaUpdated && (writtenCount || membersAdded || autoCreatedMembersAdded || membersUpdated)) {
     db.prepare('UPDATE meta SET imported_at = ?').run(Math.floor(Date.now() / 1000))
   }
 
@@ -580,32 +582,14 @@ export async function executeAnalyzePushImport(
   }
 }
 
-export async function failPushCompatibility(
-  result: PushImportResult,
-  error: unknown,
-  remove: (id: string) => void | Promise<void>
-): Promise<PushImportOutcome> {
-  const { sessionId, created, batch, updates } = result
-  const failure: ImportWriteFailure = created
-    ? await removeFailedImport(sessionId, 'compatibility', remove)
-    : { state: 'committed', stage: 'compatibility', sessionId }
-  if (error instanceof DataDirCompatibilityError) throw error
-  return {
-    ok: false,
-    reason: 'import_failed',
-    message: error instanceof Error ? error.message : String(error),
-    failure,
-    ...(!created && { changes: { batch, updates } }),
-  }
-}
-
 export async function pushImport(
   dbManager: DatabaseManager,
   sessionId: string,
   payload: PushImportPayload
 ): Promise<PushImportOutcome> {
-  try {
-    return await withDataDirImportLock(dbManager.getUserDataDir(), async () => {
+  return runImportWrite<PushImportOutcome>(
+    dbManager,
+    async () => {
       const outcome = await executePushImportUnlocked(
         {
           getDbPath: (id) => dbManager.getDbPath(id),
@@ -617,33 +601,14 @@ export async function pushImport(
         sessionId,
         payload
       )
-      if (!outcome.ok) return outcome
-
-      // A committed roster change can leave MAX(message.id) unchanged.
-      const { membersAdded, membersUpdated } = outcome.result.updates
-      if (membersAdded > 0 || membersUpdated > 0) {
+      const updates = outcome.ok ? outcome.result.updates : outcome.changes?.updates
+      if (updates && (updates.membersAdded || updates.membersUpdated)) {
         invalidateMemberMutationCaches(sessionId, dbManager.getCacheDir())
       }
-
-      try {
-        dbManager.raiseCurrentChatDbCompatibilityGate()
-      } catch (error) {
-        return failPushCompatibility(outcome.result, error, (id) => {
-          dbManager.deleteSessionDatabaseFiles(id)
-        })
-      }
       return outcome
-    })
-  } catch (error) {
-    if (error instanceof ImportInProgressError) {
-      return {
-        ok: false,
-        reason: 'import_in_progress',
-        message: 'Another import is already in progress',
-      }
-    }
-    throw error
-  }
+    },
+    () => ({ ok: false, reason: 'import_in_progress', message: 'Another import is already in progress' })
+  )
 }
 
 /**
@@ -668,6 +633,7 @@ export async function executePushImportUnlocked(
   }
 
   let changes: PushChanges | undefined
+  let commit: ImportCommit | undefined
   let created = false
   try {
     if (isNew) {
@@ -681,6 +647,7 @@ export async function executePushImportUnlocked(
         const membersAdded = session.memberCount
         const outcome: PushImportOutcome = {
           ok: true,
+          commit: { sessionId, created: true, schemaVersion: CURRENT_SCHEMA_VERSION },
           result: {
             sessionId,
             created: true,
@@ -698,7 +665,10 @@ export async function executePushImportUnlocked(
 
     const db = deps.openDatabase(sessionId, { readonly: false })
     try {
+      const schemaVersion = getSchemaVersion(db)
       const { writtenCount, duplicateCount, metaUpdated, membersAdded, membersUpdated } = incrementalImport(db, payload)
+      if (writtenCount || metaUpdated || membersAdded || membersUpdated)
+        commit = { sessionId, created: false, schemaVersion }
       // Only the return from the outer transaction confirms both message and roster writes.
       changes = {
         batch: { receivedCount: payload.messages!.length, writtenCount, duplicateCount },
@@ -707,6 +677,7 @@ export async function executePushImportUnlocked(
       const session = queryStats(db)
       const outcome: PushImportOutcome = {
         ok: true,
+        ...(commit && { commit }),
         result: { sessionId, created: false, ...changes, session },
       }
       appLogger.info('push-import', 'Push import completed', outcome.result)
@@ -728,6 +699,7 @@ export async function executePushImportUnlocked(
       reason: 'import_failed',
       message: err instanceof Error ? err.message : String(err),
       ...(failure && { failure }),
+      ...(commit && { commit }),
       ...(changes && { changes }),
     }
   }

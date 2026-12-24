@@ -6,14 +6,11 @@
  * DB open, and overview cache hook.
  */
 
-import * as path from 'path'
+import { BetterSqliteAdapter } from '@openchatlab/node-runtime/src/better-sqlite3-adapter'
 import {
-  BetterSqliteAdapter,
   analyzeIncrementalImport as sharedAnalyze,
   incrementalImport as sharedImport,
-  computeAndSetOverviewCache,
-  deleteSessionCache,
-} from '@openchatlab/node-runtime'
+} from '@openchatlab/node-runtime/src/import/incremental-importer'
 import type {
   IncrementalImportDeps,
   IncrementalImportResult,
@@ -21,38 +18,31 @@ import type {
   ImportOptions,
   ImportProgressCallback,
 } from '@openchatlab/node-runtime'
-import { sendProgress, getDbPath } from './utils'
-import { getCacheDir, openRawDatabase } from '../core'
+import { refreshImportCaches, sendProgress, getDbPath } from './utils'
+import { closeDatabase, openRawDatabase } from '../core/dbCore'
 import * as fs from 'fs'
 
 export type { ImportOptions, IncrementalAnalyzeResult, IncrementalImportResult }
 
-function buildDeps(requestId: string, onProgress?: ImportProgressCallback): IncrementalImportDeps {
+export function buildIncrementalDeps(requestId: string, onProgress?: ImportProgressCallback): IncrementalImportDeps {
   return {
     openDatabase(sessionId: string, readonly?: boolean) {
       const dbPath = getDbPath(sessionId)
       if (!fs.existsSync(dbPath)) {
         throw new Error(`Session database not found: ${sessionId}`)
       }
+      if (!readonly) closeDatabase(sessionId)
       const db = openRawDatabase(dbPath, { readonly })
-      if (!readonly) db.pragma('synchronous = NORMAL')
+      try {
+        if (!readonly) db.pragma('synchronous = NORMAL')
+      } catch (error) {
+        db.close()
+        throw error
+      }
       return new BetterSqliteAdapter(db)
     },
     onProgress: onProgress ?? ((progress) => sendProgress(requestId, progress)),
-    postImportHook(_db, sessionId) {
-      const cacheDir = getCacheDir()
-      try {
-        const rawDb = openRawDatabase(getDbPath(sessionId))
-        computeAndSetOverviewCache(new BetterSqliteAdapter(rawDb), sessionId, cacheDir)
-        rawDb.close()
-      } catch (err) {
-        // Non-fatal: getValidatedOverviewCache will recompute on next read.
-        console.warn('[Worker] postImportHook: failed to refresh overview cache', err)
-      }
-      if (cacheDir) {
-        deleteSessionCache(sessionId, path.join(cacheDir, 'query'))
-      }
-    },
+    postImportHook: refreshImportCaches,
   }
 }
 
@@ -61,7 +51,7 @@ export async function analyzeIncrementalImport(
   filePath: string,
   requestId: string
 ): Promise<IncrementalAnalyzeResult> {
-  return sharedAnalyze(sessionId, filePath, buildDeps(requestId))
+  return sharedAnalyze(sessionId, filePath, buildIncrementalDeps(requestId))
 }
 
 export async function incrementalImport(
@@ -71,5 +61,5 @@ export async function incrementalImport(
   options?: ImportOptions,
   onProgress?: ImportProgressCallback
 ): Promise<IncrementalImportResult> {
-  return sharedImport(sessionId, filePath, buildDeps(requestId, onProgress), options)
+  return sharedImport(sessionId, filePath, buildIncrementalDeps(requestId, onProgress), options)
 }

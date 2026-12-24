@@ -20,6 +20,7 @@ import {
   generateIncrementalSessionIndex,
   getSessionIndexStats,
   getSessionMeta,
+  getSchemaVersion,
   type DedupMessage,
   type ExistingMessageCandidate,
   type ExistingMessageDedupState,
@@ -35,7 +36,8 @@ import {
 } from '@openchatlab/parser'
 import { normalizeSystemMemberName, shouldPreserveFallbackMultiplicity, SYSTEM_MEMBER_NAME } from './file-import-policy'
 import { appLogger } from '../logging/app-logger'
-import type { ImportWriteFailure } from './write-failure'
+import type { ImportCommit, ImportWriteFailure } from './write-outcome'
+import { DataDirCompatibilityError } from '../data-dir-compat'
 import type { ImportProgressCallback } from './streaming-importer'
 
 // ==================== Public interfaces ====================
@@ -72,6 +74,7 @@ interface ErrorSample {
 }
 
 export interface IncrementalImportResult {
+  commit?: ImportCommit
   failure?: ImportWriteFailure
   success: boolean
   newMessageCount: number
@@ -511,7 +514,8 @@ export async function analyzeIncrementalImport(
   let db: DatabaseAdapter
   try {
     db = deps.openDatabase(sessionId, true)
-  } catch {
+  } catch (error) {
+    if (error instanceof DataDirCompatibilityError) throw error
     return { error: 'error.session_not_found', newMessageCount: 0, duplicateCount: 0, totalInFile: 0 }
   }
 
@@ -570,7 +574,8 @@ export async function incrementalImport(
   let db: DatabaseAdapter
   try {
     db = deps.openDatabase(sessionId, false)
-  } catch {
+  } catch (error) {
+    if (error instanceof DataDirCompatibilityError) throw error
     return { success: false, newMessageCount: 0, error: 'error.session_not_found' }
   }
 
@@ -580,6 +585,7 @@ export async function incrementalImport(
   const memberUpdateMode = options?.memberUpdateMode ?? 'upsert'
 
   try {
+    const schemaVersion = getSchemaVersion(db)
     const resolver = createIncrementalResolver(db, formatFeature.id, options)
     const { sessionMeta, mapPlatformId } = resolver
     const memberIdMap = new Map<string, number>()
@@ -753,6 +759,9 @@ export async function incrementalImport(
     db.exec('COMMIT')
     committed = {
       success: true,
+      ...(newMessageCount || membersAdded || membersUpdated || metaUpdated
+        ? { commit: { sessionId, created: false, schemaVersion } }
+        : {}),
       newMessageCount,
       batch: {
         receivedCount: processedCount,
@@ -769,7 +778,7 @@ export async function incrementalImport(
       },
     }
 
-    if (!metaUpdated) {
+    if (!metaUpdated && committed.commit) {
       db.prepare('UPDATE meta SET imported_at = ?').run(Math.floor(Date.now() / 1000))
     }
 

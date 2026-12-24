@@ -22,8 +22,10 @@ function createPushImportExecutionDeps(): PushImportExecutionDeps {
     openDatabase(id, options) {
       const dbPath = getDbPath(id)
       if (!options.create && !fs.existsSync(dbPath)) throw new Error(`Session database not found: ${id}`)
-      closeDatabase(id)
-      fs.mkdirSync(path.dirname(dbPath), { recursive: true })
+      if (!options.readonly) {
+        closeDatabase(id)
+        fs.mkdirSync(path.dirname(dbPath), { recursive: true })
+      }
       const db = options.readonly === undefined ? openRawDatabase(dbPath) : openRawDatabase(dbPath, options)
       return new BetterSqliteAdapter(db)
     },

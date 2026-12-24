@@ -1,4 +1,4 @@
-export { removeFailedImport, type ImportWriteFailure } from './write-failure'
+export type { ImportWriteFailure } from './write-outcome'
 export { writeParseResultToDb } from '@openchatlab/core'
 export type { ImportMeta, WriteParseResultStats } from '@openchatlab/core'
 export { logNativeParserStatus } from './native-parser-status'

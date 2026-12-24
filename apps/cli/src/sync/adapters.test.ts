@@ -364,6 +364,18 @@ test('connector snapshots retain repeated ID-less messages but replay only new o
   assert.equal((await importer.importFile(file, 'connector', 'connector', options)).newMessageCount, 1)
   assert.equal((await importer.importFile(file, 'connector', 'connector', options)).newMessageCount, 0)
   assert.equal(db.open('connector')!.prepare('SELECT id FROM message').all().length, 3)
+
+  snapshot(4)
+  db.raiseCurrentChatDbCompatibilityGate = () => {
+    throw new Error('marker unavailable')
+  }
+  const failed = await importer.importFile(file, 'connector', 'connector', options)
+  assert.equal(failed.success, false)
+  assert.equal(failed.newMessageCount, 1)
+  assert.ok(!failed.needFullResync)
+  const retained = db.openRawSessionDatabase('connector', { readonly: true })
+  assert.equal(retained.prepare('SELECT id FROM message').all().length, 4)
+  retained.close()
 })
 
 test('an unreadable database is not treated as a deleted chat or replaced by a partial sync', async (t) => {

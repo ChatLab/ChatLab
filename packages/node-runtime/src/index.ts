@@ -23,7 +23,6 @@ export type { ConnectorOptions, ConnectorProgress } from './connectors/stdio-cli
 
 // Import data writing + perf logging + streaming importer + incremental importer
 export {
-  removeFailedImport,
   type ImportWriteFailure,
   writeParseResultToDb,
   streamingImport,
@@ -439,7 +438,12 @@ export type {
 } from './preferences'
 
 // Merger orchestration
-export { importMergedSession } from './services/import-service'
+export {
+  importMergedSession,
+  runImportWrite,
+  createFileImportDeps,
+  type ImportWriteHost,
+} from './services/import-service'
 export { checkConflictsFromSources, buildMergedOutput, serializeChatLabToJsonl } from './merger'
 export type {
   MergerDataSource,
