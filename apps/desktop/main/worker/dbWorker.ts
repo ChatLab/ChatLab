@@ -72,15 +72,24 @@ function getQueryCacheDir(): string {
   return cacheDir ? path.join(cacheDir, 'query') : ''
 }
 
-const CACHEABLE_QUERIES = new Set([
-  'getMemberActivity',
+const LOCAL_TIME_QUERIES = new Set<Command>([
   'getHourlyActivity',
   'getDailyActivity',
   'getWeekdayActivity',
   'getMonthlyActivity',
+])
+
+const CACHEABLE_QUERIES = new Set<Command>([
+  ...LOCAL_TIME_QUERIES,
+  'getMemberActivity',
   'getMessageTypeDistribution',
   'getTimeRange',
 ])
+
+function analysisCacheVersion(type: Command, sessionId: string): string {
+  const version = APP_VERSION + '|' + getDbFileVersion(getDbPath(sessionId))
+  return LOCAL_TIME_QUERIES.has(type) ? version + '|' + Intl.DateTimeFormat().resolvedOptions().timeZone : version
+}
 
 function buildAnalysisCacheKey(type: string, payload: any): string {
   const parts = [ANALYSIS_CACHE_PREFIX + type]
@@ -161,7 +170,7 @@ parentPort?.on('message', async <K extends Command>({ id, type, payload }: Worke
             payload.sessionId,
             buildAnalysisCacheKey(type, payload),
             cacheDir,
-            APP_VERSION + '|' + getDbFileVersion(getDbPath(payload.sessionId)),
+            analysisCacheVersion(type, payload.sessionId),
             execute
           )
         : await execute()
