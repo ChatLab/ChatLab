@@ -127,6 +127,11 @@ export class PreferencesManager {
         mergedAiPreprocessConfig.desensitizeBuiltinRuleOverrides =
           partial.aiPreprocessConfig?.desensitizeBuiltinRuleOverrides
       }
+      // An omitted map keeps the existing choices. A supplied map includes deletions.
+      if (partial.wordFilter?.sessionSchemeOverrides !== undefined) {
+        const filter = merged.wordFilter as Preferences['wordFilter']
+        filter.sessionSchemeOverrides = { ...partial.wordFilter.sessionSchemeOverrides }
+      }
       const prefs = this.mergeDefaults(merged as unknown as Partial<Preferences>)
       this.writePreferences(prefs)
       this.cache = prefs
