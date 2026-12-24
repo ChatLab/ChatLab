@@ -1,8 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, computed, reactive } from 'vue'
-import type { AnalysisSession, ImportProgress, ChatType } from '@/types/base'
-import { useDataService, useImportService } from '@/services'
-import type { BatchImportItemResult, AutoImportCreateReason, AutoImportMatchMethod, AutoImportMode } from '@/services'
+import type { AnalysisSession, ChatType } from '@/types/base'
+import { useDataService } from '@/services'
 import { clearSessionTimeState } from '@/composables/useTimeSelect'
 import { useLayoutStore } from './layout'
 import { IS_ELECTRON } from '@/utils/platform'
@@ -33,33 +32,6 @@ export interface MigrationCheckResult {
   count: number
   currentVersion: number
   pendingMigrations: MigrationInfo[]
-}
-
-/** 批量导入文件状态 */
-export type BatchFileStatus = 'pending' | 'importing' | 'success' | 'failed' | 'cancelled'
-
-/** 批量导入单个文件信息 */
-export interface BatchFileInfo {
-  path: string
-  name: string
-  status: BatchFileStatus
-  progress?: ImportProgress
-  error?: string
-  sessionId?: string
-  importMode?: AutoImportMode
-  matchedBy?: AutoImportMatchMethod
-  createReason?: AutoImportCreateReason
-  newMessageCount?: number
-  duplicateCount?: number
-}
-
-/** 批量导入结果 */
-export interface BatchImportResult {
-  total: number
-  success: number
-  failed: number
-  cancelled: number
-  files: BatchFileInfo[]
 }
 
 /** 合并导入文件状态 */
@@ -199,18 +171,6 @@ export const useSessionStore = defineStore(
     let sessionLoadPromise: Promise<void> | null = null
     let sessionRefreshQueued = false
 
-    // 批量导入状态
-    const isBatchImporting = ref(false)
-    const batchFiles = ref<BatchFileInfo[]>([])
-    function refreshBatchSessions() {
-      const ids = batchFiles.value.flatMap((file) =>
-        file.status === 'success' && file.sessionId ? [file.sessionId] : []
-      )
-      return refreshSessionData(ids)
-    }
-    const batchImportCancelled = ref(false)
-    const batchImportResult = ref<BatchImportResult | null>(null)
-
     // 合并导入状态
     const isMergeImporting = ref(false)
     const mergeFiles = ref<MergeFileInfo[]>([])
@@ -340,254 +300,6 @@ export const useSessionStore = defineStore(
         }
         isInitialized.value = true
       }
-    }
-
-    /**
-     * 批量导入多个文件（串行执行）
-     */
-    async function importFiles(sources: Array<File | string>): Promise<BatchImportResult> {
-      if (sources.length === 0) {
-        return { total: 0, success: 0, failed: 0, cancelled: 0, files: [] }
-      }
-
-      const importSources = sources.map((source) => {
-        if (typeof source === 'string') {
-          return {
-            source,
-            path: source,
-            name: source.split('/').pop() || source.split('\\').pop() || source,
-          }
-        }
-
-        return {
-          source,
-          path: source.webkitRelativePath || source.name,
-          name: source.name,
-        }
-      })
-
-      // 初始化批量导入状态
-      isBatchImporting.value = true
-      batchImportCancelled.value = false
-      batchImportResult.value = null
-
-      // 初始化文件列表
-      batchFiles.value = importSources.map(({ path, name }) => ({
-        path,
-        name,
-        status: 'pending' as BatchFileStatus,
-      }))
-
-      const importService = useImportService()
-      if (importService.importBatch) {
-        function setBatchResult(index: number, result: BatchImportItemResult) {
-          const { path, name } = importSources[index]
-          const file: BatchFileInfo = { path, name, status: result.status }
-          if (result.status === 'success') {
-            file.sessionId = result.result.sessionId
-            file.importMode = result.result.importMode
-            file.matchedBy = result.result.matchedBy
-            file.createReason = result.result.createReason
-            file.newMessageCount = result.result.newMessageCount
-            file.duplicateCount = result.result.duplicateCount
-          } else if (result.status === 'failed') {
-            file.error = result.error
-          }
-          batchFiles.value[index] = file
-        }
-        const results = await importService.importBatch(
-          importSources.map(({ source }, index) => ({ id: String(index), file: source })),
-          { sessionGapThreshold: getSessionGapThreshold() },
-          ({ index, event, progress, result }) => {
-            const file = batchFiles.value[index]
-            if (!file) return
-            if (event === 'start') file.status = 'importing'
-            if (progress) file.progress = progress
-            if (event === 'complete' && result) setBatchResult(index, result)
-          }
-        )
-
-        // Final results replace provisional fields, including links to sessions removed during cleanup.
-        results.forEach((result, index) => setBatchResult(index, result))
-
-        const successfulSessionIds = results.flatMap((result) =>
-          result.status === 'success' && result.result.sessionId ? [result.result.sessionId] : []
-        )
-        for (const sessionId of successfulSessionIds) await applyOwnerProfileAfterImport(sessionId)
-        await refreshSessionData(successfulSessionIds)
-
-        const result: BatchImportResult = {
-          total: sources.length,
-          success: results.filter((item) => item.status === 'success').length,
-          failed: results.filter((item) => item.status === 'failed').length,
-          cancelled: results.filter((item) => item.status === 'cancelled').length,
-          files: [...batchFiles.value],
-        }
-        batchImportResult.value = result
-        isBatchImporting.value = false
-        return result
-      }
-
-      let successCount = 0
-      let failedCount = 0
-      let cancelledCount = 0
-
-      // 辅助函数：标记剩余文件为已取消
-      const markRemainingAsCancelled = (startIndex: number) => {
-        for (let j = startIndex; j < batchFiles.value.length; j++) {
-          if (batchFiles.value[j].status === 'pending') {
-            batchFiles.value[j].status = 'cancelled'
-            cancelledCount++
-          }
-        }
-      }
-
-      // 串行导入每个文件
-      for (let i = 0; i < batchFiles.value.length; i++) {
-        // 检查是否已取消
-        if (batchImportCancelled.value) {
-          markRemainingAsCancelled(i)
-          break
-        }
-
-        const file = batchFiles.value[i]
-        file.status = 'importing'
-        file.progress = {
-          stage: 'detecting',
-          progress: 0,
-          message: '',
-        }
-
-        try {
-          // 进度队列控制（复用单文件导入的逻辑）
-          const queue: ImportProgress[] = []
-          let isProcessing = false
-          let currentStage = 'reading'
-          let lastStageTime = Date.now()
-          const MIN_STAGE_TIME = 300 // 批量导入时缩短阶段显示时间
-
-          const processQueue = async () => {
-            if (isProcessing) return
-            isProcessing = true
-
-            while (queue.length > 0) {
-              // 在进度处理中也检查取消状态，加快响应
-              if (batchImportCancelled.value) {
-                queue.length = 0
-                break
-              }
-
-              const next = queue[0]
-
-              if (next.stage !== currentStage) {
-                const elapsed = Date.now() - lastStageTime
-                if (elapsed < MIN_STAGE_TIME) {
-                  await new Promise((resolve) => setTimeout(resolve, MIN_STAGE_TIME - elapsed))
-                }
-                currentStage = next.stage
-                lastStageTime = Date.now()
-              }
-
-              file.progress = queue.shift()!
-            }
-            isProcessing = false
-          }
-
-          const importResult = await useImportService().importFile(
-            importSources[i].source,
-            { sessionGapThreshold: getSessionGapThreshold() },
-            (progress) => {
-              if (progress.stage === 'done') return
-              queue.push(progress)
-              processQueue()
-            }
-          )
-
-          // 等待进度队列处理完成（但如果已取消则快速跳过）
-          let waitCount = 0
-          while ((queue.length > 0 || isProcessing) && !batchImportCancelled.value && waitCount < 100) {
-            await new Promise((resolve) => setTimeout(resolve, 30))
-            waitCount++
-          }
-
-          // 当前文件导入完成后立即检查取消状态
-          if (batchImportCancelled.value) {
-            // 当前文件已经导入完成，记录其结果
-            if (importResult.success && importResult.sessionId) {
-              file.status = 'success'
-              file.sessionId = importResult.sessionId
-              file.importMode = importResult.importMode
-              file.matchedBy = importResult.matchedBy
-              file.createReason = importResult.createReason
-              file.newMessageCount = importResult.newMessageCount
-              file.duplicateCount = importResult.duplicateCount
-              successCount++
-
-              await applyOwnerProfileAfterImport(importResult.sessionId)
-            } else {
-              file.status = 'failed'
-              file.error = importResult.error || 'error.import_failed'
-              failedCount++
-            }
-            // 标记剩余文件为取消
-            markRemainingAsCancelled(i + 1)
-            break
-          }
-
-          if (importResult.success && importResult.sessionId) {
-            file.status = 'success'
-            file.sessionId = importResult.sessionId
-            file.importMode = importResult.importMode
-            file.matchedBy = importResult.matchedBy
-            file.createReason = importResult.createReason
-            file.newMessageCount = importResult.newMessageCount
-            file.duplicateCount = importResult.duplicateCount
-            successCount++
-
-            await applyOwnerProfileAfterImport(importResult.sessionId)
-          } else {
-            file.status = 'failed'
-            file.error = importResult.error || 'error.import_failed'
-            failedCount++
-          }
-        } catch (error) {
-          file.status = 'failed'
-          file.error = String(error)
-          failedCount++
-        }
-      }
-
-      await refreshBatchSessions()
-
-      // 生成结果
-      const result: BatchImportResult = {
-        total: sources.length,
-        success: successCount,
-        failed: failedCount,
-        cancelled: cancelledCount,
-        files: [...batchFiles.value],
-      }
-
-      batchImportResult.value = result
-      isBatchImporting.value = false
-
-      return result
-    }
-
-    /**
-     * 取消批量导入（跳过剩余文件）
-     */
-    function cancelBatchImport() {
-      batchImportCancelled.value = true
-      useImportService().cancelActiveImport?.()
-    }
-
-    /**
-     * 清除批量导入结果（用于关闭摘要后重置状态）
-     */
-    function clearBatchImportResult() {
-      batchImportResult.value = null
-      batchFiles.value = []
     }
 
     /**
@@ -806,18 +518,6 @@ export const useSessionStore = defineStore(
       return success
     }
 
-    /**
-     * 导入成功后静默尝试应用平台 owner profile（失败不影响导入流程）
-     */
-    async function applyOwnerProfileAfterImport(id: string): Promise<void> {
-      try {
-        // Notify once alongside the final import results, including any new owner.
-        await tryApplyOwnerProfile(id, false)
-      } catch (error) {
-        console.warn('导入后应用 owner profile 失败:', error)
-      }
-    }
-
     // 置顶会话 ID 列表
     const pinnedSessionIds = ref<string[]>([])
 
@@ -906,7 +606,6 @@ export const useSessionStore = defineStore(
       runMigration,
       // 会话操作
       loadSessions,
-      applyOwnerProfileAfterImport,
       deleteSession,
       handleSessionDeleted,
       renameSession,
@@ -916,15 +615,6 @@ export const useSessionStore = defineStore(
       excludeOwnerSession,
       togglePinSession,
       isPinned,
-      // 批量导入
-      isBatchImporting,
-      batchFiles,
-      refreshBatchSessions,
-      batchImportCancelled,
-      batchImportResult,
-      importFiles,
-      cancelBatchImport,
-      clearBatchImportResult,
       // 合并导入
       isMergeImporting,
       mergeFiles,

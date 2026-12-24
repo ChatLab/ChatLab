@@ -131,11 +131,12 @@ test('batch import accepts browser File objects and processes them serially', as
   } as unknown as SessionIndexAdapter)
 
   setActivePinia(createPinia())
-  const { useSessionStore } = await import('./session')
-  const store = useSessionStore()
+  const { useImportStore } = await import('./import')
+  const store = useImportStore()
   const files = [new File(['a'], 'first.json'), new File(['b'], 'second.jsonl')]
 
-  const result = await store.importFiles(files)
+  const result = await store.importBatch({ files })
+  assert.ok(result)
 
   assert.deepEqual(
     importCalls.map((file) => file.name),
@@ -192,12 +193,13 @@ test('batch import delegates scheduling and cancellation to a capable backend ad
   } as unknown as DataAdapter)
 
   setActivePinia(createPinia())
-  const { useSessionStore } = await import('./session')
-  const store = useSessionStore()
+  const { useImportStore } = await import('./import')
+  const store = useImportStore()
   const { useSettingsStore } = await import('./settings')
   useSettingsStore().setUiConfig('session_gap_threshold', 3600)
   const files = [new File(['a'], 'first.json'), new File(['b'], 'second.json')]
-  const result = await store.importFiles(files)
+  const result = await store.importBatch({ files })
+  assert.ok(result)
 
   assert.deepEqual(
     receivedFiles.map((file) => (file as File).name),
@@ -227,8 +229,8 @@ test('final batch results remove provisional session links and apply identity on
     },
   } as unknown as DataAdapter)
   setActivePinia(createPinia())
-  const { useSessionStore } = await import('./session')
-  const store = useSessionStore()
+  const { useImportStore } = await import('./import')
+  const store = useImportStore()
   registerAdapter('import', {
     async importBatch(items, _options, onProgress) {
       const first = {
@@ -251,12 +253,131 @@ test('final batch results remove provisional session links and apply identity on
       ]
     },
   } as ImportAdapter)
-  const result = await store.importFiles(['first.json', 'second.json'])
+  const result = await store.importBatch({ files: ['first.json', 'second.json'] })
+  assert.ok(result)
+  const { useSessionStore } = await import('./session')
+  const sessionStore = useSessionStore()
   assert.equal(result.success, 1)
   assert.equal(result.failed, 1)
   assert.deepEqual(result.files[0], { name: 'first.json', path: 'first.json', status: 'failed', error: 'gate failed' })
   assert.deepEqual(applied, ['kept'])
-  assert.equal(store.sessions[0]?.id, 'kept')
-  assert.ok(store.getSessionDataVersion('kept') > 0)
-  assert.equal(store.getSessionDataVersion('removed'), 0)
+  assert.equal(sessionStore.sessions[0]?.id, 'kept')
+  assert.ok(sessionStore.getSessionDataVersion('kept') > 0)
+  assert.equal(sessionStore.getSessionDataVersion('removed'), 0)
+})
+
+const chats = ['a', 'b', 'c'].map((name, index) => ({ name, chatId: 'chat-' + name, index }))
+
+async function batchStore(service: Partial<ImportAdapter>) {
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: createMemoryStorage() })
+  setActivePinia(createPinia())
+  registerAdapter('import', service)
+  registerAdapter('data', {
+    getSessions: async () => [{ id: 'one' }, { id: 'other' }],
+    tryApplyOwnerProfile: async () => ({ applied: false }),
+  })
+  const { useImportStore } = await import('./import')
+  return useImportStore()
+}
+
+for (const mode of ['Telegram', 'archive', 'browser'] as const) {
+  test(mode + ' cancellation during the first write keeps its success and skips both remaining items', async () => {
+    const started: string[] = []
+    const saved = Promise.withResolvers<ImportResult>()
+    const released: string[] = []
+    let aborts = 0
+    const store = await batchStore({
+      importFile: async (file, options) => {
+        started.push(typeof file === 'string' ? String(options?.chatIndex) : file.name)
+        return saved.promise
+      },
+      importPreparedChat: async (_id, chat) => {
+        started.push(chat)
+        return saved.promise
+      },
+      cancelActiveImport: () => {
+        aborts++
+      },
+      releaseImportSource: async (id) => {
+        released.push(id)
+      },
+    })
+    const pending =
+      mode === 'Telegram'
+        ? store.importBatch({ file: 'all.json', chats })
+        : mode === 'archive'
+          ? store.importBatch({ sourceId: 'source', chats })
+          : store.importBatch({ files: chats.map((chat) => new File([], chat.name)) })
+    await store.importBatch({ files: ['duplicate'] })
+    store.cancelBatchImport()
+    store.cancelBatchImport()
+    assert.ok(store.isBusy && store.batchImportCancelled)
+    assert.equal(store.batchImportResult, null)
+    assert.deepEqual(released, [])
+    saved.resolve({ success: true, sessionId: 'one', newMessageCount: 5 })
+    const result = await pending
+    assert.deepEqual(started, [mode === 'Telegram' ? '0' : mode === 'archive' ? 'chat-a' : 'a'])
+    assert.equal(aborts, mode === 'browser' ? 1 : 0)
+    assert.deepEqual(released, mode === 'archive' ? ['source'] : [])
+    assert.deepEqual(
+      result?.files.map((item) => item.status),
+      ['success', 'cancelled', 'cancelled']
+    )
+    assert.equal(result?.files[0].sessionId, 'one')
+    assert.equal(result?.cancelled, 2)
+    assert.equal(store.isBusy, false)
+  })
+}
+
+test('a prepared batch continues past failures and retains confirmed metadata when cleanup fails', async () => {
+  const reads: string[] = []
+  const released: string[] = []
+  const store = await batchStore({
+    importPreparedChat: async (id, chat) => {
+      reads.push(id + ':' + chat)
+      if (chat === 'chat-b') throw Error('bad file')
+      return {
+        success: true,
+        sessionId: chat,
+        importMode: 'incremental',
+        matchedBy: 'stable-id',
+        newMessageCount: 2,
+        duplicateCount: 5,
+      }
+    },
+    releaseImportSource: async (id) => {
+      released.push(id)
+      throw Error('cleanup failed')
+    },
+  })
+  const result = await store.importBatch({ sourceId: 'source', chats })
+  assert.deepEqual(reads, ['source:chat-a', 'source:chat-b', 'source:chat-c'])
+  assert.deepEqual(released, ['source'])
+  assert.equal(result?.success, 2)
+  assert.equal(result?.failed, 1)
+  assert.equal(result?.files[0].matchedBy, 'stable-id')
+  assert.equal(result?.files[2].newMessageCount, 2)
+  assert.equal(result?.files[2].duplicateCount, 5)
+  assert.equal(store.isBusy, false)
+})
+
+test('loss of final confirmation invalidates open views without exposing provisional links or retrying writes', async () => {
+  const writes: string[] = []
+  const store = await batchStore({
+    importBatch: async (items, _opts, progress) => {
+      writes.push(...items.map((item) => item.id))
+      progress?.({
+        event: 'complete',
+        index: 0,
+        result: { id: items[0].id, status: 'success', result: { success: true, sessionId: 'tentative' } },
+      })
+      throw Error('connection lost')
+    },
+  })
+  const result = await store.importBatch({ files: ['a', 'b'] })
+  assert.deepEqual(writes, ['0', '1'])
+  assert.ok(result?.files.every((file) => file.error === 'error.import_result_unconfirmed' && !file.sessionId))
+  const { useSessionStore } = await import('./session')
+  assert.ok(useSessionStore().getSessionDataVersion('other') > 0)
+  assert.equal(store.isBusy, false)
 })

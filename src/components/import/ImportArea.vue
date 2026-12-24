@@ -4,18 +4,17 @@ import FileListItem from './FileListItem.vue'
 import ChatSelector, { type ChatInfo } from './ChatSelector.vue'
 import FormatSelectorModal from './FormatSelectorModal.vue'
 import type { ImportProgress } from '@/types/base'
-import { createImportSelection, runPreparedImportBatch } from './preparedImportFlow'
+import { createImportSelection } from './preparedImportFlow'
 import { storeToRefs } from 'pinia'
 import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import { getSessionRoute } from '@/routes/session'
 import { useI18n } from 'vue-i18n'
-import { useImportStore, type SingleImport } from '@/stores/import'
-import { useSessionStore, type BatchFileInfo, type MergeFileInfo } from '@/stores/session'
-import { useImportService, usePlatformService, type ImportOptions, type ImportResult } from '@/services'
+import { useImportStore, type SingleImport, type BatchFileInfo } from '@/stores/import'
+import { useSessionStore, type MergeFileInfo } from '@/stores/session'
+import { useImportService, usePlatformService, type ImportResult } from '@/services'
 import { IS_ELECTRON } from '@/utils/platform'
 import { useCacheService } from '@/services/cache/service'
-import { getSessionGapThreshold } from '@/composables/useUiConfig'
 import { useToast } from '@/composables/useToast'
 
 const props = defineProps<{
@@ -38,18 +37,8 @@ const importProgress = computed<ImportProgress | null>(
   () => importStore.importProgress ?? (completing.value ? { stage: 'done', progress: 100 } : null)
 )
 const isImporting = computed(() => !!importProgress.value)
-const {
-  isBatchImporting,
-  batchFiles,
-  batchImportCancelled,
-  batchImportResult,
-  // 合并导入
-  isMergeImporting,
-  mergeFiles,
-  mergeStage,
-  mergeError,
-  mergeResult,
-} = storeToRefs(sessionStore)
+const { isBatchImporting, batchFiles, batchImportCancelled, batchImportResult } = storeToRefs(importStore)
+const { isMergeImporting, mergeFiles, mergeStage, mergeError, mergeResult } = storeToRefs(sessionStore)
 
 // 聊天选择器状态（多聊天格式通用）
 const showChatSelector = ref(false)
@@ -65,10 +54,6 @@ let unmounted = false
 // 格式选择器状态（自动检测失败时的手动兜底）
 const showFormatSelector = ref(false)
 const formatSelectorFilePath = ref('')
-
-function withSessionGapThreshold(options: ImportOptions = {}): ImportOptions {
-  return { ...options, sessionGapThreshold: getSessionGapThreshold() }
-}
 
 function showImportOutcome(result: ImportResult) {
   if (result.importMode === 'created') {
@@ -131,12 +116,10 @@ const batchProgress = computed(() => {
   const completed = batchFiles.value.filter(
     (f) => f.status === 'success' || f.status === 'failed' || f.status === 'cancelled'
   ).length
-  const current = batchFiles.value.findIndex((f) => f.status === 'importing')
 
   return {
     completed,
     total: batchFiles.value.length,
-    currentIndex: current,
   }
 })
 
@@ -340,7 +323,7 @@ async function processWebFiles(files: File[]) {
       importError.value = 'error.archive_single_file_required'
       return
     }
-    await sessionStore.importFiles(files)
+    await importStore.importBatch({ files })
   }
 }
 
@@ -452,7 +435,7 @@ async function processFilePaths(paths: string[]) {
       await runSingle({ path: paths[0] })
     } else {
       // 多文件批量导入（未启用合并）
-      await sessionStore.importFiles(paths)
+      await importStore.importBatch({ files: paths })
     }
     return
   }
@@ -487,163 +470,23 @@ async function handleChatSelect(selectedChats: ChatInfo[]) {
   if (selectedChats.length === 0) return
 
   const sourceId = selection.take()
-  if (sourceId) {
-    const file = pendingWebFile.value
-    pendingWebFile.value = null
-    chatSelectorChats.value = []
-    const service = useImportService()
-    const importSelected = (chat: ChatInfo, onProgress: (progress: ImportProgress) => void) =>
-      file
-        ? service.importFile(file, withSessionGapThreshold({ sourceId, chatIndex: chat.index }), onProgress)
-        : service.importPreparedChat(sourceId, chat.chatId, onProgress, withSessionGapThreshold())
-
-    if (selectedChats.length === 1) {
-      const chat = selectedChats[0]
-      await runSingle(file ? { file, sourceId, chatIndex: chat.index } : { sourceId, chatId: chat.chatId })
-      return
-    }
-
-    batchImportCancelled.value = false
-    isBatchImporting.value = true
-    batchFiles.value = selectedChats.map((chat) => ({
-      path: `source:${sourceId}#${chat.chatId}`,
-      name: chat.name,
-      status: 'pending' as const,
-    }))
-
-    const batchResult = await runPreparedImportBatch({
-      sourceId,
-      chats: selectedChats,
-      isCancelled: () => batchImportCancelled.value || unmounted,
-      releaseSource: (sourceId) => useImportService().releaseImportSource(sourceId),
-      onItemStart: (_chat, index) => {
-        batchFiles.value[index].status = 'importing'
-      },
-      importChat: (_sourceId, chatId) => {
-        const index = selectedChats.findIndex((chat) => chat.chatId === chatId)
-        return importSelected(selectedChats[index], (progress) => {
-          if (progress.stage !== 'done') batchFiles.value[index].progress = progress
-        })
-      },
-      onItemComplete: (_chat, index, result) => {
-        const file = batchFiles.value[index]
-        file.status = result.success ? 'success' : 'failed'
-        file.sessionId = result.sessionId
-        file.error = result.error
-        file.importMode = result.importMode
-        file.matchedBy = result.matchedBy
-        file.createReason = result.createReason
-        file.newMessageCount = result.newMessageCount
-        file.duplicateCount = result.duplicateCount
-      },
-    })
-
-    for (let index = 0; index < batchResult.items.length; index++) {
-      const item = batchResult.items[index]
-      const file = batchFiles.value[index]
-      if (item.status === 'cancelled') file.status = 'cancelled'
-    }
-
-    await sessionStore.refreshBatchSessions()
-    isBatchImporting.value = false
-    batchImportResult.value = {
-      total: batchResult.total,
-      success: batchResult.success,
-      failed: batchResult.failed,
-      cancelled: batchResult.cancelled,
-      files: batchFiles.value.map((file) => ({ ...file })),
-    }
-    return
-  }
-
-  // Web 模式：使用 pendingWebFile + adapter
-  if (!IS_ELECTRON && pendingWebFile.value) {
-    const file = pendingWebFile.value
-    pendingWebFile.value = null
-    chatSelectorChats.value = []
-
-    if (selectedChats.length === 1) {
-      await runSingle({ file, chatIndex: selectedChats[0].index })
-    } else {
-      for (const chat of selectedChats) {
-        await runSingle({ file, chatIndex: chat.index })
-      }
-    }
-    return
-  }
-
-  const filePath = chatSelectorFilePath.value
-
+  const file = pendingWebFile.value ?? (chatSelectorFilePath.value || undefined)
+  pendingWebFile.value = null
+  chatSelectorChats.value = []
+  chatSelectorFilePath.value = ''
+  if (!sourceId && !file) return
   if (selectedChats.length === 1) {
-    await runSingle({ file: filePath, chatIndex: selectedChats[0].index })
-  } else {
-    isBatchImporting.value = true
-    batchFiles.value = selectedChats.map((chat) => ({
-      path: `${filePath}#${chat.index}`,
-      name: chat.name || chat.chatId,
-      status: 'pending' as const,
-    }))
-
-    let successCount = 0
-    let failedCount = 0
-
-    for (let i = 0; i < selectedChats.length; i++) {
-      const chat = selectedChats[i]
-      batchFiles.value[i].status = 'importing'
-
-      try {
-        const result = await useImportService().importFile(
-          filePath,
-          withSessionGapThreshold({ chatIndex: chat.index! }),
-          (progress) => {
-            if (progress.stage === 'done') return
-            batchFiles.value[i].progress = progress
-          }
-        )
-
-        if (result.success && result.sessionId) {
-          batchFiles.value[i].status = 'success'
-          batchFiles.value[i].sessionId = result.sessionId
-          batchFiles.value[i].importMode = result.importMode
-          batchFiles.value[i].matchedBy = result.matchedBy
-          batchFiles.value[i].createReason = result.createReason
-          batchFiles.value[i].newMessageCount = result.newMessageCount
-          batchFiles.value[i].duplicateCount = result.duplicateCount
-          successCount++
-        } else {
-          batchFiles.value[i].status = 'failed'
-          batchFiles.value[i].error = result.error
-          failedCount++
-        }
-      } catch (error) {
-        batchFiles.value[i].status = 'failed'
-        batchFiles.value[i].error = String(error)
-        failedCount++
-      }
-    }
-
-    await sessionStore.refreshBatchSessions()
-
-    isBatchImporting.value = false
-    batchImportResult.value = {
-      total: selectedChats.length,
-      success: successCount,
-      failed: failedCount,
-      cancelled: 0,
-      files: batchFiles.value.map((f) => ({
-        path: f.path,
-        name: f.name,
-        status: f.status,
-        sessionId: f.sessionId,
-        error: f.error,
-        importMode: f.importMode,
-        matchedBy: f.matchedBy,
-        createReason: f.createReason,
-        newMessageCount: f.newMessageCount,
-        duplicateCount: f.duplicateCount,
-      })),
-    }
+    const chat = selectedChats[0]
+    if (file) await runSingle({ file, sourceId, chatIndex: chat.index })
+    else if (sourceId) await runSingle({ sourceId, chatId: chat.chatId })
+    return
   }
+  await importStore.importBatch({
+    chats: selectedChats,
+    sourceId,
+    file,
+    abandoned: sourceId ? () => unmounted : undefined,
+  })
 }
 
 // 关闭合并结果并跳转
@@ -662,17 +505,17 @@ function closeMergeResult() {
 
 // 取消批量导入
 function handleCancelBatchImport() {
-  sessionStore.cancelBatchImport()
+  importStore.cancelBatchImport()
 }
 
 // 关闭结果摘要
 function handleCloseResult() {
-  sessionStore.clearBatchImportResult()
+  importStore.clearBatchImportResult()
 }
 
 // 跳转到指定会话
 async function handleGoToSession(sessionId: string) {
-  sessionStore.clearBatchImportResult()
+  importStore.clearBatchImportResult()
   await navigateToSession(sessionId)
 }
 
@@ -794,14 +637,21 @@ const getMergeFileProgressText = (file: MergeFileInfo) =>
             <p class="text-sm text-gray-500 dark:text-gray-400">
               {{
                 t('home.import.batch.progressCount', {
-                  current: (batchProgress?.completed || 0) + 1,
+                  current: Math.min((batchProgress?.completed || 0) + 1, batchFiles.length),
                   total: batchProgress?.total || 0,
                 })
               }}
             </p>
           </div>
         </div>
-        <UButton color="error" variant="soft" size="sm" icon="i-heroicons-stop-circle" @click="handleCancelBatchImport">
+        <UButton
+          color="error"
+          variant="soft"
+          size="sm"
+          icon="i-heroicons-stop-circle"
+          :disabled="batchImportCancelled"
+          @click="handleCancelBatchImport"
+        >
           {{ t('home.import.batch.cancel') }}
         </UButton>
       </div>

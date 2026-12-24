@@ -1,9 +1,145 @@
 import { defineStore } from 'pinia'
 import { computed, reactive, shallowRef } from 'vue'
-import { useImportService, type ImportResult } from '@/services'
+import {
+  useImportService,
+  type ImportResult,
+  type BatchImportItemResult,
+  type AutoImportMode,
+  type AutoImportCreateReason,
+  type AutoImportMatchMethod,
+} from '@/services'
 import { getSessionGapThreshold } from '@/composables/useUiConfig'
 import type { ImportProgress } from '@/types/base'
 import { useSessionStore } from './session'
+
+/** 批量导入文件状态 */
+export type BatchFileStatus = 'pending' | 'importing' | 'success' | 'failed' | 'cancelled'
+
+/** 批量导入单个文件信息 */
+export interface BatchFileInfo {
+  path: string
+  name: string
+  status: BatchFileStatus
+  progress?: ImportProgress
+  error?: string
+  sessionId?: string
+  importMode?: AutoImportMode
+  matchedBy?: AutoImportMatchMethod
+  createReason?: AutoImportCreateReason
+  newMessageCount?: number
+  duplicateCount?: number
+}
+
+/** 批量导入结果 */
+export interface BatchImportResult {
+  total: number
+  success: number
+  failed: number
+  cancelled: number
+  files: BatchFileInfo[]
+}
+
+type BatchInput =
+  | { files: Array<File | string> }
+  | {
+      chats: Array<{ chatId: string; name: string; index?: number }>
+      file?: File | string
+      sourceId?: string
+      abandoned?: () => boolean
+    }
+
+interface BatchTask {
+  files: BatchFileInfo[]
+  cancelRequested: boolean
+  abort?: () => void
+  sourceId?: string
+}
+
+async function executeBatch(task: BatchTask, input: BatchInput) {
+  const { sourceId } = task
+  const service = useImportService()
+  const threshold = getSessionGapThreshold()
+  if ('files' in input && service.importBatch) {
+    task.abort = () => service.cancelActiveImport?.()
+    const results = await service.importBatch(
+      input.files.map((file, index) => ({ id: String(index), file })),
+      { sessionGapThreshold: threshold },
+      ({ index, event, progress, result }) => {
+        const file = task.files[index]
+        if (!file || !task.abort) return
+        if (event === 'start') file.status = 'importing'
+        if (progress) file.progress = progress
+        if (event === 'complete' && result) task.files[index] = batchFileResult(file, result)
+      }
+    )
+    task.abort = undefined
+    // The backend can retract a provisional success during cleanup. Rebuild every row.
+    const confirmed = new Map(results.map((item) => [item.id, item]))
+    task.files = task.files.map((file, index) => batchFileResult(file, confirmed.get(String(index))))
+  } else {
+    for (const [index, file] of task.files.entries()) {
+      if (task.cancelRequested || ('chats' in input && input.abandoned?.())) {
+        file.status = 'cancelled'
+        continue
+      }
+      const source = 'files' in input ? input.files[index] : input.file
+      const chat = 'chats' in input ? input.chats[index] : undefined
+      file.status = 'importing'
+      const onProgress = (progress: ImportProgress) => {
+        if (progress.stage !== 'done') file.progress = progress
+      }
+      // Only the browser adapter can interrupt a serial file. Native Telegram and
+      // prepared imports finish the active chat before observing cancellation.
+      if (!service.importBatch && !sourceId && source instanceof File) task.abort = () => service.cancelActiveImport?.()
+      try {
+        const result =
+          source !== undefined
+            ? await service.importFile(
+                source,
+                { sessionGapThreshold: threshold, sourceId, chatIndex: chat?.index },
+                onProgress
+              )
+            : await service.importPreparedChat(sourceId!, chat!.chatId, onProgress, {
+                sessionGapThreshold: threshold,
+              })
+        task.files[index] = batchFileResult(
+          file,
+          result.success
+            ? { id: String(index), status: 'success', result }
+            : { id: String(index), status: 'failed', error: result.error || 'error.import_failed' }
+        )
+      } catch (error) {
+        task.files[index] = {
+          path: file.path,
+          name: file.name,
+          status: 'failed',
+          error: error instanceof Error ? error.message : String(error),
+        }
+      } finally {
+        task.abort = undefined
+      }
+    }
+  }
+}
+
+function batchFileResult({ path, name }: BatchFileInfo, item?: BatchImportItemResult): BatchFileInfo {
+  if (item?.status === 'cancelled') return { path, name, status: 'cancelled' }
+  if (item?.status === 'failed') return { path, name, status: 'failed', error: item.error }
+  if (!item?.result.success || !item.result.sessionId)
+    return { path, name, status: 'failed', error: 'error.import_result_unconfirmed' }
+  const { sessionId, importMode, matchedBy, createReason, newMessageCount, duplicateCount } = item.result
+  return {
+    path,
+    name,
+    status: 'success',
+    sessionId,
+    importMode,
+    matchedBy,
+    createReason,
+    newMessageCount,
+    duplicateCount,
+  }
+}
 
 export type SingleImport =
   | { path: string }
@@ -22,18 +158,101 @@ async function releaseSource(sourceId?: string) {
 
 export const useImportStore = defineStore('import', () => {
   const sessions = useSessionStore()
+  /**
+   * 导入成功后静默尝试应用平台 owner profile（失败不影响导入流程）
+   */
+  async function applyOwnerProfileAfterImport(id: string): Promise<void> {
+    try {
+      // Notify once alongside the final import results, including any new owner.
+      await sessions.tryApplyOwnerProfile(id, false)
+    } catch (error) {
+      console.warn('导入后应用 owner profile 失败:', error)
+    }
+  }
+
+  const batch = shallowRef<BatchTask | null>(null)
+  const batchFiles = computed(() => batch.value?.files ?? [])
+  const isBatchImporting = computed(() => !!batch.value)
+  const batchImportResult = shallowRef<BatchImportResult | null>(null)
+  const batchImportCancelled = computed(() => batch.value?.cancelRequested ?? false)
+
+  function cancelBatchImport() {
+    const task = batch.value
+    if (!task || task.cancelRequested) return
+    task.cancelRequested = true
+    task.abort?.()
+  }
+
+  function clearBatchImportResult() {
+    batchImportResult.value = null
+  }
+
+  async function importBatch(input: BatchInput) {
+    const sourceId = 'chats' in input ? input.sourceId : undefined
+    if (isBusy.value) {
+      if (sourceId !== batch.value?.sourceId && sourceId !== single.value?.sourceId) await releaseSource(sourceId)
+      return
+    }
+    const files: BatchFileInfo[] =
+      'files' in input
+        ? input.files.map((file) => {
+            const path = typeof file === 'string' ? file : file.webkitRelativePath || file.name
+            return { path, name: path.split(/[\\/]/).pop() || path, status: 'pending' }
+          })
+        : input.chats.map((chat) => {
+            const name = typeof input.file === 'string' ? input.file : input.file?.name
+            const path = sourceId ? `source:${sourceId}#${chat.chatId}` : `${name}#${chat.index}`
+            return { path, name: chat.name || chat.chatId, status: 'pending' }
+          })
+    const task: BatchTask = reactive({ files, sourceId, cancelRequested: false })
+    batchImportResult.value = null
+    batch.value = task
+    try {
+      await executeBatch(task, input)
+    } catch {
+      // A lost final response cannot establish that provisional sessions still exist.
+      task.files = files.map((file) => batchFileResult(file))
+    } finally {
+      task.abort = undefined
+      await releaseSource(sourceId)
+    }
+
+    try {
+      const targets = [
+        ...new Set(task.files.flatMap((file) => (file.status === 'success' && file.sessionId ? [file.sessionId] : []))),
+      ]
+      if ('files' in input) {
+        for (const id of targets) await applyOwnerProfileAfterImport(id)
+      }
+      const uncertain = task.files.some((file) => file.error === 'error.import_result_unconfirmed')
+      await sessions.refreshSessionData(uncertain ? null : targets)
+      const result: BatchImportResult = {
+        total: task.files.length,
+        success: task.files.filter((file) => file.status === 'success').length,
+        failed: task.files.filter((file) => file.status === 'failed').length,
+        cancelled: task.files.filter((file) => file.status === 'cancelled').length,
+        files: task.files,
+      }
+      batchImportResult.value = result
+      return result
+    } finally {
+      batch.value = null
+    }
+  }
+
   const single = shallowRef<{ progress: ImportProgress; sourceId?: string } | null>(null)
   const importProgress = computed(() => single.value?.progress ?? null)
-  const isBusy = computed(() => !!single.value || sessions.isBatchImporting || sessions.isMergeImporting)
+  const isBusy = computed(() => !!single.value || !!batch.value || sessions.isMergeImporting)
 
   async function importSingle(input: SingleImport): Promise<ImportResult> {
     const sourceId = 'sourceId' in input ? input.sourceId : undefined
     if (isBusy.value) {
-      if (sourceId !== single.value?.sourceId) await releaseSource(sourceId)
+      if (sourceId !== single.value?.sourceId && sourceId !== batch.value?.sourceId) await releaseSource(sourceId)
       return { success: false, error: 'error.import_in_progress' }
     }
     // Late callbacks only update their own task, even when a new import has already started.
     const task = reactive({ sourceId, progress: { stage: 'detecting', progress: 0 } as ImportProgress })
+    batchImportResult.value = null
     single.value = task
     const onProgress = (progress: ImportProgress) => {
       if (progress.stage !== 'done') task.progress = progress
@@ -55,7 +274,7 @@ export const useImportStore = defineStore('import', () => {
       if (!result.success || !result.sessionId)
         return { ...result, success: false, error: result.error || 'error.import_failed' }
       if ('path' in input) {
-        await sessions.applyOwnerProfileAfterImport(result.sessionId)
+        await applyOwnerProfileAfterImport(result.sessionId)
       }
       await sessions.refreshSessionData([result.sessionId])
       return result
@@ -67,5 +286,16 @@ export const useImportStore = defineStore('import', () => {
     }
   }
 
-  return { isBusy, importProgress, importSingle }
+  return {
+    isBusy,
+    importProgress,
+    importSingle,
+    batchFiles,
+    isBatchImporting,
+    batchImportCancelled,
+    batchImportResult,
+    importBatch,
+    cancelBatchImport,
+    clearBatchImportResult,
+  }
 })
