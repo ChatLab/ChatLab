@@ -19,6 +19,4 @@ it('discards late uploads and releases pending selections without deleting an ac
   selection.clear()
   assert.equal(active, 'telegram')
   assert.deepEqual(released, ['old', 'manual'])
-  await selection.release(active)
-  assert.deepEqual(released, ['old', 'manual', 'telegram'])
 })

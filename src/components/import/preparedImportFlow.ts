@@ -34,5 +34,5 @@ export function createImportSelection(releaseSource: (sourceId: string) => Promi
       },
     }
   }
-  return { start, take, clear, release }
+  return { start, take, clear }
 }
