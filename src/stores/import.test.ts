@@ -268,7 +268,7 @@ test('final batch results remove provisional session links and apply identity on
 
 const chats = ['a', 'b', 'c'].map((name, index) => ({ name, chatId: 'chat-' + name, index }))
 
-async function batchStore(service: Partial<ImportAdapter>) {
+async function createImportStore(service: Partial<ImportAdapter>) {
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: createMemoryStorage() })
   setActivePinia(createPinia())
   registerAdapter('import', service)
@@ -286,7 +286,7 @@ for (const mode of ['Telegram', 'archive', 'browser'] as const) {
     const saved = Promise.withResolvers<ImportResult>()
     const released: string[] = []
     let aborts = 0
-    const store = await batchStore({
+    const store = await createImportStore({
       importFile: async (file, options) => {
         started.push(typeof file === 'string' ? String(options?.chatIndex) : file.name)
         return saved.promise
@@ -332,7 +332,7 @@ for (const mode of ['Telegram', 'archive', 'browser'] as const) {
 test('a prepared batch continues past failures and retains confirmed metadata when cleanup fails', async () => {
   const reads: string[] = []
   const released: string[] = []
-  const store = await batchStore({
+  const store = await createImportStore({
     importPreparedChat: async (id, chat) => {
       reads.push(id + ':' + chat)
       if (chat === 'chat-b') throw Error('bad file')
@@ -363,7 +363,7 @@ test('a prepared batch continues past failures and retains confirmed metadata wh
 
 test('loss of final confirmation invalidates open views without exposing provisional links or retrying writes', async () => {
   const writes: string[] = []
-  const store = await batchStore({
+  const store = await createImportStore({
     importBatch: async (items, _opts, progress) => {
       writes.push(...items.map((item) => item.id))
       progress?.({
@@ -388,7 +388,7 @@ test('a merge settles once, keeps its result for navigation and cleans up only i
     if (previous) Object.defineProperty(globalThis, 'window', previous)
     else Reflect.deleteProperty(globalThis, 'window')
   })
-  const store = await batchStore({})
+  const store = await createImportStore({})
   const { useSessionStore } = await import('./session')
   const sessions = useSessionStore()
   const cached = new Set(['other client'])
@@ -455,4 +455,47 @@ test('a merge settles once, keeps its result for navigation and cleans up only i
   assert.deepEqual([...cached], ['other client'])
   store.clearMergeImportResult()
   assert.equal(store.merge, null)
+})
+
+test('an incremental write keeps its original target and upload after another preview opens', async () => {
+  const { createImportSelection } = await import('@/components/import/preparedImportFlow')
+  const saved = Promise.withResolvers<{ success: boolean; newMessageCount: number }>()
+  const writes: Array<[string, string | undefined]> = []
+  const released: string[] = []
+  const release = async (id: string) => {
+    released.push(id)
+    if (id === 'first') throw new Error('Cleanup unavailable')
+  }
+  const store = await createImportStore({
+    incrementalImport: async (target, _file, _progress, sourceId) => {
+      writes.push([target, sourceId])
+      return sourceId === 'first'
+        ? saved.promise
+        : { success: false, newMessageCount: 0, error: 'error.import_source_expired' }
+    },
+    releaseImportSource: release,
+  })
+  const { useSessionStore } = await import('./session')
+  const sessions = useSessionStore()
+  const selection = createImportSelection(release)
+  const file = new File(['{}'], 'incremental.json')
+  selection.start().keep('first')
+  const saving = store.importIncremental('one', file, selection.take())
+  selection.start().keep('second')
+  assert.deepEqual(released, [])
+  assert.equal(store.isBusy, false)
+  saved.resolve({ success: true, newMessageCount: 3 })
+  assert.deepEqual(await saving, { success: true, newMessageCount: 3 })
+  assert.ok(sessions.getSessionDataVersion('one') > 0)
+  assert.equal(sessions.getSessionDataVersion('other'), 0)
+  assert.deepEqual(released, ['first'])
+
+  const expired = await store.importIncremental('other', file, selection.take())
+  assert.equal(expired.error, 'error.import_source_expired')
+  assert.equal(sessions.getSessionDataVersion('other'), 0)
+  assert.deepEqual(writes, [
+    ['one', 'first'],
+    ['other', 'second'],
+  ])
+  assert.deepEqual(released, ['first', 'second'])
 })

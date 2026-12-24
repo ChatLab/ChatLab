@@ -9,7 +9,7 @@ import { createImportSelection } from '@/components/import/preparedImportFlow'
 import { useI18n } from 'vue-i18n'
 import { FileDropZone } from '@/components/UI'
 import { useImportService } from '@/services'
-import { useSessionStore } from '@/stores/session'
+import { useImportStore } from '@/stores/import'
 import type { ImportProgress } from '@/types/base'
 import { IS_ELECTRON } from '@/utils/platform'
 
@@ -24,7 +24,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
-const sessionStore = useSessionStore()
+const importStore = useImportStore()
 
 // 状态
 type Stage = 'select' | 'analyzing' | 'preview' | 'importing' | 'done' | 'error'
@@ -143,7 +143,7 @@ async function executeImport() {
   if (!file || stage.value !== 'preview') return
   const sessionId = props.sessionId
   const sourceId = selection.take()
-  const isCurrent = () => selectedFile.value === file && props.sessionId === sessionId
+  const isCurrent = () => stage.value === 'importing' && selectedFile.value === file && props.sessionId === sessionId
 
   stage.value = 'importing'
   importProgress.value = {
@@ -152,30 +152,16 @@ async function executeImport() {
     message: '',
   }
 
-  try {
-    const result = await useImportService().incrementalImport(
-      sessionId,
-      file.source,
-      (progress) => {
-        if (isCurrent()) importProgress.value = progress
-      },
-      sourceId
-    )
-    if (result.success) void sessionStore.refreshSessionData([sessionId])
-    if (!isCurrent()) return
-    if (result.success) {
-      importResult.value = { newMessageCount: result.newMessageCount }
-      stage.value = 'done'
-    } else {
-      stage.value = 'error'
-      errorMessage.value = translateError(result.error || 'error.import_failed')
-    }
-  } catch (error) {
-    if (!isCurrent()) return
+  const result = await importStore.importIncremental(sessionId, file.source, sourceId, (progress) => {
+    if (isCurrent()) importProgress.value = progress
+  })
+  if (!isCurrent()) return
+  if (result.success) {
+    importResult.value = { newMessageCount: result.newMessageCount }
+    stage.value = 'done'
+  } else {
     stage.value = 'error'
-    errorMessage.value = translateError(error instanceof Error ? error.message : String(error))
-  } finally {
-    await selection.release(sourceId)
+    errorMessage.value = translateError(result.error || 'error.import_failed')
   }
 }
 

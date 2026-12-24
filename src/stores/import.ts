@@ -3,6 +3,7 @@ import { computed, reactive, shallowRef } from 'vue'
 import {
   useImportService,
   type ImportResult,
+  type IncrementalImportResult,
   type BatchImportItemResult,
   type AutoImportMode,
   type AutoImportCreateReason,
@@ -350,10 +351,29 @@ export const useImportStore = defineStore('import', () => {
     }
   }
 
+  // Each confirmation owns its target and upload, independently of the home import controls.
+  async function importIncremental(
+    sessionId: string,
+    file: File | string,
+    sourceId?: string,
+    onProgress?: (progress: ImportProgress) => void
+  ): Promise<IncrementalImportResult> {
+    try {
+      const result = await useImportService().incrementalImport(sessionId, file, onProgress, sourceId)
+      if (result.success) await sessions.refreshSessionData([sessionId])
+      return result
+    } catch (error) {
+      return { success: false, newMessageCount: 0, error: error instanceof Error ? error.message : String(error) }
+    } finally {
+      await releaseSource(sourceId)
+    }
+  }
+
   return {
     isBusy,
     importProgress,
     importSingle,
+    importIncremental,
     batchFiles,
     isBatchImporting,
     batchImportCancelled,
