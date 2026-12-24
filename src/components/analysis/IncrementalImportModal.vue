@@ -4,7 +4,8 @@
  * 支持向已有会话追加聊天记录（去重后合并）
  */
 
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onBeforeUnmount } from 'vue'
+import { createImportSelection } from '@/components/import/preparedImportFlow'
 import { useI18n } from 'vue-i18n'
 import { FileDropZone } from '@/components/UI'
 import { useImportService } from '@/services'
@@ -30,6 +31,7 @@ type Stage = 'select' | 'analyzing' | 'preview' | 'importing' | 'done' | 'error'
 const stage = ref<Stage>('select')
 
 // 文件信息：Electron 用 path，Web 用 File 对象
+const selection = createImportSelection((id) => useImportService().releaseImportSource(id))
 const selectedFile = ref<{ source: File | string; name: string } | null>(null)
 
 // FileDropZone 引用（Web 模式用它触发文件对话框）
@@ -64,8 +66,12 @@ watch(isOpen, (value) => {
   }
 })
 
+watch(() => props.sessionId, resetState)
+onBeforeUnmount(resetState)
+
 // 重置状态
 function resetState() {
+  selection.clear()
   stage.value = 'select'
   selectedFile.value = null
   analyzeResult.value = null
@@ -101,17 +107,20 @@ function handleSelectFile() {
 async function analyzeFile() {
   if (!selectedFile.value) return
 
+  const request = selection.start()
+  const { source: file } = selectedFile.value
+  const sessionId = props.sessionId
   stage.value = 'analyzing'
   errorMessage.value = null
 
   try {
-    const result = await useImportService().analyzeIncrementalImport(props.sessionId, selectedFile.value.source)
-
-    if (result.error) {
-      stage.value = 'error'
-      errorMessage.value = translateError(result.error)
-      return
-    }
+    const service = useImportService()
+    const source = typeof file === 'string' ? undefined : await service.prepareFileSource?.(file)
+    if (source && !request.keep(source.sourceId)) return
+    if (!request.isCurrent()) return
+    const result = await service.analyzeIncrementalImport(sessionId, file, source?.sourceId)
+    if (!request.isCurrent()) return
+    if (result.error) throw new Error(result.error)
 
     analyzeResult.value = {
       newMessageCount: result.newMessageCount,
@@ -121,14 +130,20 @@ async function analyzeFile() {
 
     stage.value = 'preview'
   } catch (error) {
+    if (!request.isCurrent()) return
+    selection.clear()
     stage.value = 'error'
-    errorMessage.value = String(error)
+    errorMessage.value = translateError(error instanceof Error ? error.message : String(error))
   }
 }
 
 // 执行增量导入
 async function executeImport() {
-  if (!selectedFile.value) return
+  const file = selectedFile.value
+  if (!file || stage.value !== 'preview') return
+  const sessionId = props.sessionId
+  const sourceId = selection.take()
+  const isCurrent = () => selectedFile.value === file && props.sessionId === sessionId
 
   stage.value = 'importing'
   importProgress.value = {
@@ -139,33 +154,29 @@ async function executeImport() {
 
   try {
     const result = await useImportService().incrementalImport(
-      props.sessionId,
-      selectedFile.value.source,
+      sessionId,
+      file.source,
       (progress) => {
-        importProgress.value = progress
-      }
+        if (isCurrent()) importProgress.value = progress
+      },
+      sourceId
     )
-
+    if (result.success && props.sessionId === sessionId) emit('imported', result.newMessageCount)
+    if (!isCurrent()) return
     if (result.success) {
       importResult.value = { newMessageCount: result.newMessageCount }
       stage.value = 'done'
-      emit('imported', result.newMessageCount)
     } else {
       stage.value = 'error'
       errorMessage.value = translateError(result.error || 'error.import_failed')
     }
   } catch (error) {
+    if (!isCurrent()) return
     stage.value = 'error'
-    errorMessage.value = String(error)
+    errorMessage.value = translateError(error instanceof Error ? error.message : String(error))
+  } finally {
+    await selection.release(sourceId)
   }
-}
-
-// 返回选择文件
-function handleBack() {
-  stage.value = 'select'
-  selectedFile.value = null
-  analyzeResult.value = null
-  errorMessage.value = null
 }
 
 // 翻译错误
@@ -300,7 +311,7 @@ function translateError(error: string): string {
 
         <!-- 预览阶段 -->
         <template v-else-if="stage === 'preview'">
-          <UButton color="neutral" variant="ghost" @click="handleBack">
+          <UButton color="neutral" variant="ghost" @click="resetState">
             {{ t('common.back') }}
           </UButton>
           <UButton
@@ -314,7 +325,7 @@ function translateError(error: string): string {
 
         <!-- 完成/错误阶段 -->
         <template v-else-if="stage === 'done' || stage === 'error'">
-          <UButton v-if="stage === 'error'" color="neutral" variant="ghost" @click="handleBack">
+          <UButton v-if="stage === 'error'" color="neutral" variant="ghost" @click="resetState">
             {{ t('common.retry') }}
           </UButton>
           <UButton color="primary" @click="isOpen = false">

@@ -464,54 +464,77 @@ export function registerImportRoutes(
 
   // ==================== Incremental Import ====================
 
-  server.post<{ Params: { id: string } }>('/_web/sessions/:id/import/incremental', async (request, reply) => {
-    const sessionId = request.params.id
-    const upload = await receiveSingleUpload(request, reply, 'incremental-')
-    if (!upload) return reply
-    const { tmpDir, tmpPath } = upload
+  type IncrementalRequest = { Params: { id: string }; Body: { sourceId?: string } }
 
-    reply.raw.writeHead(200, {
-      'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache',
-      Connection: 'keep-alive',
-    })
-
-    function sendEvent(event: string, eventData: unknown) {
-      reply.raw.write(`event: ${event}\ndata: ${JSON.stringify(eventData)}\n\n`)
+  async function withIncrementalFile(
+    request: FastifyRequest<IncrementalRequest>,
+    reply: FastifyReply,
+    useFile: (filePath: string) => Promise<unknown>
+  ) {
+    if (request.isMultipart()) {
+      const upload = await receiveSingleUpload(request, reply, 'incremental-')
+      if (!upload) return reply
+      try {
+        return await useFile(upload.tmpPath)
+      } finally {
+        cleanupTemp(upload.tmpDir)
+      }
     }
 
+    const sourceId = request.body?.sourceId
+    if (!sourceId || typeof sourceId !== 'string')
+      return reply.code(400).send({ success: false, error: 'error.import_source_not_found' })
     try {
-      const result = await incrementalImport(dbManager, sessionId, tmpPath, {
-        onProgress: (p) => sendEvent('progress', p),
+      return await sourceManager.withSource(sourceId, (source) => {
+        if (source.kind !== 'file')
+          throw new ArchiveImportError('error.archive_unsupported', 'Incremental import requires a file')
+        return useFile(source.filePath)
+      })
+    } catch (error) {
+      if (error instanceof ArchiveImportError) return reply.code(400).send({ success: false, error: error.code })
+      throw error
+    }
+  }
+
+  server.post<IncrementalRequest>('/_web/sessions/:id/import/incremental', async (request, reply) =>
+    withIncrementalFile(request, reply, async (filePath) => {
+      reply.raw.writeHead(200, {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache',
+        Connection: 'keep-alive',
       })
 
-      if (result.success) {
-        sendEvent('done', result)
-      } else {
-        sendEvent('error', { success: false, error: result.error })
+      function sendEvent(event: string, eventData: unknown) {
+        reply.raw.write(`event: ${event}\ndata: ${JSON.stringify(eventData)}\n\n`)
       }
-    } catch (err) {
-      sendEvent('error', { success: false, error: err instanceof Error ? err.message : String(err) })
-    } finally {
-      reply.raw.end()
-      cleanupTemp(tmpDir)
-    }
-  })
 
-  server.post<{ Params: { id: string } }>('/_web/sessions/:id/import/incremental/analyze', async (request, reply) => {
-    const sessionId = request.params.id
-    const upload = await receiveSingleUpload(request, reply, 'analyze-')
-    if (!upload) return reply
-    const { tmpDir, tmpPath } = upload
+      try {
+        const result = await incrementalImport(dbManager, request.params.id, filePath, {
+          onProgress: (p) => sendEvent('progress', p),
+        })
+        if (result.success) sendEvent('done', result)
+        else sendEvent('error', { success: false, newMessageCount: result.newMessageCount, error: result.error })
+      } catch (err) {
+        sendEvent('error', {
+          success: false,
+          newMessageCount: 0,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      } finally {
+        reply.raw.end()
+      }
+    })
+  )
 
-    try {
-      return await analyzeIncrementalImport(dbManager, sessionId, tmpPath)
-    } catch (err) {
-      return reply.code(500).send({ error: err instanceof Error ? err.message : String(err) })
-    } finally {
-      cleanupTemp(tmpDir)
-    }
-  })
+  server.post<IncrementalRequest>('/_web/sessions/:id/import/incremental/analyze', async (request, reply) =>
+    withIncrementalFile(request, reply, async (filePath) => {
+      try {
+        return await analyzeIncrementalImport(dbManager, request.params.id, filePath)
+      } catch (err) {
+        return reply.code(500).send({ error: err instanceof Error ? err.message : String(err) })
+      }
+    })
+  )
 
   // ==================== Analyze New Import (dry-run) ====================
 

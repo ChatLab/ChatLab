@@ -242,8 +242,12 @@ export class TelemetryImportAdapter implements ImportAdapter {
     return this.delegate.importDemo(locale, onProgress, options)
   }
 
-  async analyzeIncrementalImport(sessionId: string, file: File | string): Promise<IncrementalAnalysis> {
-    const result = await this.delegate.analyzeIncrementalImport(sessionId, file)
+  async analyzeIncrementalImport(
+    sessionId: string,
+    file: File | string,
+    sourceId?: string
+  ): Promise<IncrementalAnalysis> {
+    const result = await this.delegate.analyzeIncrementalImport(sessionId, file, sourceId)
     if (result.platform) this.rememberPlatform(file, result.platform)
     return result
   }
@@ -251,10 +255,11 @@ export class TelemetryImportAdapter implements ImportAdapter {
   incrementalImport(
     sessionId: string,
     file: File | string,
-    onProgress?: (progress: ImportProgress) => void
+    onProgress?: (progress: ImportProgress) => void,
+    sourceId?: string
   ): Promise<IncrementalImportResult> {
     this.track('incremental_import_used')
-    return this.delegate.incrementalImport(sessionId, file, onProgress)
+    return this.delegate.incrementalImport(sessionId, file, onProgress, sourceId)
   }
 
   importDirectory(

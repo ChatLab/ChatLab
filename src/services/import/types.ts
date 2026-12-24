@@ -245,13 +245,14 @@ export interface ImportAdapter {
   importDemo(locale: string, onProgress?: (p: DemoProgress) => void, options?: ImportOptions): Promise<DemoImportResult>
 
   /** 分析增量导入（预览去重后可新增多少消息） */
-  analyzeIncrementalImport(sessionId: string, file: File | string): Promise<IncrementalAnalysis>
+  analyzeIncrementalImport(sessionId: string, file: File | string, sourceId?: string): Promise<IncrementalAnalysis>
 
   /** 执行增量导入 */
   incrementalImport(
     sessionId: string,
     file: File | string,
-    onProgress?: (p: ImportProgress) => void
+    onProgress?: (p: ImportProgress) => void,
+    sourceId?: string
   ): Promise<IncrementalImportResult>
 
   /** 导入目录（多文件格式如 chunked-jsonl）。Electron 传目录路径，Web 传 File[]（含 webkitRelativePath） */

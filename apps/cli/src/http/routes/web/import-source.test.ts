@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { describe, it } from 'node:test'
 import Fastify from 'fastify'
 import multipart from '@fastify/multipart'
-import { ArchiveImportSourceManager } from '@openchatlab/node-runtime'
+import { ArchiveImportSourceManager, DatabaseManager, NodePathProvider } from '@openchatlab/node-runtime'
 
 import { writeZipFixture } from '../../../../../../packages/node-runtime/src/import/archive/test-utils'
 import { registerImportRoutes } from './import'
@@ -223,4 +223,95 @@ it('uses only the uploaded file and valid chat indices until the selection ends'
   assert.match(await run(manual.sourceId, {}), /error\.import_source_expired/)
   assert.equal(existsSync(dirname(calls[2].file)), false)
   assert.equal(calls.length, 3)
+})
+
+it('reuses the preview file but checks current messages and target existence at confirmation', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'chatlab-confirm-'))
+  const paths = new NodePathProvider(root)
+  paths.getCacheDir = () => join(root, 'cache')
+  mkdirSync(paths.getDatabaseDir())
+  const db = new DatabaseManager(paths, { runtime: { kind: 'cli', version: '0.38.0' } })
+  const app = Fastify()
+  t.after(async () => {
+    await app.close()
+    db.closeAll()
+    rmSync(root, { recursive: true, force: true })
+  })
+  await app.register(multipart)
+  let now = 0
+  const manager = new ArchiveImportSourceManager({ now: () => now, ttlMs: 60000 })
+  registerImportRoutes(app, db, { sourceManager: manager })
+  const upload = async (url: string, times: number[]) => {
+    const fixture = {
+      chatlab: { version: '0.0.2', exportedAt: 1711468800 },
+      meta: { name: 'Fixture', platform: 'qq', type: 'group', groupId: 'group' },
+      members: [{ platformId: 'a', accountName: 'Alice' }],
+      messages: times.map((ts) => ({
+        sender: 'a',
+        accountName: 'Alice',
+        timestamp: ts,
+        type: 0,
+        content: 'Message ' + ts,
+      })),
+    }
+    const { payload, contentType } = multipartPayload('chat.json', Buffer.from(JSON.stringify(fixture)))
+    const res = await app.inject({ method: 'POST', url, headers: { 'content-type': contentType }, payload })
+    assert.equal(res.statusCode, 200, res.body)
+    return res
+  }
+  const create = await upload('/_web/import', [120])
+  assert.match(create.body, /event: done/)
+  const [id] = db.listSessionIds()
+  const append = '/_web/sessions/' + id + '/import/incremental'
+  const analyze = append + '/analyze'
+  const post = (url: string, sourceId: string) =>
+    app.inject({
+      method: 'POST',
+      url,
+      payload: { sourceId, sessionId: 'other', filePath: '/ignored', skipDedup: true },
+    })
+  const prepare = async (times: number[]) => {
+    const { sourceId } = (await upload('/_web/import-sources?kind=file', times)).json().source
+    const path = await manager.withSource(sourceId, async (source) => {
+      assert.equal(source.kind, 'file')
+      return source.filePath
+    })
+    assert.ok(existsSync(path))
+    return { sourceId, path }
+  }
+  const release = async ({ sourceId, path }: { sourceId: string; path: string }) => {
+    await app.inject({ method: 'DELETE', url: '/_web/import-sources/' + sourceId })
+    assert.equal(existsSync(dirname(path)), false)
+  }
+
+  const source = await prepare([180, 240])
+  const preview = await post(analyze, source.sourceId)
+  assert.equal(preview.json().newMessageCount, 2, preview.body)
+  assert.match((await upload(append, [180])).body, /"newMessageCount":1/)
+  const confirm = await post(append, source.sourceId)
+  assert.match(confirm.body, /event: done/)
+  assert.match(confirm.body, /"newMessageCount":1/)
+  assert.deepEqual(db.open(id)?.prepare('SELECT ts FROM message ORDER BY ts').all(), [
+    { ts: 120 },
+    { ts: 180 },
+    { ts: 240 },
+  ])
+  await release(source)
+  assert.equal((await post(analyze, source.sourceId)).json().error, 'error.import_source_not_found')
+
+  const expired = await prepare([300])
+  assert.equal((await post(analyze, expired.sourceId)).json().newMessageCount, 1)
+  now += 60001
+  assert.equal((await post(append, expired.sourceId)).json().error, 'error.import_source_expired')
+  assert.equal(existsSync(expired.path), false)
+
+  const removed = await prepare([300])
+  assert.equal((await post(analyze, removed.sourceId)).json().newMessageCount, 1)
+  assert.ok(db.deleteSessionDatabaseFiles(id))
+  const missing = await post(append, removed.sourceId)
+  assert.match(missing.body, /event: error/)
+  assert.match(missing.body, /error\.session_not_found/)
+  assert.equal(existsSync(db.getDbPath(id)), false)
+  assert.deepEqual(db.listSessionIds(), [])
+  await release(removed)
 })
