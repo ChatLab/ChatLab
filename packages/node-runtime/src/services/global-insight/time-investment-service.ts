@@ -1,3 +1,4 @@
+import { AnalysisWorkers } from '../analysis-worker'
 import fs from 'node:fs'
 import type { PathProvider } from '@openchatlab/core'
 import type { AnnualSummaryRange, AnnualSummaryTaskState, TimeInvestmentResponse } from '@openchatlab/shared-types'
@@ -53,6 +54,7 @@ class DefaultTimeInvestmentService implements TimeInvestmentService {
   private readonly snapshots = new Map<string, TimeInvestmentSnapshot | null>()
   private readonly snapshotDir: string
   private readonly runner: TimeInvestmentComputeRunner
+  private readonly workers = new AnalysisWorkers()
   private inFlight: InFlightTask | null = null
   private task: AnnualSummaryTaskState = createIdleTaskState()
 
@@ -67,6 +69,7 @@ class DefaultTimeInvestmentService implements TimeInvestmentService {
         pathProvider: requirePathProvider(deps),
         runtimeIdentity: deps.runtimeIdentity,
         nativeBinding: deps.nativeBinding,
+        workers: this.workers,
         workerEntryUrl: deps.workerEntryUrl,
       })
   }
@@ -88,9 +91,10 @@ class DefaultTimeInvestmentService implements TimeInvestmentService {
     return this.toResponse(signature, range, true)
   }
 
-  async close(): Promise<void> {
+  close(): Promise<void> {
+    const stopped = this.workers.close()
     const inFlight = this.inFlight
-    if (!inFlight) return
+    if (!inFlight) return stopped
     this.inFlight = null
     inFlight.abortController.abort()
     this.task = {
@@ -99,6 +103,7 @@ class DefaultTimeInvestmentService implements TimeInvestmentService {
       finishedAt: this.now(),
       lastError: 'time investment task aborted',
     }
+    return stopped
   }
 
   private shouldStartTask(status: TimeInvestmentResponse['cache']['status']): boolean {
@@ -111,7 +116,7 @@ class DefaultTimeInvestmentService implements TimeInvestmentService {
   }
 
   private ensureTaskStarted(signature: string, range: AnnualSummaryRange, excludedSessionIds: readonly string[]): void {
-    if (this.inFlight) return
+    if (this.workers.closed || this.inFlight) return
     const id = `time_investment_${this.now()}_${Math.random().toString(36).slice(2)}`
     this.task = {
       id,

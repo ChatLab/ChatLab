@@ -772,3 +772,39 @@ async function waitUntil(predicate: () => boolean): Promise<void> {
   }
   throw new Error('Timed out waiting for chat topic service')
 }
+
+test('repeated shutdown waits for the active topic run to finish aborting before database release', async () => {
+  const entered = Promise.withResolvers<void>()
+  const cleanup = Promise.withResolvers<void>()
+  const { service, manager } = createHarness(
+    {
+      modelId: 'test/model',
+      async complete(_prompts, options) {
+        entered.resolve()
+        await new Promise<void>((resolve) => options.signal.addEventListener('abort', () => resolve(), { once: true }))
+        await cleanup.promise
+        throw new Error('aborted')
+      },
+    },
+    1
+  )
+  try {
+    service.start('group', { rangeKind: 'today', timezone: 'Asia/Shanghai', locale: 'zh-CN' })
+    await entered.promise
+    let closed = false
+    const first = service.close()
+    const second = service.close()
+    void Promise.race([first, second]).then(() => {
+      closed = true
+    })
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(closed, false)
+    cleanup.resolve()
+    await Promise.all([first, second])
+    assert.equal(manager.deleteSessionDatabaseFiles('group'), true)
+  } finally {
+    cleanup.resolve()
+    await service.close()
+    manager.closeAll()
+  }
+})

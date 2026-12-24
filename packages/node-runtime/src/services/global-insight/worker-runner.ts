@@ -1,3 +1,4 @@
+import { AnalysisWorkers } from '../analysis-worker'
 import { existsSync } from 'node:fs'
 import { Worker, type WorkerOptions } from 'node:worker_threads'
 import type { PathProvider } from '@openchatlab/core'
@@ -26,13 +27,7 @@ export interface AnnualSummaryWorkerRunnerOptions {
   runtimeIdentity?: RuntimeIdentity
   nativeBinding?: string
   workerEntryUrl?: string | URL
-}
-
-interface WorkerMessage {
-  type: 'progress' | 'success' | 'error'
-  progress?: AnnualSummaryComputeProgress
-  snapshot?: AnnualSummarySnapshot | TimeInvestmentSnapshot
-  error?: string
+  workers?: AnalysisWorkers
 }
 
 export function resolveDefaultAnnualSummaryWorkerEntryUrl(
@@ -47,126 +42,50 @@ export function resolveDefaultAnnualSummaryWorkerEntryUrl(
 }
 
 export function createAnnualSummaryWorkerRunner(options: AnnualSummaryWorkerRunnerOptions): AnnualSummaryComputeRunner {
+  const workers = options.workers ?? new AnalysisWorkers()
   return ({ signature, range, excludedSessionIds, signal, onProgress }) =>
-    new Promise<AnnualSummarySnapshot>((resolve, reject) => {
-      if (signal.aborted) {
-        reject(new Error('annual summary worker aborted'))
-        return
-      }
-      const worker = createWorker(
-        {
-          paths: snapshotPathProvider(options.pathProvider),
-          runtimeIdentity: options.runtimeIdentity,
-          nativeBinding: options.nativeBinding,
-          signature,
-          range,
-          excludedSessionIds,
-        },
-        options.workerEntryUrl
-      )
-      let settled = false
-      const abort = () => {
-        if (settled) return
-        settled = true
-        void worker.terminate()
-        reject(new Error('annual summary worker aborted'))
-      }
-      signal.addEventListener('abort', abort, { once: true })
-      worker.on('message', (message: WorkerMessage) => {
-        if (message.type === 'progress' && message.progress) {
-          onProgress(message.progress)
-          return
-        }
-        if (message.type === 'success' && message.snapshot) {
-          settled = true
-          signal.removeEventListener('abort', abort)
-          resolve(message.snapshot as AnnualSummarySnapshot)
-          void worker.terminate()
-          return
-        }
-        if (message.type === 'error') {
-          settled = true
-          signal.removeEventListener('abort', abort)
-          reject(new Error(message.error ?? 'annual summary worker failed'))
-          void worker.terminate()
-        }
-      })
-      worker.on('error', (error) => {
-        if (settled) return
-        settled = true
-        signal.removeEventListener('abort', abort)
-        reject(error)
-      })
-      worker.on('exit', (code) => {
-        if (settled || code === 0) return
-        settled = true
-        signal.removeEventListener('abort', abort)
-        reject(new Error(`annual summary worker exited with code ${code}`))
-      })
-    })
+    workers.run<AnnualSummarySnapshot, AnnualSummaryComputeProgress>(
+      () =>
+        createWorker(
+          {
+            paths: snapshotPathProvider(options.pathProvider),
+            runtimeIdentity: options.runtimeIdentity,
+            nativeBinding: options.nativeBinding,
+            signature,
+            range,
+            excludedSessionIds,
+          },
+          options.workerEntryUrl
+        ),
+      signal,
+      onProgress,
+      'annual summary'
+    )
 }
 
 export function createTimeInvestmentWorkerRunner(
   options: AnnualSummaryWorkerRunnerOptions
 ): TimeInvestmentComputeRunner {
+  const workers = options.workers ?? new AnalysisWorkers()
   return ({ signature, range, excludedSessionIds, signal, onProgress }) =>
-    new Promise<TimeInvestmentSnapshot>((resolve, reject) => {
-      if (signal.aborted) {
-        reject(new Error('time investment worker aborted'))
-        return
-      }
-      const worker = createWorker(
-        {
-          reportType: 'time-investment',
-          paths: snapshotPathProvider(options.pathProvider),
-          runtimeIdentity: options.runtimeIdentity,
-          nativeBinding: options.nativeBinding,
-          signature,
-          range,
-          excludedSessionIds,
-        },
-        options.workerEntryUrl
-      )
-      let settled = false
-      const abort = () => {
-        if (settled) return
-        settled = true
-        void worker.terminate()
-        reject(new Error('time investment worker aborted'))
-      }
-      signal.addEventListener('abort', abort, { once: true })
-      worker.on('message', (message: WorkerMessage) => {
-        if (message.type === 'progress' && message.progress) {
-          onProgress(message.progress)
-          return
-        }
-        if (message.type === 'success' && message.snapshot) {
-          settled = true
-          signal.removeEventListener('abort', abort)
-          resolve(message.snapshot as TimeInvestmentSnapshot)
-          void worker.terminate()
-          return
-        }
-        if (message.type === 'error') {
-          settled = true
-          signal.removeEventListener('abort', abort)
-          reject(new Error(message.error ?? 'time investment worker failed'))
-          void worker.terminate()
-        }
-      })
-      worker.on('error', (error) => {
-        if (settled) return
-        settled = true
-        signal.removeEventListener('abort', abort)
-        reject(error)
-      })
-      worker.on('exit', (code) => {
-        if (settled || code === 0) return
-        settled = true
-        signal.removeEventListener('abort', abort)
-        reject(new Error(`time investment worker exited with code ${code}`))
-      })
-    })
+    workers.run<TimeInvestmentSnapshot, AnnualSummaryComputeProgress>(
+      () =>
+        createWorker(
+          {
+            reportType: 'time-investment',
+            paths: snapshotPathProvider(options.pathProvider),
+            runtimeIdentity: options.runtimeIdentity,
+            nativeBinding: options.nativeBinding,
+            signature,
+            range,
+            excludedSessionIds,
+          },
+          options.workerEntryUrl
+        ),
+      signal,
+      onProgress,
+      'time investment'
+    )
 }
 
 function createWorker(workerData: unknown, entryUrlInput?: string | URL): Worker {

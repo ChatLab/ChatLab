@@ -1,3 +1,4 @@
+import { AnalysisWorkers } from '../analysis-worker'
 import type { PathProvider } from '@openchatlab/core'
 import type {
   ContactItem,
@@ -89,6 +90,7 @@ export function createContactsService(deps: ContactsServiceDeps): ContactsServic
 
 class DefaultContactsService implements ContactsService {
   private readonly snapshots = new Map<ContactsTimeRangePreset, ContactsSnapshot | null>()
+  private readonly workers = new AnalysisWorkers()
   private inFlight: InFlightTask | null = null
   private task: ContactsTaskState = createIdleTaskState()
   private readonly snapshotDir: string
@@ -103,6 +105,7 @@ class DefaultContactsService implements ContactsService {
         pathProvider: requirePathProvider(deps),
         runtimeIdentity: deps.runtimeIdentity,
         nativeBinding: deps.nativeBinding,
+        workers: this.workers,
         workerEntryUrl: deps.workerEntryUrl,
       })
   }
@@ -178,9 +181,10 @@ class DefaultContactsService implements ContactsService {
     this.snapshots.clear()
   }
 
-  async close(): Promise<void> {
+  close(): Promise<void> {
+    const stopped = this.workers.close()
     const inFlight = this.inFlight
-    if (!inFlight) return
+    if (!inFlight) return stopped
     this.inFlight = null
     inFlight.abortController.abort()
     this.task = {
@@ -189,6 +193,7 @@ class DefaultContactsService implements ContactsService {
       finishedAt: this.now(),
       lastError: 'contacts task aborted',
     }
+    return stopped
   }
 
   replaceSnapshotForTests(snapshot: ContactsSnapshot): void {
@@ -202,7 +207,7 @@ class DefaultContactsService implements ContactsService {
   }
 
   private ensureTaskStarted(signature: string, timeRangePreset: ContactsTimeRangePreset): void {
-    if (this.inFlight) return
+    if (this.workers.closed || this.inFlight) return
 
     const sessionIds = this.deps.adapter.listSessionCandidateIds?.() ?? this.deps.adapter.listSessionIds()
     const taskId = `contacts_${this.now()}_${Math.random().toString(36).slice(2)}`

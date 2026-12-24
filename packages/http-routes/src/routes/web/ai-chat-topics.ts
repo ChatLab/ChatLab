@@ -33,7 +33,7 @@ export function registerAiChatTopicRoutes(server: FastifyInstance, ctx: ChatTopi
   }
 
   server.addHook('onClose', async () => {
-    service?.close()
+    await service?.close()
   })
 
   server.post<{ Params: { id: string }; Body: CreateChatTopicsRequest }>(

@@ -1,3 +1,4 @@
+import { AnalysisWorkers } from '../../analysis-worker'
 import type { PathProvider } from '@openchatlab/core'
 import type {
   ContactsTimeRangePreset,
@@ -89,6 +90,7 @@ export function createPeopleRelationshipsService(deps: PeopleRelationshipsServic
 
 class DefaultPeopleRelationshipsService implements PeopleRelationshipsService {
   private readonly snapshots = new Map<ContactsTimeRangePreset, PeopleRelationshipsSnapshot | null>()
+  private readonly workers = new AnalysisWorkers()
   private inFlight: InFlightTask | null = null
   private task: PeopleRelationshipsTaskState = createIdleTaskState()
   private readonly snapshotDir: string
@@ -103,6 +105,7 @@ class DefaultPeopleRelationshipsService implements PeopleRelationshipsService {
         pathProvider: requirePathProvider(deps),
         runtimeIdentity: deps.runtimeIdentity,
         nativeBinding: deps.nativeBinding,
+        workers: this.workers,
         workerEntryUrl: deps.workerEntryUrl,
       })
   }
@@ -157,9 +160,10 @@ class DefaultPeopleRelationshipsService implements PeopleRelationshipsService {
     this.snapshots.clear()
   }
 
-  async close(): Promise<void> {
+  close(): Promise<void> {
+    const stopped = this.workers.close()
     const inFlight = this.inFlight
-    if (!inFlight) return
+    if (!inFlight) return stopped
     this.inFlight = null
     inFlight.abortController.abort()
     this.task = {
@@ -168,6 +172,7 @@ class DefaultPeopleRelationshipsService implements PeopleRelationshipsService {
       finishedAt: this.now(),
       lastError: 'people relationships task aborted',
     }
+    return stopped
   }
 
   replaceSnapshotForTests(snapshot: PeopleRelationshipsSnapshot): void {
@@ -184,7 +189,7 @@ class DefaultPeopleRelationshipsService implements PeopleRelationshipsService {
   }
 
   private ensureTaskStarted(signature: string, timeRangePreset: ContactsTimeRangePreset): void {
-    if (this.inFlight) return
+    if (this.workers.closed || this.inFlight) return
 
     const sessionIds = this.deps.adapter.listSessionCandidateIds?.() ?? this.deps.adapter.listSessionIds()
     const taskId = `people_relationships_${this.now()}_${Math.random().toString(36).slice(2)}`
