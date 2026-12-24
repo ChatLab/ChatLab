@@ -28,6 +28,21 @@ test('refuses to overwrite unreadable preferences and recovers in the same proce
   assert.equal(readPreferencesFile(dir).customKeywordTemplates[0].id, 't')
 })
 
+test('a failed disk write leaves both cached and reloaded preferences at the last saved value', (t) => {
+  const dir = createTempSystemDir()
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const manager = new PreferencesManager(dir)
+  assert.equal(manager.save({ pinnedSessionIds: ['saved'] }).success, true)
+  const before = readFileSync(manager.getFilePath(), 'utf8')
+  t.mock.method(manager as unknown as { writePreferences: () => void }, 'writePreferences', () => {
+    throw new Error('Disk full')
+  })
+  assert.equal(manager.save({ pinnedSessionIds: ['unsaved'] }).success, false)
+  assert.equal(readFileSync(manager.getFilePath(), 'utf8'), before)
+  assert.deepEqual(manager.loadStrict().pinnedSessionIds, ['saved'])
+  assert.deepEqual(new PreferencesManager(dir).loadStrict().pinnedSessionIds, ['saved'])
+})
+
 test('migrates dismissed owner prompts to owner insight exclusions', () => {
   const systemDir = createTempSystemDir()
   try {

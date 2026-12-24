@@ -4,6 +4,7 @@ import { watch } from 'vue'
 import { usePreferencesService } from '@/services'
 import { useSettingsStore } from '@/stores/settings'
 import { getUiConfig, patchUiConfig, setUiConfig } from '@/composables/useUiConfig'
+import { createPreferenceWriter, createSaveFailureHandler } from '@/services/preferences/writer'
 import { initBackendPersist } from '@/plugins/backendPersist'
 import type { PresentationPreferences, UiConfig } from '@/services/preferences/types'
 
@@ -80,7 +81,8 @@ export async function initPreferencesSync(options: InitPreferencesSyncOptions = 
 
   const svc = usePreferencesService()
   configHydrationSettled = options.presentationInitialized === true
-  setupConfigWatchers(svc)
+  const onUnsaved = createSaveFailureHandler(options.onUnsaved)
+  setupConfigWatchers(svc, onUnsaved)
 
   const presentationTask = options.presentationInitialized
     ? Promise.resolve()
@@ -93,10 +95,25 @@ export async function initPreferencesSync(options: InitPreferencesSyncOptions = 
           settleConfigHydration()
         })
 
-  await Promise.all([initBackendPersist(svc, options.onUnsaved), presentationTask])
+  await Promise.all([initBackendPersist(svc, onUnsaved), presentationTask])
 }
 
-function setupConfigWatchers(svc: ReturnType<typeof usePreferencesService>): void {
+function setupConfigWatchers(
+  svc: ReturnType<typeof usePreferencesService>,
+  onUnsaved: (retry: () => void) => void
+): void {
+  const saveConfig = createPreferenceWriter<Partial<UiConfig>>(
+    'ui',
+    (patch) => svc.saveUiConfig(patch),
+    (before, next) => ({ ...before, ...next }),
+    onUnsaved
+  )
+  const saveLocale = createPreferenceWriter<string>(
+    'locale',
+    (lang) => svc.saveLocale(lang),
+    (_, next) => next,
+    onUnsaved
+  )
   const settingsStore = useSettingsStore()
 
   watch(
@@ -105,9 +122,7 @@ function setupConfigWatchers(svc: ReturnType<typeof usePreferencesService>): voi
       if (applyingConfigHydration) return
       markConfigFieldDirty('default_session_tab')
       patchUiConfig({ default_session_tab: val })
-      svc.saveUiConfig({ default_session_tab: val }).catch((err) => {
-        console.warn('[PreferencesSync] Failed to save ui config:', err)
-      })
+      saveConfig({ default_session_tab: val })
     },
     { flush: 'sync' }
   )
@@ -117,9 +132,7 @@ function setupConfigWatchers(svc: ReturnType<typeof usePreferencesService>): voi
     (val) => {
       if (applyingConfigHydration) return
       markConfigFieldDirty('session_gap_threshold')
-      svc.saveUiConfig({ session_gap_threshold: val }).catch((err) => {
-        console.warn('[PreferencesSync] Failed to save ui config:', err)
-      })
+      saveConfig({ session_gap_threshold: val })
     },
     { flush: 'sync' }
   )
@@ -129,9 +142,7 @@ function setupConfigWatchers(svc: ReturnType<typeof usePreferencesService>): voi
     (val) => {
       if (applyingConfigHydration) return
       markConfigFieldDirty('summary_strategy')
-      svc.saveUiConfig({ summary_strategy: val }).catch((err) => {
-        console.warn('[PreferencesSync] Failed to save ui config:', err)
-      })
+      saveConfig({ summary_strategy: val })
     },
     { flush: 'sync' }
   )
@@ -141,9 +152,7 @@ function setupConfigWatchers(svc: ReturnType<typeof usePreferencesService>): voi
     (val) => {
       if (applyingConfigHydration) return
       markConfigFieldDirty('locale')
-      svc.saveLocale(val).catch((err) => {
-        console.warn('[PreferencesSync] Failed to save locale:', err)
-      })
+      saveLocale(val)
     },
     { flush: 'sync' }
   )
