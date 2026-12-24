@@ -10,6 +10,8 @@ import type { ImportProgress } from '@/types/base'
 // ==================== 导入选项 ====================
 
 export interface ImportOptions {
+  /** CLI Web handle for an already uploaded file. */
+  sourceId?: string
   formatId?: string
   chatIndex?: number
   /** Session split threshold used when the created session index is built. */
@@ -121,6 +123,14 @@ export interface PreparedImportChat {
   memberCount: number
 }
 
+export interface PreparedFileSource {
+  kind: 'file'
+  sourceId: string
+  format: FormatInfo | null
+  chats: MultiChatEntry[]
+  expiresAt: number
+}
+
 export interface PreparedImportSource {
   sourceId: string
   formatId: string
@@ -184,6 +194,8 @@ export interface BatchImportProgress {
 // ==================== 核心接口 ====================
 
 export interface ImportAdapter {
+  prepareFileSource?(file: File): Promise<PreparedFileSource>
+
   /**
    * 导入文件。Electron 接受 File 或文件路径，Web 只接受 File。
    */

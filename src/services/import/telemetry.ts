@@ -60,12 +60,21 @@ export class TelemetryImportAdapter implements ImportAdapter {
   private readonly filePlatforms = new WeakMap<File, string>()
   private readonly pathPlatforms = new Map<string, string>()
   private readonly sourcePlatforms = new Map<string, string>()
+  readonly prepareFileSource?: ImportAdapter['prepareFileSource']
   readonly importBatch?: NonNullable<ImportAdapter['importBatch']>
 
   constructor(
     private readonly delegate: ImportAdapter,
     private readonly platform: Pick<PlatformAdapter, 'trackAnalyticsEvent'>
   ) {
+    const prepareFileSource = delegate.prepareFileSource?.bind(delegate)
+    if (prepareFileSource) {
+      this.prepareFileSource = async (file) => {
+        const source = await prepareFileSource(file)
+        if (source.format) this.rememberPlatform(file, source.format.platform)
+        return source
+      }
+    }
     const importBatch = delegate.importBatch?.bind(delegate)
     if (importBatch) {
       this.importBatch = (items, options, onProgress) =>

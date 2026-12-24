@@ -36,6 +36,7 @@ export interface MaterializedImport {
 }
 
 export interface PreparedImportSource {
+  kind: 'archive'
   sourceId: string
   formatId: string
   platform: string

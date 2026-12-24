@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { describe, it } from 'node:test'
 
 import { ArchiveImportError } from './errors'
+import { GoogleChatTakeoutResolver } from './google-chat-resolver'
 import { ArchiveImportSourceManager } from './source-manager'
 import { writeZipFixture } from './test-utils'
 import { resolveChatLabTempRoot } from '../../temp-workspace'
@@ -70,6 +71,11 @@ describe('ArchiveImportSourceManager', () => {
       assert.equal(local.platform, 'google-chat')
       assert.equal(local.chats[0].chatId, 'Groups/DM sample')
 
+      appendFileSync(localZip, 'changed')
+      await assert.rejects(
+        manager.withMaterializedChat(local.sourceId, local.chats[0].chatId, async () => {}),
+        (e) => e instanceof ArchiveImportError && e.code === 'error.import_source_expired'
+      )
       await manager.release(local.sourceId)
       await manager.release(owned.sourceId)
       await manager.release(owned.sourceId)
@@ -142,4 +148,88 @@ describe('ArchiveImportSourceManager', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+})
+
+for (const action of ['release', 'expire', 'lookup', 'close'] as const) {
+  it('keeps two ZIP readers alive through ' + action + ' and rejects new readers', async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'chatlab-active-'))
+    t.after(() => rmSync(dir, { force: true, recursive: true }))
+    const zip = join(dir, 'owned.zip')
+    createMinimalTakeout(zip)
+    let now = 0
+    const entered = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const last = Promise.withResolvers<void>()
+    const resolver = new GoogleChatTakeoutResolver()
+    const materialize = resolver.materialize.bind(resolver)
+    let readers = 0
+    resolver.materialize = async (...args) => {
+      if (++readers === 2) entered.resolve()
+      await resume.promise
+      return materialize(...args)
+    }
+    const tempRoot = join(dir, 'sources')
+    const manager = new ArchiveImportSourceManager({ tempRoot, ttlMs: 500, now: () => now, resolvers: [resolver] })
+    const { sourceId, chats } = await manager.prepareOwnedArchive(zip)
+    const use = (fn: (file: string) => Promise<void>) => manager.withMaterializedChat(sourceId, chats[0].chatId, fn)
+    const first = use(async (manifest) => {
+      assert.ok(existsSync(manifest))
+    })
+    const second = use(async (manifest) => {
+      await last.promise
+      assert.ok(existsSync(manifest))
+      throw new Error('consumer failed')
+    })
+    await entered.promise
+    let closing: Promise<void> | undefined
+    if (action === 'release') await manager.release(sourceId)
+    else if (action === 'close') closing = manager.close()
+    else {
+      now += 501
+      if (action === 'expire') await manager.cleanupExpired()
+    }
+    const expired = action === 'expire' || action === 'lookup'
+    await assert.rejects(
+      use(async () => {}),
+      (e) =>
+        e instanceof ArchiveImportError &&
+        e.code === (expired ? 'error.import_source_expired' : 'error.import_source_not_found')
+    )
+    assert.ok(existsSync(zip))
+    resume.resolve()
+    await first
+    assert.ok(existsSync(zip))
+    last.resolve()
+    await assert.rejects(second, /consumer failed/)
+    assert.equal(existsSync(zip), false)
+    await (closing ?? manager.close())
+    assert.equal(existsSync(tempRoot), false)
+  })
+}
+
+it('waits for an in-flight ZIP scan before closing and does not publish an unusable source', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'chatlab-close-'))
+  t.after(() => rmSync(dir, { force: true, recursive: true }))
+  const zip = join(dir, 'owned.zip')
+  createMinimalTakeout(zip)
+  const entered = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  const resolver = new GoogleChatTakeoutResolver()
+  const scan = resolver.scan.bind(resolver)
+  resolver.scan = async (reader) => {
+    entered.resolve()
+    await resume.promise
+    return scan(reader)
+  }
+  const tempRoot = join(dir, 'sources')
+  const manager = new ArchiveImportSourceManager({ tempRoot, resolvers: [resolver] })
+  const preparing = manager.prepareOwnedArchive(zip)
+  await entered.promise
+  const closing = manager.close()
+  const rejected = assert.rejects(manager.prepareLocalArchive(zip), ArchiveImportError)
+  assert.ok(existsSync(tempRoot))
+  resume.resolve()
+  await Promise.all([rejected, assert.rejects(preparing, ArchiveImportError), closing])
+  assert.equal(existsSync(zip), false)
+  assert.equal(existsSync(tempRoot), false)
 })

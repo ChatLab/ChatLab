@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { runPreparedImportBatch } from './preparedImportFlow'
+import { createImportSelection, runPreparedImportBatch } from './preparedImportFlow'
 
 const chats = [
   { chatId: 'chat-a', name: 'A' },
@@ -96,4 +96,25 @@ describe('prepared import batch flow', () => {
     assert.equal(result.success, 1)
     assert.equal(result.failed, 0)
   })
+})
+
+it('discards late uploads and releases pending selections without deleting an active import', async () => {
+  const released: string[] = []
+  const selection = createImportSelection(async (id) => {
+    released.push(id)
+  })
+  const slow = selection.start()
+  const current = selection.start()
+  assert.equal(current.keep('manual'), true)
+  assert.equal(slow.keep('old'), false)
+  selection.clear()
+  selection.clear()
+  assert.deepEqual(released, ['old', 'manual'])
+  selection.start().keep('telegram')
+  const active = selection.take()
+  selection.clear()
+  assert.equal(active, 'telegram')
+  assert.deepEqual(released, ['old', 'manual'])
+  await selection.release(active)
+  assert.deepEqual(released, ['old', 'manual', 'telegram'])
 })
