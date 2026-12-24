@@ -33,6 +33,7 @@ import type {
 import {
   getWorkerRequestTimeoutMs,
   isImportWriteRequest,
+  mayMigrateMemberColumns,
   isRestartableReadOnlyRequestType,
 } from './workerTimeoutPolicy'
 
@@ -42,6 +43,24 @@ const unconfirmedMessage = 'Worker exited during import. Restart ChatLab and che
 
 // Worker 实例
 let worker: Worker | null = null
+let stopping: Promise<void> | undefined
+const terminating = new Set<Promise<number>>()
+const activeWork = new Set<Promise<unknown>>()
+
+function trackWork<T>(task: Promise<T>): Promise<T> {
+  activeWork.add(task)
+  const release = () => activeWork.delete(task)
+  void task.then(release, release)
+  return task
+}
+
+function terminateThread(thread: Worker): Promise<number> {
+  const exit = thread.terminate()
+  terminating.add(exit)
+  const release = () => terminating.delete(exit)
+  void exit.then(release, release)
+  return exit
+}
 
 // 等待中的请求 Map
 const pendingRequests = new Map<
@@ -50,6 +69,7 @@ const pendingRequests = new Map<
     resolve: (value: any) => void
     reject: (error: Error) => void
     timeout?: ReturnType<typeof setTimeout>
+    finish?: () => void
     type: string
     sessionIds: string[]
     restartOnTimeout: boolean
@@ -70,6 +90,7 @@ function hasProgressRequest(): boolean {
 function rejectAllPending(error: Error): void {
   for (const [id, pending] of pendingRequests.entries()) {
     if (pending.timeout) clearTimeout(pending.timeout)
+    pending.finish?.()
     pending.reject(error)
     pendingRequests.delete(id)
   }
@@ -83,7 +104,7 @@ function hasNonRestartableRequest(): boolean {
 }
 
 function terminateWorkerAfterQueryTimeout(type: string, timedOutWorker: Worker): void {
-  if (!worker || worker !== timedOutWorker) return
+  if (stopping || !worker || worker !== timedOutWorker) return
 
   if (hasProgressRequest()) {
     console.warn(`[WorkerManager] Query timed out while a progress task is active; keeping worker alive: ${type}`)
@@ -98,7 +119,7 @@ function terminateWorkerAfterQueryTimeout(type: string, timedOutWorker: Worker):
   console.warn(`[WorkerManager] Restarting worker after request timeout: ${type}`)
   worker = null
   rejectAllPending(new Error(`Worker restarted after request timeout: ${type}`))
-  timedOutWorker.terminate().catch((error) => {
+  terminateThread(timedOutWorker).catch((error) => {
     console.error('[WorkerManager] Failed to terminate timed-out worker:', error)
   })
 }
@@ -137,6 +158,7 @@ function getWorkerPath(): string {
  * 初始化 Worker
  */
 export function initWorker(): void {
+  if (stopping) throw new Error('Database worker is stopping')
   if (worker) {
     console.log('[WorkerManager] Worker already initialized')
     return
@@ -183,6 +205,7 @@ export function initWorker(): void {
       // 处理完成或错误消息
       pendingRequests.delete(id)
       if (pending.timeout) clearTimeout(pending.timeout)
+      pending.finish?.()
 
       if (success) {
         pending.resolve(result)
@@ -228,7 +251,11 @@ function sendToWorker<T>(
   payload: unknown,
   options: { timeoutMs?: number; onProgress?: (progress: ParseProgress) => void } = {}
 ): Promise<T> {
-  return new Promise((resolve, reject) => {
+  const control = type === 'closeDatabase' || type === 'closeAll' || type === 'cancelAutoImportBatch'
+  if (stopping && !control) return Promise.reject(new Error('Database worker is stopping'))
+  const timeoutMs = options.timeoutMs ?? getWorkerRequestTimeoutMs(type)
+  const migration = mayMigrateMemberColumns(type)
+  const task = new Promise<T>((resolve, reject) => {
     if (unconfirmedImport && isImportWriteRequest(type)) throw new Error(unconfirmedMessage)
     const target = payload as { sessionId?: string; sessionIds?: string[] } | undefined
     const sessionIds = target?.sessionIds ?? (target?.sessionId ? [target.sessionId] : [])
@@ -243,12 +270,14 @@ function sendToWorker<T>(
     const requestWorker = worker!
     const id = `req_${++requestIdCounter}`
     const restartOnTimeout = isRestartableReadOnlyRequestType(type)
-    const timeoutMs = options.timeoutMs ?? getWorkerRequestTimeoutMs(type)
+    const completion = migration ? Promise.withResolvers<void>() : undefined
+    if (completion) trackWork(completion.promise)
     const timeout =
       timeoutMs === null
         ? undefined
         : setTimeout(() => {
-            if (!pendingRequests.delete(id)) return
+            // A legacy query may still be executing DDL. Expire only the caller in that case.
+            if (!migration && !pendingRequests.delete(id)) return
             reject(new Error(`Worker request timeout: ${type}`))
             if (restartOnTimeout) terminateWorkerAfterQueryTimeout(type, requestWorker)
           }, timeoutMs)
@@ -256,6 +285,7 @@ function sendToWorker<T>(
     pendingRequests.set(id, {
       type,
       sessionIds,
+      finish: completion?.resolve,
       resolve,
       reject,
       timeout,
@@ -267,45 +297,35 @@ function sendToWorker<T>(
     } catch (error) {
       pendingRequests.delete(id)
       if (timeout) clearTimeout(timeout)
+      completion?.resolve()
       reject(error)
     }
   })
+  return timeoutMs === null ? trackWork(task) : task
 }
 
-/**
- * 关闭 Worker（同步版本，用于一般场景）
- */
-export function closeWorker(): void {
-  if (worker) {
-    // 先关闭所有数据库连接
-    sendToWorker('closeAll', {}).catch(() => {})
-
-    worker.terminate()
-    worker = null
-    rejectAllPending(new Error('Worker terminated'))
-    console.log('[WorkerManager] Worker terminated')
-  }
-}
-
-/**
- * 关闭 Worker（异步版本，确保数据库连接关闭后再终止）
- * 用于应用退出前的清理，确保 Worker 完全关闭
- */
-export async function closeWorkerAsync(): Promise<void> {
-  if (worker) {
-    console.log('[WorkerManager] Closing worker async...')
+// The three-second deadline applies only to the close acknowledgement, never to unfinished writes or exit.
+async function stopWorker(): Promise<void> {
+  await Promise.allSettled([...activeWork])
+  const current = worker
+  if (current) {
     try {
-      // 等待关闭所有数据库连接（最多等待 3 秒）
-      await Promise.race([sendToWorker('closeAll', {}), new Promise((resolve) => setTimeout(resolve, 3000))])
-    } catch {
-      // 忽略错误，继续终止
+      await sendToWorker('closeAll', {}, { timeoutMs: 3000 })
+    } catch (error) {
+      appLogger.warn('worker', 'Could not confirm database closure before termination', error)
     }
-
-    worker.terminate()
-    worker = null
-    rejectAllPending(new Error('Worker terminated'))
-    console.log('[WorkerManager] Worker terminated (async)')
+    if (worker === current) {
+      worker = null
+      rejectAllPending(new Error('Database worker is stopping'))
+      await terminateThread(current)
+    }
   }
+  await Promise.all(terminating)
+}
+
+export function closeWorkerAsync(): Promise<void> {
+  stopping ??= Promise.resolve().then(stopWorker)
+  return stopping
 }
 
 // ==================== 通用查询 API ====================
@@ -461,6 +481,7 @@ export async function prepareWorkerSessionDelete(sessionId: string): Promise<() 
 }
 
 export async function closeDatabase(sessionId: string): Promise<void> {
+  if (terminating.size) await Promise.all(terminating)
   if (worker) await sendToWorker('closeDatabase', { sessionId })
 }
 
@@ -571,15 +592,17 @@ export async function streamImport(
   externalSessionId?: string,
   sessionGapThreshold?: number
 ): Promise<StreamImportResult> {
-  return runImportWrite<StreamImportResult>(
-    desktopImportHost,
-    () =>
-      sendToWorker<StreamImportResult>(
-        'streamImport',
-        { filePath, formatOptions, externalSessionId, sessionGapThreshold },
-        { onProgress }
-      ),
-    () => ({ success: false, error: IMPORT_IN_PROGRESS_ERROR_KEY })
+  return trackWork(
+    runImportWrite<StreamImportResult>(
+      desktopImportHost,
+      () =>
+        sendToWorker<StreamImportResult>(
+          'streamImport',
+          { filePath, formatOptions, externalSessionId, sessionGapThreshold },
+          { onProgress }
+        ),
+      () => ({ success: false, error: IMPORT_IN_PROGRESS_ERROR_KEY })
+    )
   )
 }
 
@@ -590,15 +613,17 @@ export async function autoImport(
   explicitSessionId?: string,
   sessionGapThreshold?: number
 ): Promise<AutoImportResult> {
-  return runImportWrite<AutoImportResult>(
-    desktopImportHost,
-    () =>
-      sendToWorker<AutoImportResult>(
-        'autoImport',
-        { filePath, formatOptions, explicitSessionId, sessionGapThreshold },
-        { onProgress }
-      ),
-    () => ({ success: false, error: IMPORT_IN_PROGRESS_ERROR_KEY })
+  return trackWork(
+    runImportWrite<AutoImportResult>(
+      desktopImportHost,
+      () =>
+        sendToWorker<AutoImportResult>(
+          'autoImport',
+          { filePath, formatOptions, explicitSessionId, sessionGapThreshold },
+          { onProgress }
+        ),
+      () => ({ success: false, error: IMPORT_IN_PROGRESS_ERROR_KEY })
+    )
   )
 }
 
@@ -621,26 +646,28 @@ export async function autoImportBatch(
   onProgress?: (progress: DesktopAutoImportBatchProgress) => void,
   options?: { concurrency?: number; sessionGapThreshold?: number }
 ): Promise<AutoImportBatchItemResult[]> {
-  return runImportWrite<AutoImportBatchItemResult[]>(
-    desktopImportHost,
-    () =>
-      sendToWorker<AutoImportBatchItemResult[]>(
-        'autoImportBatch',
-        {
-          batchId,
-          items,
-          concurrency: options?.concurrency ?? resolveDefaultBatchConcurrency(items.length),
-          sessionGapThreshold: options?.sessionGapThreshold,
-        },
-        { onProgress: onProgress as (progress: ParseProgress) => void }
-      ),
+  return trackWork(
+    runImportWrite<AutoImportBatchItemResult[]>(
+      desktopImportHost,
+      () =>
+        sendToWorker<AutoImportBatchItemResult[]>(
+          'autoImportBatch',
+          {
+            batchId,
+            items,
+            concurrency: options?.concurrency ?? resolveDefaultBatchConcurrency(items.length),
+            sessionGapThreshold: options?.sessionGapThreshold,
+          },
+          { onProgress: onProgress as (progress: ParseProgress) => void }
+        ),
 
-    () => items.map((item) => ({ id: item.id, status: 'failed', error: IMPORT_IN_PROGRESS_ERROR_KEY }))
+      () => items.map((item) => ({ id: item.id, status: 'failed', error: IMPORT_IN_PROGRESS_ERROR_KEY }))
+    )
   )
 }
 
 export async function cancelAutoImportBatch(batchId: string): Promise<void> {
-  await sendToWorker('cancelAutoImportBatch', { batchId })
+  if (worker) await sendToWorker('cancelAutoImportBatch', { batchId })
 }
 
 /**
@@ -648,10 +675,12 @@ export async function cancelAutoImportBatch(batchId: string): Promise<void> {
  * 并在 worker 成功后完成数据目录兼容门禁更新。
  */
 export async function pushImport(sessionId: string, payload: PushImportPayload): Promise<PushImportOutcome> {
-  return runImportWrite<PushImportOutcome>(
-    desktopImportHost,
-    () => sendToWorker<PushImportOutcome>('pushImport', { sessionId, payload }),
-    () => ({ ok: false, reason: 'import_in_progress', message: 'Another import is already in progress' })
+  return trackWork(
+    runImportWrite<PushImportOutcome>(
+      desktopImportHost,
+      () => sendToWorker<PushImportOutcome>('pushImport', { sessionId, payload }),
+      () => ({ ok: false, reason: 'import_in_progress', message: 'Another import is already in progress' })
+    )
   )
 }
 
@@ -996,7 +1025,7 @@ export interface ExportFileParams {
 export async function exportFilterResultToFile(
   params: ExportFileParams
 ): Promise<{ success: boolean; filePath?: string; error?: string }> {
-  return sendToWorker('exportFilterResultToFile', params, { timeoutMs: 600000 })
+  return sendToWorker('exportFilterResultToFile', params)
 }
 
 // ==================== 增量导入 ====================
@@ -1030,10 +1059,13 @@ export async function incrementalImport(
   onProgress?: (progress: ParseProgress) => void,
   options?: ImportOptions
 ): Promise<IncrementalImportResult> {
-  return runImportWrite<IncrementalImportResult>(
-    desktopImportHost,
-    () => sendToWorker<IncrementalImportResult>('incrementalImport', { sessionId, filePath, options }, { onProgress }),
-    () => ({ success: false, newMessageCount: 0, error: IMPORT_IN_PROGRESS_ERROR_KEY })
+  return trackWork(
+    runImportWrite<IncrementalImportResult>(
+      desktopImportHost,
+      () =>
+        sendToWorker<IncrementalImportResult>('incrementalImport', { sessionId, filePath, options }, { onProgress }),
+      () => ({ success: false, newMessageCount: 0, error: IMPORT_IN_PROGRESS_ERROR_KEY })
+    )
   )
 }
 

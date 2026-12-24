@@ -36,13 +36,13 @@ export function initDbDir(
  * 打开一个非缓存的数据库连接 —— worker 内唯一合法的 better-sqlite3 构造入口。
  *
  * 统一携带主进程注入的 Electron-ABI nativeBinding（否则 dev 环境会加载
- * node_modules 里的 Node ABI 绑定并触发 NODE_MODULE_VERSION 报错）并启用 WAL；
+ * node_modules 里的 Node ABI 绑定并触发 NODE_MODULE_VERSION 报错）并仅在可写连接启用 WAL；
  * 额外的写优化 pragma（synchronous / cache_size）由调用方按需设置。
  */
 export function openRawDatabase(dbPath: string, options: { readonly?: boolean } = {}): Database.Database {
   const db = new Database(dbPath, { ...options, nativeBinding: NATIVE_BINDING })
   try {
-    db.pragma('journal_mode = WAL')
+    if (!options.readonly) db.pragma('journal_mode = WAL')
     return db
   } catch (error) {
     db.close()

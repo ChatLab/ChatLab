@@ -81,13 +81,10 @@ export function getAllSessions(): any[] {
     const sessionId = file.replace('.db', '')
     const dbPath = path.join(dbDir, file)
 
+    let db: Database.Database | undefined
     try {
-      const db = openRawDatabase(dbPath)
-
-      if (!isChatSessionDb(db)) {
-        db.close()
-        continue
-      }
+      db = openRawDatabase(dbPath, { readonly: true })
+      if (!isChatSessionDb(db)) continue
 
       const coreDb = asCoreDb(db)
       const meta = getSessionMeta(coreDb)
@@ -111,10 +108,10 @@ export function getAllSessions(): any[] {
           aiConversationCount: 0,
         })
       }
-
-      db.close()
     } catch (error) {
       console.error(`[Worker] Failed to read database ${file}:`, error)
+    } finally {
+      db?.close()
     }
   }
 
