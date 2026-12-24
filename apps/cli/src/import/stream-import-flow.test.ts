@@ -14,7 +14,7 @@ import {
   sessionService,
   withDataDirImportLock,
 } from '@openchatlab/node-runtime'
-import { analyzeAutoImport, autoImport, autoImportBatch, streamImport } from './stream-import'
+import { analyzeAutoImport, autoImport, autoImportBatch, incrementalImport, streamImport } from './stream-import'
 
 const nativeBinding = path.resolve('apps/cli/native/better_sqlite3.node')
 
@@ -401,6 +401,86 @@ test('autoImportBatch rejects an external writer and cancels work that has not s
     ['cancelled', 'cancelled', 'cancelled', 'cancelled']
   )
   assert.equal(manager.listSessionIds().length, 1)
+})
+
+test('direct and automatic appends preserve committed counts when the compatibility marker fails', async (t) => {
+  const root = makeTempDir()
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const manager = new DatabaseManager(createPathProvider(root), {
+    nativeBinding,
+    runtime: { version: '0.25.1', kind: 'cli' },
+  })
+  const sessionId = 'existing'
+  assert.equal((await streamImport(manager, writeTempChatFile(root), { sessionId })).success, true)
+  for (const [index, automatic] of [false, true].entries()) {
+    // Session discovery can also check the marker. Inject failure only after the target commit.
+    manager.raiseCurrentChatDbCompatibilityGate = () => {
+      const db = manager.openRawSessionDatabase(sessionId, { readonly: true })
+      try {
+        if (db.prepare('SELECT 1 FROM message WHERE content = ?').get('new-' + index)) throw new Error('gate failure')
+      } finally {
+        db.close()
+      }
+    }
+    const file = writeBatchChatFile(root, 'more.json', 'group-42', 'new-' + index)
+    const result = automatic
+      ? await autoImport(manager, file, { sessionId })
+      : await incrementalImport(manager, sessionId, file)
+    assert.equal(result.success, false)
+    assert.equal(result.error, 'gate failure')
+    assert.equal(result.newMessageCount, 1)
+    assert.equal(result.batch?.writtenCount, 1)
+    assert.equal(result.batch?.duplicateCount, 0)
+    assert.equal(result.updates?.metaUpdated, true)
+    assert.equal(result.failure?.state, 'committed')
+    assert.equal(result.failure?.stage, 'compatibility')
+    assert.equal(result.failure?.sessionId, sessionId)
+    const db = manager.openRawSessionDatabase(sessionId, { readonly: true })
+    try {
+      assert.deepEqual(db.prepare('SELECT COUNT(*) AS n FROM message').get(), { n: index + 2 })
+    } finally {
+      db.close()
+    }
+    await withDataDirImportLock(manager.getUserDataDir(), async () => {})
+  }
+})
+
+test('a failed create only removes its own new session and reports a failed cleanup', async (t) => {
+  const root = makeTempDir()
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const manager = new DatabaseManager(createPathProvider(root), {
+    nativeBinding,
+    runtime: { version: '0.25.1', kind: 'cli' },
+  })
+  const file = writeTempChatFile(root)
+  assert.equal((await streamImport(manager, file, { sessionId: 'original' })).success, true)
+  t.after(() => manager.closeAll())
+  manager.raiseCurrentChatDbCompatibilityGate = () => {
+    if (fs.existsSync(manager.getDbPath('new-session'))) throw new Error('gate failure')
+  }
+  const collision = await streamImport(manager, file, { sessionId: 'original' })
+  assert.equal(collision.success, false)
+  const result = await autoImport(manager, file, { sessionId: 'new-session' })
+  assert.equal(result.success, false)
+  assert.equal(result.sessionId, undefined)
+  assert.equal(result.failure?.state, 'removed')
+  assert.equal(fs.existsSync(manager.getDbPath('new-session')), false)
+  manager.deleteSessionDatabaseFiles = () => {
+    throw new Error('file still open')
+  }
+  const failed = await streamImport(manager, file, { sessionId: 'new-session' })
+  assert.equal(failed.success, false)
+  assert.equal(failed.error, 'gate failure')
+  assert.equal(failed.failure?.state, 'cleanup-failed')
+  assert.equal(failed.failure?.cleanupError, 'file still open')
+  assert.equal(fs.existsSync(manager.getDbPath('new-session')), true)
+  const db = manager.openRawSessionDatabase('original', { readonly: true })
+  try {
+    assert.deepEqual(db.prepare('SELECT COUNT(*) AS n FROM message').get(), { n: 1 })
+  } finally {
+    db.close()
+  }
+  await withDataDirImportLock(manager.getUserDataDir(), async () => {})
 })
 
 test('autoImportBatch removes newly created sessions when the shared compatibility gate fails', async (t) => {

@@ -31,12 +31,7 @@ function createPushImportExecutionDeps(): PushImportExecutionDeps {
       closeDatabase(id)
       const dbPath = getDbPath(id)
       for (const suffix of ['', '-wal', '-shm']) {
-        try {
-          const filePath = dbPath + suffix
-          if (fs.existsSync(filePath)) fs.unlinkSync(filePath)
-        } catch {
-          /* best-effort cleanup */
-        }
+        fs.rmSync(dbPath + suffix, { force: true })
       }
     },
   }

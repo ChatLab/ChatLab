@@ -6,6 +6,7 @@
 import { Worker } from 'worker_threads'
 import { app } from 'electron'
 import * as path from 'path'
+import { failPushCompatibility } from '@openchatlab/node-runtime/src/services/push-importer'
 import type { ParseProgress } from '@openchatlab/parser'
 import type { AutoImportResult, StreamImportResult } from './import'
 
@@ -18,6 +19,7 @@ import {
   IMPORT_IN_PROGRESS_ERROR_KEY,
   ImportInProgressError,
   raiseChatDbCompatibilityGate,
+  removeFailedImport,
   resolveDefaultBatchConcurrency,
   withDataDirImportLock,
 } from '@openchatlab/node-runtime'
@@ -556,8 +558,9 @@ async function streamImportUnlocked(
       kind: 'desktop',
     })
   } catch (error) {
-    deleteImportedSession(result.sessionId)
+    const failure = await removeFailedImport(result.sessionId, 'compatibility', deleteImportedSession)
     return {
+      failure,
       success: false,
       error: error instanceof Error ? error.message : String(error),
       diagnostics: result.diagnostics,
@@ -610,8 +613,9 @@ export async function autoImport(
           kind: 'desktop',
         })
       } catch (error) {
-        deleteImportedSession(result.sessionId)
+        const failure = await removeFailedImport(result.sessionId, 'compatibility', deleteImportedSession)
         return {
+          failure,
           success: false,
           error: error instanceof Error ? error.message : String(error),
           diagnostics: result.diagnostics,
@@ -721,8 +725,7 @@ export async function pushImport(sessionId: string, payload: PushImportPayload):
           kind: 'desktop',
         })
       } catch (error) {
-        if (outcome.result.created) deleteImportedSession(sessionId)
-        throw error
+        return failPushCompatibility(outcome.result, error, deleteImportedSession)
       }
       return outcome
     })

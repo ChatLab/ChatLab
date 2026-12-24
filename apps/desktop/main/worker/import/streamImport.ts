@@ -61,6 +61,7 @@ function buildStreamImportDeps(
   onProgress?: ImportProgressCallback
 ): StreamImportDeps {
   return {
+    getDbPath,
     openDatabase(sessionId: string) {
       const db = createDatabaseWithoutIndexes(sessionId)
       return new BetterSqliteAdapter(db)
@@ -68,12 +69,7 @@ function buildStreamImportDeps(
     deleteDatabase(sessionId: string) {
       const dbPath = getDbPath(sessionId)
       for (const suffix of ['', '-wal', '-shm']) {
-        try {
-          const p = dbPath + suffix
-          if (fs.existsSync(p)) fs.unlinkSync(p)
-        } catch {
-          /* ignore */
-        }
+        fs.rmSync(dbPath + suffix, { force: true })
       }
     },
     onProgress: onProgress ?? ((progress) => sendProgress(requestId, progress)),

@@ -34,6 +34,8 @@ import {
   type StreamParseCallbacks,
 } from '@openchatlab/parser'
 import { normalizeSystemMemberName, shouldPreserveFallbackMultiplicity, SYSTEM_MEMBER_NAME } from './file-import-policy'
+import { appLogger } from '../logging/app-logger'
+import type { ImportWriteFailure } from './write-failure'
 import type { ImportProgressCallback } from './streaming-importer'
 
 // ==================== Public interfaces ====================
@@ -70,6 +72,7 @@ interface ErrorSample {
 }
 
 export interface IncrementalImportResult {
+  failure?: ImportWriteFailure
   success: boolean
   newMessageCount: number
   error?: string
@@ -571,6 +574,8 @@ export async function incrementalImport(
     return { success: false, newMessageCount: 0, error: 'error.session_not_found' }
   }
 
+  let committed: IncrementalImportResult | undefined
+  let closed = false
   const metaUpdateMode = options?.metaUpdateMode ?? 'patch'
   const memberUpdateMode = options?.memberUpdateMode ?? 'upsert'
 
@@ -746,6 +751,23 @@ export async function incrementalImport(
 
     resolver.finish(writeMessage, db)
     db.exec('COMMIT')
+    committed = {
+      success: true,
+      newMessageCount,
+      batch: {
+        receivedCount: processedCount,
+        writtenCount: newMessageCount,
+        duplicateCount,
+        errorCount,
+        errorReasonCounts,
+        errorSample: errorSamples,
+      },
+      updates: {
+        metaUpdated,
+        membersAdded,
+        membersUpdated,
+      },
+    }
 
     if (!metaUpdated) {
       db.prepare('UPDATE meta SET imported_at = ?').run(Math.floor(Date.now() / 1000))
@@ -788,7 +810,14 @@ export async function incrementalImport(
       /* non-fatal */
     }
 
+    committed.session = {
+      totalCount: sessionStats.totalCount,
+      memberCount: memberCountRow.count,
+      firstTimestamp: sessionStats.firstTimestamp,
+      lastTimestamp: sessionStats.lastTimestamp,
+    }
     db.close()
+    closed = true
 
     deps.onProgress({
       stage: 'done',
@@ -799,38 +828,30 @@ export async function incrementalImport(
       message: `Import complete, added ${newMessageCount} messages`,
     })
 
-    return {
-      success: true,
-      newMessageCount,
-      batch: {
-        receivedCount: processedCount,
-        writtenCount: newMessageCount,
-        duplicateCount,
-        errorCount,
-        errorReasonCounts,
-        errorSample: errorSamples,
-      },
-      session: {
-        totalCount: sessionStats.totalCount,
-        memberCount: memberCountRow.count,
-        firstTimestamp: sessionStats.firstTimestamp,
-        lastTimestamp: sessionStats.lastTimestamp,
-      },
-      updates: {
-        metaUpdated,
-        membersAdded,
-        membersUpdated,
-      },
-    }
+    return committed
   } catch (error) {
-    try {
-      db.exec('ROLLBACK')
-    } catch {
-      /* ignore */
+    if (!committed) {
+      try {
+        db.exec('ROLLBACK')
+      } catch {
+        // The failure can also occur before BEGIN.
+      }
     }
-    db.close()
-
-    console.error('[IncrementalImport] Error:', error)
+    if (!closed) {
+      try {
+        db.close()
+      } catch (closeError) {
+        appLogger.warn('import', 'Failed to close the incremental import database', closeError)
+      }
+    }
+    appLogger.error('import', committed ? 'Incremental import failed after commit' : 'Incremental import failed', error)
+    if (committed)
+      return {
+        ...committed,
+        success: false,
+        error: String(error),
+        failure: { sessionId, stage: 'finalize', state: 'committed' },
+      }
     return { success: false, newMessageCount: 0, error: String(error) }
   }
 }
