@@ -2,9 +2,9 @@ import { app, BrowserWindow, protocol, dialog } from 'electron'
 import { join } from 'path'
 import { optimizer, platform } from '@electron-toolkit/utils'
 import { checkUpdate } from './update/manager'
-import mainIpcMain, { cleanup } from './ipc'
-import { startInternalServer, stopInternalServer, registerInternalApiIpc } from './internal-api/server'
-import { getConnectors, getDataSourceManager, getPullEngine, stopConnectorSync } from './ipc/api'
+import mainIpcMain from './ipc'
+import { registerInternalApiIpc } from './internal-api/server'
+import { createDesktopRuntime, type DesktopRuntime } from './app/runtime'
 import { getPathProvider } from './paths/provider'
 import { initAnalytics } from './analytics'
 import { logger } from './logger'
@@ -81,9 +81,10 @@ class MainProcess {
       console.log('[Main] App is ready')
       if (process.platform === 'win32') app.setAppUserModelId(app.getName())
 
+      let runtime: DesktopRuntime
       try {
-        await startInternalServer(getPathProvider(), { getConnectors, getDataSourceManager, getPullEngine })
-        registerInternalApiIpc()
+        runtime = await createDesktopRuntime(getPathProvider())
+        registerInternalApiIpc(runtime.endpoint)
         console.log('[Main] Internal API Server ready')
       } catch (error) {
         console.error('[Main] Internal API Server failed to start:', error)
@@ -104,7 +105,13 @@ class MainProcess {
       if (this.mainWindow) {
         checkUpdate(this.mainWindow)
         console.log('[Main] Registering IPC handlers...')
-        mainIpcMain(this.mainWindow)
+        mainIpcMain(this.mainWindow, runtime.api)
+        void runtime
+          .startBackground()
+          .then((error) => {
+            if (error) this.mainWindow?.webContents.send('api:startupError', { error })
+          })
+          .catch((error) => logger.error('Failed to start background services', error))
         console.log('[Main] IPC handlers registered')
 
         // 初始化应用锁（在 IPC 注册之后）
@@ -148,16 +155,22 @@ class MainProcess {
         markAppQuitting()
       })
 
+      let stopped = false
       app.on('will-quit', (event) => {
-        const stopped = stopConnectorSync()
-        if (stopped) {
+        if (!stopped) {
           event.preventDefault()
-          void stopped.then(() => app.quit())
+          void runtime
+            .close()
+            .catch((error) => logger.error('Failed to stop runtime', error))
+            .then(() => {
+              if (!stopped) {
+                stopped = true
+                app.quit()
+              }
+            })
           return
         }
         destroyWindowsTray()
-        stopInternalServer().catch(() => {})
-        cleanup()
         cleanupLockManager()
       })
     })

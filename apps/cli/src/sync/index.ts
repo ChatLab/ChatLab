@@ -14,7 +14,7 @@ import {
   ownerProfileService,
 } from '@openchatlab/node-runtime'
 import type { PathProvider } from '@openchatlab/core'
-import { DataSourceManager, PullEngine, initScheduler, stopAllTimers, reloadTimer, stopTimer } from '@openchatlab/sync'
+import { DataSourceManager, PullEngine, createScheduler } from '@openchatlab/sync'
 import type { SyncLogger } from '@openchatlab/sync'
 import { registerAutomationRoutes } from '@openchatlab/http-routes'
 import type { AutomationRouteContext } from '@openchatlab/http-routes'
@@ -31,7 +31,7 @@ const syncLogger: SyncLogger = {
   error: (msg, err) => appLogger.error('sync', msg, err),
 }
 
-let dsManager: DataSourceManager | null = null
+let scheduler: ReturnType<typeof createScheduler> | undefined
 let pullEngine: PullEngine | null = null
 
 export function initSync(
@@ -44,7 +44,7 @@ export function initSync(
 ): PullEngine {
   const settingsDir = pathProvider.getSettingsDir()
 
-  dsManager = new DataSourceManager(settingsDir, syncLogger)
+  const dsManager = new DataSourceManager(settingsDir, syncLogger)
 
   const fetcher = new NodeFetcher()
   const importer = new DirectImporter(dbManager, syncLogger)
@@ -75,6 +75,7 @@ export function initSync(
   })
 
   pullEngine = engine
+  scheduler = createScheduler({ dsManager, pullEngine: engine, logger: syncLogger })
   registerAutomationRoutes(server, {
     sessionAdapter,
     pathProvider,
@@ -86,22 +87,18 @@ export function initSync(
       dsManager,
       pullEngine,
       serverInfo,
-      reloadTimer,
-      stopTimer,
+      reloadTimer: scheduler.reloadTimer,
+      stopTimer: scheduler.stopTimer,
     },
   })
 
-  initScheduler({
-    dsManager,
-    pullEngine,
-    logger: syncLogger,
-  })
+  scheduler.start()
   return engine
 }
 
 export async function cleanupSync(): Promise<void> {
-  stopAllTimers()
+  scheduler?.stopAllTimers()
   await pullEngine?.stopConnectorPulls()
-  dsManager = null
+  scheduler = undefined
   pullEngine = null
 }
