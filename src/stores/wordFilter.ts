@@ -47,11 +47,9 @@ export const useWordFilterStore = defineStore(
       if (defaultSchemeId.value === id) {
         defaultSchemeId.value = null
       }
-      for (const [sessionId, schemeId] of Object.entries(sessionSchemeOverrides.value)) {
-        if (schemeId === id) {
-          delete sessionSchemeOverrides.value[sessionId]
-        }
-      }
+      sessionSchemeOverrides.value = Object.fromEntries(
+        Object.entries(sessionSchemeOverrides.value).filter(([, schemeId]) => schemeId !== id)
+      )
     }
 
     function setDefaultScheme(id: string | null) {
@@ -70,10 +68,12 @@ export const useWordFilterStore = defineStore(
      * 获取某个会话生效的方案 ID：会话显式覆盖 > 全局默认 > null
      */
     function getActiveSchemeId(sessionId: string): string | null {
-      if (sessionId in sessionSchemeOverrides.value) {
-        return sessionSchemeOverrides.value[sessionId]
-      }
-      return defaultSchemeId.value
+      const override = sessionSchemeOverrides.value[sessionId]
+      if (override === null) return null
+      if (override && getSchemeById(override)) return override
+      // Older saves may still reference a deleted scheme. Only use a known, loaded default.
+      const fallback = defaultSchemeId.value
+      return fallback && getSchemeById(fallback) ? fallback : null
     }
 
     /**
