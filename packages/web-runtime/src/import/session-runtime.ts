@@ -13,6 +13,7 @@ import {
   getGroupRelationshipGalaxy as queryGroupRelationshipGalaxy,
   getAvailableYears as queryAvailableYears,
   getDailyOverview,
+  getPrivateAchievements,
   getReportMessages,
   getHourlyActivity as queryHourlyActivity,
   getLongMessageCount as queryLongMessageCount,
@@ -280,12 +281,18 @@ export class BrowserSessionRuntime {
           options.onProgress?.({ stage: 'saving', progress: 0.6, messagesProcessed: 0 })
           const stats = await this.database.withDatabase(filename, CHAT_DB_TABLES, (db) => {
             const result = writeParseResultToDb(db, parsed.meta, members, messages)
+            // Optional marker in this new browser session only. Existing imports remain readable.
+            const skippedCount = result.skippedCount + skippedInvalidTimestampCount
+            if (parsed.meta.type === 'private' && skippedCount > 0) {
+              db.exec('CREATE TABLE browser_import_gaps (skipped INTEGER NOT NULL)')
+              db.prepare('INSERT INTO browser_import_gaps (skipped) VALUES (?)').run(skippedCount)
+            }
             db.exec(CHAT_DB_INDEXES)
             generateSessionIndex(db, normalizeSessionGapThreshold(options.sessionGapThreshold))
             return {
               ...result,
               memberCount,
-              skippedCount: result.skippedCount + skippedInvalidTimestampCount,
+              skippedCount,
             }
           })
           options.checkCancelled?.()
@@ -317,6 +324,7 @@ export class BrowserSessionRuntime {
     if (!session) return false
     await this.database.deleteDatabase(sessionDatabaseFilename(id))
     await this.catalog.deleteRow(id)
+    if (this.achievementCache?.id === id) this.achievementCache = undefined
     return true
   }
 
@@ -346,6 +354,44 @@ export class BrowserSessionRuntime {
     return this.database.withDatabase(sessionDatabaseFilename(id), CHAT_DB_TABLES, (db) => getDailyOverview(db, filter))
   }
 
+  private achievementCache?: { id: string; key: string; result: import('@openchatlab/core').AchievementResult }
+
+  async getPrivateAchievements(id: string, year?: number, check?: () => void) {
+    validateSessionId(id)
+    const session = await this.catalog.get(id)
+    if (!session || session.type !== 'private')
+      throw new WebRuntimeError('SESSION_NOT_FOUND', 'Private session required')
+    const format = session.formatId
+    const telegram = format === PARSER_FORMAT_IDS.TELEGRAM_NATIVE || format === PARSER_FORMAT_IDS.TELEGRAM_NATIVE_SINGLE
+    const key = JSON.stringify([
+      id,
+      session.importedAt,
+      session.messageCount,
+      session.lastMessageTs,
+      year,
+      new Date().toDateString(),
+      Intl.DateTimeFormat().resolvedOptions().timeZone,
+    ])
+    check?.()
+    if (this.achievementCache?.key === key) return this.achievementCache.result
+    const result = await this.withSessionDatabase(id, (db) =>
+      getPrivateAchievements(
+        db,
+        {
+          gaps: !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='browser_import_gaps'").get(),
+          seconds: telegram,
+          telegram,
+          whatsapp: format === PARSER_FORMAT_IDS.WHATSAPP_NATIVE,
+          events: CHATLAB_FORMATS.has(format),
+        },
+        year,
+        check
+      )
+    )
+    check?.()
+    if (!result.incomplete) this.achievementCache = { id, key, result }
+    return result
+  }
   async getReportMessages(id: string, range: { startTs: number; endTs: number }) {
     return this.withSessionDatabase(id, (db) => getReportMessages(db, range))
   }

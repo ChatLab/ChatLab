@@ -252,6 +252,9 @@ class FakeSessionRuntime implements WorkerSessionRuntime {
     return [{ year: 2024, messageCount: 2 }]
   }
 
+  async getPrivateAchievements() {
+    return { members: [], awards: [], incomplete: false }
+  }
   async getReportMessages() {
     return []
   }
@@ -817,6 +820,7 @@ describe('WebRuntimeWorkerController', () => {
     )
     const requests = [
       { id: 'monthly', type: 'analysis.monthly', payload: { sessionId: 'session-one' } },
+      { id: 'achievement', type: 'analysis.privateAchievements', payload: { sessionId: 'session-one', year: 2024 } },
       { id: 'yearly', type: 'analysis.yearly', payload: { sessionId: 'session-one' } },
       {
         id: 'recap',

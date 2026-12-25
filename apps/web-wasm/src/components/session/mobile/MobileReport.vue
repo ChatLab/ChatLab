@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, toRef, watch } from 'vue'
+import { defineAsyncComponent, computed, ref, toRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { usePreferredReducedMotion } from '@vueuse/core'
 import dayjs from 'dayjs'
@@ -28,7 +28,29 @@ const opening = computed(() => playing.value && motion.value !== 'reduce')
 const replayId = ref(0)
 const story = ref<HTMLElement>()
 const saving = ref(false)
-const scenes = ['cover', 'overview', 'rhythm', 'topics', 'peak', 'summary']
+const AchievementCollection = defineAsyncComponent(() => import('../achievements/AchievementCollection.vue'))
+const emit = defineEmits<{ reveal: [] }>()
+const ready = ref(false)
+const advancing = ref(false)
+const scenes = computed(() => [
+  'cover',
+  'overview',
+  'rhythm',
+  'topics',
+  'peak',
+  ...(isPrivate.value ? ['achievements'] : []),
+  'summary',
+])
+function startAdvance() {
+  advancing.value = ready.value && scenes.value[page.value] === 'achievements' && !document.hidden
+}
+function complete() {
+  if (ready.value && props.visible && !document.hidden && scenes.value[page.value] === 'achievements') emit('reveal')
+}
+watch([year, () => props.visible, opening], () => {
+  ready.value = false
+  advancing.value = false
+})
 const isPrivate = computed(() => props.session.type === 'private')
 const rightSpeakerId = computed(() => props.session.ownerId || report.value?.mostActiveMemberId)
 const format = (value: number) => value.toLocaleString(locale.value)
@@ -64,10 +86,20 @@ function onScroll() {
   const el = story.value
   if (!el) return
   const middle = el.scrollTop + el.clientHeight / 2
-  page.value = Math.max(
+  const next = Math.max(
     0,
     Array.from(el.children).filter((section) => (section as HTMLElement).offsetTop <= middle).length - 1
   )
+  if (next !== page.value) {
+    if (advancing.value && next === page.value + 1) complete()
+    ready.value = false
+    advancing.value = false
+    page.value = next
+  }
+}
+function advance(index: number) {
+  complete()
+  goTo(index + 1)
 }
 function goTo(index: number) {
   const el = story.value
@@ -123,6 +155,9 @@ async function savePoster() {
       class="story"
       :aria-label="t('browser.report.title')"
       @scroll.passive="onScroll"
+      @touchstart.passive="startAdvance"
+      @wheel.passive="startAdvance"
+      @keydown="startAdvance"
     >
       <section
         v-for="(scene, index) in opening ? ['cover'] : scenes"
@@ -303,6 +338,15 @@ async function savePoster() {
           </div>
         </template>
 
+        <template v-else-if="scene === 'achievements'">
+          <AchievementCollection
+            v-if="page === index"
+            :key="report.year"
+            :session-id="session.id"
+            :year="report.year"
+            @ready="ready = true"
+          />
+        </template>
         <template v-else>
           <div class="poster">
             <div class="brand">
@@ -345,8 +389,9 @@ async function savePoster() {
             </button>
           </div>
         </template>
-        <button v-if="index > 0 && index < scenes.length - 1" type="button" class="next" @click="goTo(index + 1)">
-          <span>{{ index }} / {{ scenes.length - 1 }}</span>
+        <button v-if="index > 0 && index < scenes.length - 1" type="button" class="next" @click="advance(index)">
+          <span v-if="scene === 'achievements' && ready">{{ t('browser.achievements.done') }}</span>
+          <span v-else>{{ index }} / {{ scenes.length - 1 }}</span>
           <UIcon name="i-heroicons-chevron-down" class="size-4" />
         </button>
       </section>

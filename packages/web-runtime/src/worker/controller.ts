@@ -37,6 +37,7 @@ export type WorkerSessionRuntime = Pick<
   | 'renameSession'
   | 'getHourlyActivity'
   | 'getDailyActivity'
+  | 'getPrivateAchievements'
   | 'getReportMessages'
   | 'getWeekdayActivity'
   | 'getTimeDistribution'
@@ -282,6 +283,16 @@ export class WebRuntimeWorkerController {
           message: 'Browser daily activity query completed',
           data: { sessionId: request.payload.sessionId, durationMs: Math.round(performance.now() - startedAt) },
         })
+        return result
+      }
+      case 'analysis.privateAchievements': {
+        const startedAt = this.startAnalysisQuery()
+        const result = await this.sessionRuntime.getPrivateAchievements(
+          request.payload.sessionId,
+          request.payload.year,
+          () => this.throwIfCancelled(request.id)
+        )
+        this.emitAnalysisQueryCompleted(request, startedAt)
         return result
       }
       case 'analysis.reportMessages': {

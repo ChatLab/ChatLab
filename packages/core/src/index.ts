@@ -436,3 +436,5 @@ export {
   runMigrations,
 } from './schema'
 export type { Migration } from './schema'
+
+export { getPrivateAchievements, type Achievement, type AchievementResult } from './query/achievements'

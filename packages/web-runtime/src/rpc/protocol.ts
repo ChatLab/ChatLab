@@ -108,6 +108,10 @@ export interface WebRuntimeTaskMap {
     payload: { sessionId: string; filter?: BrowserTimeFilter }
     result: DailyOverview[]
   }
+  'analysis.privateAchievements': {
+    payload: { sessionId: string; year?: number }
+    result: import('@openchatlab/core').AchievementResult
+  }
   'analysis.reportMessages': {
     payload: { sessionId: string; range: { startTs: number; endTs: number } }
     result: ReturnType<typeof getReportMessages>
@@ -306,6 +310,7 @@ const WEB_RUNTIME_TASK_TYPES: Record<WebRuntimeTaskType, true> = {
   'session.rename': true,
   'analysis.hourly': true,
   'analysis.daily': true,
+  'analysis.privateAchievements': true,
   'analysis.reportMessages': true,
   'analysis.weekday': true,
   'analysis.timeDistribution': true,

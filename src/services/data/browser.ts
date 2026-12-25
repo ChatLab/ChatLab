@@ -84,7 +84,14 @@ export class BrowserDataAdapter implements BrowserSessionDataAdapter {
   }
 
   async deleteSession(sessionId: string): Promise<boolean> {
-    return (await this.rpc.request('session.delete', { sessionId })).deleted
+    const deleted = (await this.rpc.request('session.delete', { sessionId })).deleted
+    if (deleted && typeof window !== 'undefined')
+      try {
+        localStorage.removeItem('chatlab:achievements:' + sessionId)
+      } catch {
+        /* Storage may be disabled. */
+      }
+    return deleted
   }
 
   async renameSession(sessionId: string, newName: string): Promise<boolean> {
