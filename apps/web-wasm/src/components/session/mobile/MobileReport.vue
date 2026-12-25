@@ -21,6 +21,11 @@ const { years, report, loading, failed, stage, retry } = useAnnualReport(
   year,
   toRef(props, 'visible')
 )
+const closingLine = computed(() => {
+  const today = dayjs()
+  if (report.value && report.value.year < today.year()) return t('browser.report.yearEnded')
+  return today.month() === 11 ? t('browser.report.yearEnding') : t('browser.report.yearSoFar')
+})
 const words = computed(() => report.value?.words ?? [])
 const toast = useToast()
 const motion = usePreferredReducedMotion()
@@ -132,6 +137,7 @@ async function savePoster() {
       >
         <ReportOpening
           v-if="scene === 'cover'"
+          :key="motion"
           v-slot="{ joined }"
           :autoplay="opening"
           :session-id="session.id"
@@ -140,7 +146,7 @@ async function savePoster() {
           :range="report.timeFilter"
           @finish="playing = false"
         >
-          <div class="front" :class="{ joined }">
+          <div class="front" :class="{ joined }" :inert="opening">
             <div v-if="!joined" class="emblem" aria-hidden="true">
               <div class="note">
                 <i v-for="height in [10, 22, 13, 31, 21, 12, 18, 8]" :key="height" :style="{ height: height + '%' }" />
@@ -153,8 +159,10 @@ async function savePoster() {
               </svg>
             </div>
             <h1>
+              <span v-if="joined" class="lead" aria-hidden="true">{{ t('browser.report.chatting') }}</span>
               <span class="year">{{ report.year }}</span>
-              {{ t('browser.report.cover') }}
+              <span v-if="joined" class="closing" aria-hidden="true">{{ closingLine }}</span>
+              <span class="cover-title">{{ t('browser.report.cover') }}</span>
             </h1>
             <div class="dates">
               {{ dates }}
@@ -555,19 +563,56 @@ h2 {
   gap: 12px;
   margin-top: calc(15 * var(--u));
 }
+.cover:not(.active) {
+  --drift-state: paused;
+}
 .front.joined {
+  position: relative;
   width: min(88%, 420px);
-  margin: clamp(24px, 5.5cqh, 60px) auto 0;
+  --pop: 0.5s cubic-bezier(0.32, 1.35, 0.6, 1) backwards;
+  --leave: 0.38s calc(var(--cover-delay) + 2.4s) ease-in-out forwards;
+}
+.joined h1 {
+  position: relative;
+  width: 100%;
+}
+.lead,
+.closing {
+  position: absolute;
+  inset-inline: 0;
+  font-size: 0.95em;
+}
+.lead {
+  top: 0;
+  --drop: calc(24 * var(--u));
+  animation:
+    cover-pop var(--pop) var(--cover-delay),
+    lift 0.52s calc(var(--cover-delay) + 0.31s) ease-in-out backwards,
+    leave var(--leave);
 }
 .joined .year {
-  font-size: calc(22 * var(--u));
-  margin-bottom: calc(1.5 * var(--u));
+  --drop: calc(17 * var(--u));
+  --rise: calc(10 * var(--u));
+  animation:
+    cover-pop var(--pop) calc(var(--cover-delay) + 0.58s),
+    lift 0.83s calc(var(--cover-delay) + 2.42s) ease-in-out backwards;
+}
+.closing {
+  top: calc(47 * var(--u));
+  animation:
+    cover-pop var(--pop) calc(var(--cover-delay) + 1s),
+    leave var(--leave);
+}
+.joined .cover-title {
+  display: block;
+  animation: cover-pop var(--pop) calc(var(--cover-delay) + 2.77s);
 }
 .joined .dates {
-  margin-top: 0;
+  animation: cover-pop var(--pop) calc(var(--cover-delay) + 2.94s);
 }
 .joined .actions {
-  margin-top: calc(7 * var(--u));
+  margin-top: calc(12 * var(--u));
+  animation: cover-pop var(--pop) calc(var(--cover-delay) + 3.23s);
 }
 .primary,
 .next,
@@ -895,18 +940,6 @@ dd {
   }
 }
 @container (height < 450px) {
-  .front.joined {
-    margin-top: 16px;
-  }
-  .joined h1 {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-  }
-  .joined .year {
-    font-size: calc(18 * var(--u));
-    margin-bottom: 0;
-  }
   .joined .actions {
     margin-top: 4px;
   }
@@ -923,12 +956,6 @@ dd {
   .active .front:not(.joined) > *,
   .active .poster {
     animation: reveal 0.65s ease-out backwards;
-  }
-  .front.joined {
-    animation: fade-in 0.75s ease-out backwards;
-  }
-  .front.joined .actions {
-    animation: fade-in 0.5s 0.3s ease-out backwards;
   }
   .active .front:not(.joined) h1 {
     animation-delay: 0.2s;
@@ -962,9 +989,29 @@ dd {
     animation-delay: 0.26s;
   }
 }
-@keyframes fade-in {
+@keyframes cover-pop {
   from {
+    visibility: hidden;
     opacity: 0;
+    transform: translateY(var(--rise, 19px)) scale(0.9);
+  }
+  20% {
+    opacity: 0.18;
+  }
+  65% {
+    opacity: 1;
+  }
+}
+@keyframes lift {
+  from {
+    translate: 0 var(--drop);
+  }
+}
+@keyframes leave {
+  to {
+    opacity: 0;
+    visibility: hidden;
+    transform: translateY(-18px);
   }
 }
 @keyframes reveal {

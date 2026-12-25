@@ -58,126 +58,249 @@ function monthHighlight(month: (typeof activeMonths)[number]) {
   )
 }
 
-const joined = ref(false)
+const coverDelay = ref<string>()
 const opening = ref<HTMLElement>()
 const viewport = ref<HTMLElement>()
-const stack = ref<HTMLElement>()
 const track = ref<HTMLElement>()
+const stream = ref<HTMLElement>()
+const skipButton = ref<HTMLButtonElement>()
+// Signed widths alternate speakers without replaying any chat text in the loop.
+const bubbles = [
+  195, -224, 106, 160, -88, 247, -159, -180, 122, -224, -92, 160, -240, 132, 198, -120, 232, -122, 80, -194, 152, 101,
+  -246, 164,
+]
 const controller = new AbortController()
-let scroll: Animation | undefined
 
-function skip() {
+function stop() {
   controller.abort()
-  scroll?.cancel()
-  excerpts.value = undefined
-  emit('finish')
+  opening.value?.getAnimations({ subtree: true }).forEach((animation) => animation.cancel())
 }
 
-async function revealCover() {
-  const reel = track.value
-  if (!reel || !excerpts.value?.length) return skip()
-
-  // Keep the last bubble anchored while the cover joins the conversation below it.
-  const bottom = reel.getBoundingClientRect().bottom
-  scroll?.cancel()
-  // Keep the visible tail plus a few rows above the mask for viewport changes.
-  excerpts.value = excerpts.value.slice(-16)
-  joined.value = true
+function skip() {
+  stop()
+  coverDelay.value = undefined
+  excerpts.value = undefined
   emit('finish')
-  await nextTick()
-  if (!stack.value) return
-  const shift = bottom - reel.getBoundingClientRect().bottom
-  stack.value.animate([{ transform: `translateY(${shift}px)` }, { transform: 'none' }], {
-    duration: 1100,
-    easing: 'cubic-bezier(.32,0,.18,1)',
-  })
 }
 
 function play() {
   const reel = track.value
   const windowEl = viewport.value
-  if (!reel || !windowEl || !opening.value) return
+  const belt = stream.value
+  if (!reel || !windowEl || !belt || !opening.value || !skipButton.value) return
 
+  // Use the yearly cadence as a baseline for the opening.
+  const weights = Array.from({ length: 100 }, (_, i) => {
+    if (i < 2) return 80
+    if (i >= 40) return 1
+    return 80 * (1 / 80) ** ((i - 2) / (40 - 2))
+  })
+  const unit = 12000 / weights.reduce((sum, weight) => sum + weight, 0)
+  const firstGaps = [1000, 900, 850, 800]
+  const intervals = weights.map((_, i) => {
+    if (i < firstGaps.length) return firstGaps[i]
+    // Build up speed gradually before the time-based ramp takes over.
+    const rate = 1000 / firstGaps[3] + (i - 3) * 0.23
+    return 1000 / rate
+  })
+  const popCount = 26
+  const handoff = 6
+  const rampAfter = 15
+  const rampDuration = 3400
   const height = windowEl.clientHeight
-  const y = Math.max(height * 0.24, (height - reel.offsetHeight) / 2)
-  const distance = reel.offsetHeight + 2 * y - height
-  const strength = Math.min(1, distance / (height * 3))
+  const inset = Math.max(24, (height - reel.offsetHeight) / 2)
+  const distance = reel.offsetHeight + inset + Math.max(height * 0.24, inset) - height
+  const rows = Array.from(reel.children).slice(0, intervals.length) as HTMLElement[]
   const blank = 500
-  const lead = blank + (reel.childElementCount ? 1850 + (1 - strength) * 1100 : 0)
-  const acceleration = 8600 * strength
-  const braking = 4700 * strength
-  // Overlap the speed ramps so each month stays readable without slowing the chat behind it.
+  let intro = blank
+  const arrivals = rows.map((row, i) => {
+    // Keep the yearly timing budget separate from the speed of each incoming bubble.
+    if (i > 0) intro += Math.min(intervals[i], weights[i] * unit)
+    const push = Math.max(0, row.offsetTop + row.offsetHeight + 2 * inset - height)
+    return { row, time: intro, push }
+  })
+  if (rows.length && rows.length < intervals.length) intro += blank
+
+  const braking = 4700 * Math.min(1, distance / (height * 3))
   const change = 200
-  const show = Math.max(change / 2, acceleration * 0.75)
   const tail = Math.max(change / 2, braking * 0.6)
   const monthTime = activeMonths.some((month) => month.topics.length) ? 1400 : 900
-  const duration = Math.max(acceleration + 900 + braking, show + activeMonths.length * monthTime + tail)
-  const hide = duration - tail
-  const cruise = duration - acceleration - braking
+  const duration = Math.max(900 + braking, change / 2 + activeMonths.length * monthTime + tail)
+  // Speed up the calendar alone, keeping the opening reel and each transition unchanged.
+  const monthSpan = (duration - tail - change / 2) / 1.3
+  const hide = monthSpan + change / 2
 
-  // Follow the first 18 bubbles until the newest one sits just above the lower edge.
-  // Measure the actual rows so wrapped text gets the same time on screen as short replies.
-  const anchor = reel.children[Math.min(18, reel.childElementCount) - 1] as HTMLElement | undefined
-  const follow = acceleration * 0.6
-  const target = anchor ? Math.max(0, y + anchor.offsetTop + anchor.offsetHeight - height * 0.8) : 0
+  // Average neighboring stops to keep wrapped replies on the same rhythm.
+  const pops = arrivals.slice(0, popCount + handoff).map(({ row, time, push }, i) => ({
+    row,
+    time,
+    push: arrivals[i - 1]?.push && arrivals[i + 1] ? (arrivals[i - 1].push + push + arrivals[i + 1].push) / 3 : push,
+  }))
+  const position = (offset: number) => 'translate3d(0,' + (inset - offset) + 'px,0)'
+  const frames: Keyframe[] = [{ transform: position(0) }]
+  const stride = pops.length > 1 ? pops[pops.length - 1].row.offsetTop / (pops.length - 1) : height
+  let travelAfterIntro = duration - braking / 2
+  if (pops.length >= popCount) {
+    // The blur begins 300ms before the first month.
+    intro = pops[rampAfter - 1].time + rampDuration + 300
+    // A sparse year can have many months but few rows. Leave enough time
+    // for the last full bounce before the calendar obscures the reel.
+    const rowsLeft = (distance - pops[popCount - 1].push) / stride
+    travelAfterIntro = Math.min(travelAfterIntro, rowsLeft * intervals[popCount - 1] - 300)
+  }
 
-  // The first curve exits at 2.5x its mean speed. Blend into the cruise at matching
-  // speeds on both ends, reserving enough distance to brake even on short conversations.
-  const halfRamp = (acceleration - follow) / 2
-  const slowTime = follow / 2.5 + halfRamp
-  const fastTime = halfRamp + cruise + braking / 2
-  const initialSpeed = follow ? Math.min((target * 2.5) / follow, distance / (slowTime + fastTime)) : 0
-  const speed = (distance - initialSpeed * slowTime) / fastTime
-  const blend = speed ? (0.8 * initialSpeed) / (initialSpeed + speed) : 0
-  const position = (offset: number) => 'translate3d(0,' + (y - offset) + 'px,0)'
-  scroll = reel.animate(
-    [
-      { transform: position(0), easing: 'cubic-bezier(.37,0,.76,.4)' },
-      {
-        transform: position((initialSpeed * follow) / 2.5),
-        offset: follow / duration,
-        easing: `cubic-bezier(.4,${blend},.6,${0.2 + blend})`,
-      },
-      { transform: position(distance - speed * (cruise + braking / 2)), offset: acceleration / duration },
-      {
-        transform: position(distance - (speed * braking) / 2),
-        offset: 1 - braking / duration,
-        easing: 'cubic-bezier(.25,.5,.5,1)',
-      },
-      { transform: position(distance) },
-    ],
-    { duration, delay: lead, endDelay: reel.childElementCount ? 1150 : 0, fill: 'both' }
-  )
-  scroll.onfinish = revealCover
+  // Preserve the opening cadence calculated from the full reel, then hand off
+  // to the decorative stream as soon as the first month comes into focus.
+  const travelTime = intro + travelAfterIntro
+  const total = intro + change + 300
+  const riseFactor = 0.85
 
-  // Pace the bubbles up to the first month, leaving the first reply 860 ms after the first line.
-  const arrivalWindow = 3700 + 4500 * strength
-  const decay = 1 - 860 / arrivalWindow
-  for (let i = 0; i < Math.min(32, reel.childElementCount); i++) {
-    const delay = blank + arrivalWindow * (1 - decay ** i)
-    reel.children[i].animate(
+  // Sparse chats have less distance to scroll. Match the last few gaps to the first push.
+  const firstPush = pops.findIndex(({ push }) => push > 0)
+  if (firstPush > firstGaps.length) {
+    const start = Math.max(firstGaps.length, firstPush - 3)
+    const step = Math.max(pops[firstPush].push / riseFactor, pops[firstPush + 1] ? stride : 0)
+    const minGap = Math.min(intervals[start - 1], (step * (travelTime - pops[firstPush - 1].time)) / distance)
+    for (let i = start; i < firstPush; i++) {
+      pops[i].time = pops[i - 1].time + Math.max(intervals[i], minGap)
+    }
+  }
+
+  let time = intro
+  let offset = 0
+  let speed = 0
+  let acceleration = 0
+  let nextPop = 0
+
+  // Linear velocity between keyframes keeps the position and speed continuous.
+  function accelerate(end: number, next: number) {
+    const mean = (speed + next) / 2
+    frames.push({
+      transform: position(offset),
+      offset: time / total,
+      easing: `cubic-bezier(.33333,${speed / (3 * mean)},.66667,${1 - next / (3 * mean)})`,
+    })
+    offset += mean * (end - time)
+    time = end
+    speed = next
+  }
+
+  // Only the incoming bubble bounces. Keep the full effect through reply 26.
+  function pop(at: number, velocity: number) {
+    const i = nextPop++
+    const transition = Math.max(0, (i + 1 - popCount) / handoff)
+    const beat = velocity ? stride / velocity : intervals[i]
+    const bounce = Math.max(0, Math.min(1, (i - 3) / 9)) * (1 - transition)
+    pops[i].row.animate(
       [
-        { opacity: 0, transform: 'translateY(18px) scale(.96)' },
+        { opacity: 0, transform: `translateY(20px) scale(${0.95 - 0.2 * bounce})` },
         { opacity: 1, transform: 'none' },
       ],
-      { delay, duration: 100 + 360 * decay ** i, easing: 'ease-out', fill: 'backwards' }
+      {
+        delay: at - (transition ** 2 * beat) / 2,
+        duration: Math.min(300, Math.max(beat * 0.9, 110 * (1 - transition))),
+        easing: 'cubic-bezier(.34,1.56,.64,1)',
+        fill: 'backwards',
+      }
     )
   }
 
+  // Let the opening replies set the cadence until the list is moving.
+  for (const [i, arrival] of pops.entries()) {
+    if (i >= rampAfter && speed) break
+    let at = arrival.time
+    if (arrival.push) {
+      const step = arrival.push - offset
+      if (!speed) time = pops[i - 1]?.time ?? blank
+      // The cadence sets the speed. Wrapped lines take more time to move the
+      // extra distance instead of speeding up and slowing down for a single row.
+      const cadence = (2 * stride) / (intervals[i] + intervals[i + 1])
+      const next = Math.min(cadence, (distance - offset) / (travelTime - time))
+      if (!speed) {
+        // The first ease starts at rest. Its final slope is 1 / 0.85.
+        const rise = step / (riseFactor * next)
+        time = Math.max(time, at - rise)
+        at = time + rise
+        if (at >= intro) break
+        frames.push({ transform: position(0), offset: time / total, easing: 'cubic-bezier(.15,0,.575,.5)' })
+        time = at
+        offset = arrival.push
+        speed = next
+      } else {
+        at = time + (2 * step) / (speed + next)
+        if (at >= intro) break
+        acceleration = (next - speed) / (at - time)
+        accelerate(at, next)
+      }
+    }
+
+    pop(at, speed)
+  }
+
+  // Carry the incoming acceleration into the ramp, capped for short reels.
+  const start = time
+  const initial = speed
+  const ramp = Math.min(rampDuration, intro - start)
+  const remaining = travelTime - start
+  const carry = Math.max(0, Math.min(acceleration * ramp, (distance - offset) / remaining - initial))
+  // The quintic blend averages (initial + cruise) / 2 + carry / 7 over the ramp.
+  const cruise = (distance - offset - ramp * (initial / 2 + carry / 7)) / (remaining - ramp / 2)
+
+  const steps = Math.ceil(ramp / 100)
+  for (let j = 1; j <= steps; j++) {
+    const t = j / steps
+    const end = start + t * ramp
+    const blend = t ** 3 * (10 - 15 * t + 6 * t * t)
+    const incoming = initial + carry * t
+    const next = incoming + (cruise - incoming) * blend
+    const from = time
+    const before = offset
+    const entry = speed
+    accelerate(end, next)
+    // Solve each row's crossing time within this constant-acceleration segment.
+    while (nextPop < pops.length && pops[nextPop].push <= offset) {
+      const step = pops[nextPop].push - before
+      const velocity = Math.sqrt(entry ** 2 + (2 * step * (next - entry)) / (end - from))
+      pop(from + (2 * step) / (entry + velocity), velocity)
+    }
+  }
+
+  // In sparse chats some bubbles only enter the viewport at cruising speed.
+  while (nextPop < pops.length) {
+    const at = time + (pops[nextPop].push - offset) / cruise
+    if (at >= total) break
+    pop(at, cruise)
+  }
+  frames.push(
+    { transform: position(offset), offset: time / total },
+    { transform: position(offset + (total - time) * cruise) }
+  )
+  const scroll = reel.animate(frames, { duration: total, fill: 'both' })
+  scroll.onfinish = () => {
+    excerpts.value = undefined
+  }
+
   const clear = { opacity: 1, filter: 'blur(0px)' }
-  const blurred = { opacity: 0.34, filter: 'blur(4px)' }
   windowEl.animate(
     [
-      { ...clear, easing: 'cubic-bezier(.98,0,.86,0)' },
-      { ...blurred, offset: (show + change) / duration },
-      { ...blurred, offset: (hide - change) / duration, easing: 'cubic-bezier(.19,.76,.45,1)' },
       clear,
+      { ...clear, offset: (intro - 300) / total },
+      { opacity: 0.34, filter: 'blur(4px)', offset: (intro + change) / total },
+      { opacity: 0, filter: 'blur(4px)' },
     ],
-    { duration, delay: lead }
+    { duration: total, fill: 'forwards' }
   )
+  // The same loop runs behind every month and the cover. Only its opacity changes.
+  belt.style.setProperty('--drift-delay', intro + change + 'ms')
+  belt.animate([{ opacity: 0 }, { opacity: 0.34 }], { delay: intro + change, duration: 300, fill: 'both' })
+  belt.animate([{ opacity: 0.34 }, { opacity: 0.23 }], {
+    delay: intro + hide - 210,
+    duration: 1380,
+    fill: 'forwards',
+  })
 
   // Adjacent months travel one row together, so their labels never overlap.
-  const step = (hide - show) / activeMonths.length
+  const step = monthSpan / activeMonths.length
   const length = step + change
   const easing = 'cubic-bezier(.45,0,.25,1)'
   opening.value.querySelectorAll('.month').forEach((element, i) => {
@@ -188,22 +311,31 @@ function play() {
         { opacity: 1, transform: 'none', offset: step / length, easing },
         { opacity: 0, transform: 'translateY(-100%)' },
       ],
-      { delay: lead + show + i * step - change / 2, duration: length }
+      { delay: intro + i * step, duration: length }
     )
   })
+
+  // Queue the cover up front, starting halfway through the last month's exit.
+  coverDelay.value = intro + hide + 'ms'
+  const fade = skipButton.value.animate([{ opacity: 1 }, { opacity: 0 }], {
+    delay: intro + hide + 2420,
+    duration: 400,
+    fill: 'forwards',
+  })
+  fade.onfinish = () => emit('finish')
 }
 
 onMounted(async () => {
   if (!props.autoplay) return
+  if (!activeMonths.length) return skip()
   const { signal } = controller
+  let messages: WebRuntimeTaskResult<'analysis.reportMessages'> = []
   try {
-    const result = await useBrowserRuntimeRpc().request(
+    messages = await useBrowserRuntimeRpc().request(
       'analysis.reportMessages',
       { sessionId: props.sessionId, range: props.range },
       { signal }
     )
-    if (signal.aborted) return
-    excerpts.value = result
   } catch (error) {
     if (signal.aborted) return
     reportRuntimeLog({
@@ -212,81 +344,84 @@ onMounted(async () => {
       message: 'Playing monthly counts without excerpts',
       data: { error },
     })
-    excerpts.value = []
   }
+  if (signal.aborted) return
+  excerpts.value = messages
   await nextTick()
   play()
 })
-onBeforeUnmount(() => {
-  opening.value?.getAnimations({ subtree: true }).forEach((animation) => animation.cancel())
-  controller.abort()
-})
+onBeforeUnmount(stop)
 </script>
 
 <template>
-  <slot v-if="!autoplay && !joined" :joined="false" />
-  <div v-else ref="opening" class="opening" :class="{ settled: joined }">
-    <template v-if="excerpts">
-      <div ref="viewport" class="viewport">
-        <div ref="stack" class="stack">
-          <div ref="track" class="lines">
-            <div
-              v-for="line in excerpts"
-              :key="line.id"
-              class="line"
-              :class="{ right: line.senderPlatformId === rightSpeakerId }"
-            >
-              <small>
-                <span class="truncate">{{ line.senderName }}</span>
-                {{ dates.format(line.timestamp * 1000) }}
-              </small>
-              <div class="bubble">
-                <span class="line-clamp-2">{{ line.content }}</span>
-              </div>
-            </div>
-          </div>
-          <slot v-if="joined" :joined="true" />
-        </div>
-      </div>
-      <div v-if="!joined" class="calendar">
-        <div v-for="month in activeMonths" :key="month.month" class="month">
-          <strong>{{ new Date(2000, month.month).toLocaleDateString(locale, { month: 'short' }) }}</strong>
-          <div v-if="month.topics.length" class="topics">
-            <template v-for="(word, i) in month.topics" :key="word">
-              <span v-if="i" aria-hidden="true">·</span>
-              <b class="truncate">{{ word }}</b>
-            </template>
-          </div>
-          <div class="stats">
-            {{ t('browser.sessions.messages', { count: month.count.toLocaleString(locale) }, month.count) }}
-            <span aria-hidden="true">·</span>
-            {{ t('browser.report.chattedDays', { days: month.activeDays }, month.activeDays) }}
-          </div>
-          <div class="daily" aria-hidden="true">
-            <i
-              v-for="(count, day) in month.daily"
-              :key="day"
-              :class="{ quiet: !count, highlighted: day >= month.from && day <= month.to }"
-              :style="{ height: (count / month.peak) * 100 + '%' }"
-            />
-          </div>
-          <div v-if="!month.topics.length" class="highlight">
-            <UIcon
-              :name="
-                month.activeDays === 1
-                  ? 'i-heroicons-calendar-days-solid'
-                  : month.streak
-                    ? 'i-heroicons-bolt-solid'
-                    : 'i-heroicons-fire-solid'
-              "
-              class="highlight-icon"
-            />
-            {{ monthHighlight(month) }}
+  <slot v-if="!autoplay && !coverDelay" :joined="false" />
+  <div v-else ref="opening" class="opening" :style="{ '--cover-delay': coverDelay }">
+    <div v-if="excerpts" ref="viewport" class="viewport">
+      <div ref="track" class="lines">
+        <div
+          v-for="line in excerpts"
+          :key="line.id"
+          class="line"
+          :class="{ right: line.senderPlatformId === rightSpeakerId }"
+        >
+          <small>
+            <span class="truncate">{{ line.senderName }}</span>
+            {{ dates.format(line.timestamp * 1000) }}
+          </small>
+          <div class="bubble">
+            <span class="line-clamp-2">{{ line.content }}</span>
           </div>
         </div>
       </div>
-    </template>
-    <button v-if="!joined" type="button" class="skip" @click="skip">
+    </div>
+    <div class="stream" aria-hidden="true">
+      <div ref="stream" class="belt">
+        <div v-for="copy in 2" :key="copy">
+          <div v-for="(width, i) in bubbles" :key="i" class="line ghost" :class="{ right: width < 0 }">
+            <div class="bubble" :class="{ long: Math.abs(width) > 230 }" :style="{ width: Math.abs(width) + 'px' }" />
+          </div>
+        </div>
+      </div>
+    </div>
+    <slot v-if="coverDelay" :joined="true" />
+    <div v-if="autoplay" class="calendar">
+      <div v-for="month in activeMonths" :key="month.month" class="month">
+        <strong>{{ new Date(2000, month.month).toLocaleDateString(locale, { month: 'short' }) }}</strong>
+        <div v-if="month.topics.length" class="topics">
+          <template v-for="(word, i) in month.topics" :key="word">
+            <span v-if="i" aria-hidden="true">·</span>
+            <b class="truncate">{{ word }}</b>
+          </template>
+        </div>
+        <div class="stats">
+          {{ t('browser.sessions.messages', { count: month.count.toLocaleString(locale) }, month.count) }}
+          <span aria-hidden="true">·</span>
+          {{ t('browser.report.chattedDays', { days: month.activeDays }, month.activeDays) }}
+        </div>
+        <div class="daily" aria-hidden="true">
+          <i
+            v-for="(count, day) in month.daily"
+            :key="day"
+            :class="{ quiet: !count, highlighted: day >= month.from && day <= month.to }"
+            :style="{ height: (count / month.peak) * 100 + '%' }"
+          />
+        </div>
+        <div v-if="!month.topics.length" class="highlight">
+          <UIcon
+            :name="
+              month.activeDays === 1
+                ? 'i-heroicons-calendar-days-solid'
+                : month.streak
+                  ? 'i-heroicons-bolt-solid'
+                  : 'i-heroicons-fire-solid'
+            "
+            class="highlight-icon"
+          />
+          {{ monthHighlight(month) }}
+        </div>
+      </div>
+    </div>
+    <button v-if="autoplay" ref="skipButton" type="button" class="skip" @click="skip">
       {{ t('browser.report.skip') }}
       <UIcon name="i-heroicons-forward-solid" />
     </button>
@@ -299,25 +434,67 @@ onBeforeUnmount(() => {
   inset: var(--top) 0 0;
   display: grid;
   place-items: center;
-  padding-bottom: var(--bottom);
+  padding-bottom: calc(8 * var(--u) + env(safe-area-inset-bottom));
 }
 .viewport {
   position: absolute;
   inset: 0 0 var(--bottom);
   overflow: clip;
-  mask-image: linear-gradient(transparent, black 9%, black 91%, transparent);
+  mask-image: linear-gradient(transparent, black 24px, black calc(100% - 24px), transparent);
 }
-.settled .viewport {
-  bottom: 0;
-  padding-bottom: var(--bottom);
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  mask-image: linear-gradient(transparent, black 11%);
+.stream {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: clip;
+  mask-image: linear-gradient(transparent, black 10%, black 86%, transparent);
 }
-.settled .stack {
-  flex: none;
-  margin-block: auto;
+.stream::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse 66% 39% at 50% 46%, var(--base), transparent);
+  animation: fade-in 1s ease-out var(--cover-delay) backwards;
+}
+.belt {
+  width: min(88%, 440px);
+  margin: auto;
+  filter: blur(4px);
+  opacity: 0;
+  animation: drift 1192ms linear var(--drift-delay) infinite;
+  animation-play-state: var(--drift-state, running);
+}
+@keyframes drift {
+  to {
+    transform: translateY(-50%);
+  }
+}
+.ghost {
+  padding: 10px 0 12px;
+}
+.ghost::before {
+  content: '';
+  width: 66px;
+  height: 6px;
+  margin: 0 4px 10px;
+  background: var(--muted);
+  opacity: 0.62;
+}
+.ghost .bubble {
+  padding: 18px 16px;
+}
+.ghost .bubble::before,
+.ghost .long::after {
+  content: '';
+  display: block;
+  height: 11px;
+  border-radius: 6px;
+  opacity: 0.58;
+  background: repeating-linear-gradient(90deg, currentColor 0 11px, transparent 11px 14px);
+}
+.ghost .long::after {
+  width: 62%;
+  margin-top: 10px;
 }
 .lines {
   width: min(88%, 440px);
@@ -464,16 +641,11 @@ small span {
   border-radius: 30px;
   font-size: 14px;
   box-shadow: 0 3px 18px var(--shadow);
-  animation: show-skip 0.3s 0.7s ease-out backwards;
+  animation: fade-in 0.3s 0.7s ease-out backwards;
 }
-@keyframes show-skip {
+@keyframes fade-in {
   from {
     opacity: 0;
-  }
-}
-@container (height < 450px) {
-  .settled .viewport {
-    padding-bottom: calc(22px + env(safe-area-inset-bottom));
   }
 }
 @container (height < 600px) {

@@ -57,10 +57,10 @@ export function getReportMessages(db: DatabaseAdapter, { startTs, endTs }: { sta
   let from = startTs
   for (let i = 1; i <= 12 && from <= endTs; i++) {
     const next = new Date(date.getFullYear(), date.getMonth() + i, 1).getTime() / 1000
-    collect(from, Math.min(next - 1, endTs), samples.size ? 21 : 36, 'ASC')
+    collect(from, Math.min(next - 1, endTs), samples.size ? 32 : 54, 'ASC')
     from = next
   }
-  collect(startTs, endTs, 36, 'DESC')
+  collect(startTs, endTs, 54, 'DESC')
   return [...samples.values()].sort((a, b) => a.timestamp - b.timestamp || a.id - b.id)
 }
 
