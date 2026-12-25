@@ -910,6 +910,102 @@ describe('BrowserSessionRuntime', () => {
     database.dispose()
   })
 
+  it('calculates private achievements from full messages across SQL pages and limits recap evidence to its year', async () => {
+    const db = new MemoryWorkspaceDatabase(await sqlite3InitModule())
+    let i = 0
+    const runtime = new BrowserSessionRuntime(db, { createSessionId: () => 'award-' + ++i })
+    const start = new Date(2024, 11, 30, 10).getTime() / 1000
+    const line = (timestamp: number, sender: string, content: string) => ({
+      sender,
+      accountName: sender,
+      timestamp,
+      type: 0,
+      content,
+    })
+    const messages = [
+      ...Array.from({ length: 999 }, (_, i) => line(start + i, i % 2 ? 'B' : 'A', 'hello ' + i)),
+      line(start + 86400, 'A', 'XDDDDDDDDDD'),
+      line(start + 86401, 'B', '秘密'.repeat(501)),
+      line(start + 172800, 'A', 'a'),
+      line(start + 172801, 'B', 'b'),
+    ]
+    async function load(type: string, third = false) {
+      return runtime.importSource(
+        source('test.json', {
+          chatlab: { version: '1', exportedAt: start + 180000 },
+          meta: { name: 'Test', platform: 'wechat', type, ownerId: 'A' },
+          members: (third ? ['A', 'B', 'C'] : ['A', 'B']).map((platformId) => ({
+            platformId,
+            accountName: platformId,
+          })),
+          messages: third ? [...messages, line(start + 172802, 'C', 'c')] : messages,
+        }),
+        { formatId: 'chatlab' }
+      )
+    }
+    const { sessionId } = await load('private')
+    const annual = await runtime.getPrivateAchievements(sessionId, 2024)
+    const ids = new Set(annual.awards.map((a) => a.id))
+    for (const id of ['C011', 'C018', 'H091', 'P023', 'P114', 'M081']) assert.ok(ids.has(id), id)
+    assert.ok(!ids.has('C001') && !ids.has('P024'))
+    assert.ok(!JSON.stringify(annual).includes('秘密'))
+    const all = await runtime.getPrivateAchievements(sessionId)
+    assert.ok(all.awards.some((a) => a.id === 'C001'))
+    assert.equal(all.awards.find((a) => a.id === 'P114')?.person, all.members.indexOf('B'))
+    await assert.rejects(
+      runtime.getPrivateAchievements(sessionId, 2023, () => {
+        throw new Error('cancelled')
+      }),
+      /cancelled/
+    )
+    const group = await load('group')
+    await assert.rejects(runtime.getPrivateAchievements(group.sessionId), /Private session/)
+    const third = await load('private', true)
+    assert.equal((await runtime.getPrivateAchievements(third.sessionId)).awards.length, 0)
+  })
+  it('distinguishes genuine Telegram timestamps and reply chains from minute-only LINE records', async () => {
+    const db = new MemoryWorkspaceDatabase(await sqlite3InitModule())
+    let i = 0
+    const runtime = new BrowserSessionRuntime(db, { createSessionId: () => 'source-' + ++i })
+    const line = await runtime.importSource(
+      source(
+        '[LINE] Alice.txt',
+        [
+          '[LINE] Chat history with Alice',
+          'Saved on: 2024/01/03 09:00',
+          '',
+          '2024.01.02 Tuesday',
+          '11:11	Alice	早安',
+          '11:11	Bob	早安',
+          '',
+        ].join('\n')
+      )
+    )
+    const awards = await runtime.getPrivateAchievements(line.sessionId)
+    assert.ok(awards.awards.some((a) => a.id === 'H008'))
+    assert.ok(!awards.awards.some((a) => a.id === 'H060'))
+    const ts = new Date(2024, 0, 2, 11, 11, 20).getTime() / 1000
+    const tg = await runtime.importSource(
+      source('result.json', {
+        name: 'Test',
+        type: 'personal_chat',
+        id: 12345,
+        messages: Array.from({ length: 9 }, (_, i) => ({
+          id: i + 1,
+          type: 'message',
+          date: '2024-01-02T11:11:20',
+          date_unixtime: String(ts + Math.max(0, i - 1)),
+          from: i % 2 ? 'Alice' : 'Bob',
+          from_id: i % 2 ? 'user10001' : 'user10002',
+          text: 'hello ' + i,
+          reply_to_message_id: i || undefined,
+        })),
+      })
+    )
+    const result = await runtime.getPrivateAchievements(tg.sessionId)
+    assert.ok(result.awards.some((a) => a.id === 'H060'))
+    assert.ok(result.awards.some((a) => a.id === 'M072'))
+  })
   it('keeps the first and last lines and samples intervening months in order without repeating short chats', async () => {
     const database = new MemoryWorkspaceDatabase(await sqlite3InitModule())
     const runtime = new BrowserSessionRuntime(database, { createSessionId: () => 'recap' })
@@ -1210,4 +1306,86 @@ describe('BrowserSessionRuntime', () => {
     assert.deepEqual(await database.getDatabaseFilenames(), filenamesBeforeMissingQuery)
     database.dispose()
   })
+})
+
+it('retains confirmed annual achievements after later years and ignores ambiguous order across a page boundary', async () => {
+  const db = new MemoryWorkspaceDatabase(await sqlite3InitModule())
+  let counter = 0
+  const runtime = new BrowserSessionRuntime(db, { createSessionId: () => 'history-' + ++counter })
+  const ts = (y: number) => new Date(y, 0, 1, 12).getTime() / 1000
+  const line = (timestamp: number, i: number, content: string, type = 0) => ({
+    sender: i % 2 ? 'B' : 'A',
+    accountName: i % 2 ? 'B' : 'A',
+    timestamp,
+    content,
+    type,
+    platformMessageId: String(i),
+  })
+  const load = (messages: ReturnType<typeof line>[]) =>
+    runtime.importSource(
+      source('history.json', {
+        chatlab: { version: '1', exportedAt: ts(2026) },
+        meta: { name: 'history', type: 'private', platform: 'wechat' },
+        members: ['A', 'B'].map((platformId) => ({ platformId, accountName: platformId })),
+        messages,
+      }),
+      { formatId: 'chatlab' }
+    )
+  const messages = [
+    ...Array.from({ length: 990 }, (_, i) => line(ts(2018) + i, i * 2, 'unique ' + i)),
+    ...Array.from({ length: 30 }, (_, i) => line(ts(2019), 2000 + i, 'tie ' + i)),
+    ...Array.from({ length: 40 }, (_, i) => line(ts(2023) + i * 3600, 3000 + i, '週末一起去爬山')),
+    line(ts(2023) + 60, 4000, '圖', 1),
+    line(ts(2023) + 65, 4001, '看到了'),
+    line(ts(2023) + 200000, 4002, 'x'.repeat(4097) + 'y'),
+    line(ts(2024), 4004, '週末一起去爬山'),
+    line(ts(2024) + 1, 4005, '圖', 1),
+    line(ts(2025), 4007, 'end'),
+  ]
+  const { sessionId } = await load(messages)
+  const recap = await runtime.getPrivateAchievements(sessionId, 2023)
+  const all = await runtime.getPrivateAchievements(sessionId)
+  assert.equal(all.incomplete, false)
+  assert.ok(!all.awards.some((a) => a.id === 'M010'))
+  for (const id of ['H069', 'M032']) {
+    const award = recap.awards.find((a) => a.id === id)
+    assert.ok(award, id)
+    assert.deepEqual(
+      all.awards.find((a) => a.id === id),
+      award
+    )
+  }
+  assert.ok(all.awards.some((a) => a.id === 'H014'))
+  const transfer = await load([
+    ...Array.from({ length: 50 }, (_, i) => line(ts(2023) + i, 2 * i, '[转账] note', 21)),
+    ...Array.from({ length: 50 }, (_, i) => line(ts(2023) + 100 + i, 2 * i + 1, '[转账收款] note', 21)),
+    line(ts(2023) + 200, 201, 'thanks'),
+  ])
+  const sent = await runtime.getPrivateAchievements(transfer.sessionId)
+  assert.deepEqual(
+    sent.awards.filter((a) => a.id === 'P115').map((a) => sent.members[a.person]),
+    ['A']
+  )
+  const damaged = await runtime.importSource(
+    source('partial.json', {
+      weflow: { version: '1.0.0', exportedAt: ts(2026) },
+      session: { wxid: 'bob', displayName: 'Bob', nickname: 'Bob', type: '私聊' },
+      messages: [...messages, line(NaN, 5001, 'invalid')].map((m) => ({
+        localId: Number(m.platformMessageId) + 1,
+        createTime: m.timestamp,
+        type: m.type === 1 ? '图片消息' : '文本消息',
+        content: m.content,
+        isSend: Number(m.sender === 'A'),
+        senderUsername: m.sender,
+        senderDisplayName: m.sender,
+      })),
+    }),
+    { formatId: 'weflow' }
+  )
+  assert.ok(damaged.skippedCount)
+  const partial = await new BrowserSessionRuntime(db).getPrivateAchievements(damaged.sessionId)
+  assert.equal(partial.incomplete, true)
+  assert.ok(!partial.awards.some((a) => a.id === 'H069'))
+  assert.ok(partial.awards.some((a) => a.id === 'C017'))
+  db.dispose()
 })

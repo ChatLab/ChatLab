@@ -58,6 +58,7 @@ const navigationItems = computed(() =>
 <template>
   <PageHeader :title="title" :avatar="avatar" size="compact" :icon="icon" :icon-class="iconClass">
     <template #actions>
+      <slot name="actions" />
       <template v-if="showSessionActions && layoutStore.effectiveToolsPanelPosition === 'header'">
         <UTooltip :text="t('analysis.tooltip.incrementalImport')">
           <UButton
@@ -100,7 +101,11 @@ const navigationItems = computed(() =>
     >
       <PageTabs v-model="activeTab" class="min-w-0 shrink" :items="navigationItems" />
       <!-- 不使用时间范围的一级 Tab 不挂载筛选器，避免发起无关查询。 -->
-      <div v-if="timeSelectVisible" class="max-w-full overflow-x-auto scrollbar-hide">
+      <div
+        v-if="timeSelectVisible"
+        v-show="activeTab !== 'achievements'"
+        class="max-w-full overflow-x-auto scrollbar-hide"
+      >
         <TimeSelect
           :key="timeSelectVersion"
           v-model="timeRangeValue"

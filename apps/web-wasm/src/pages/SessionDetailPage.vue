@@ -11,7 +11,7 @@ const mobileSessions = new Map<string, MobileSessionState>()
 
 <script setup lang="ts">
 import { computed, defineAsyncComponent, provide, reactive, ref, watch } from 'vue'
-import { useMediaQuery } from '@vueuse/core'
+import { useMediaQuery, useEventListener } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { LoadingDots, LoadingState } from '@/components/UI'
@@ -27,6 +27,9 @@ import SessionInsights from '../components/session/insights/SessionInsights.vue'
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
+const AchievementCollection = defineAsyncComponent(
+  () => import('../components/session/achievements/AchievementCollection.vue')
+)
 const MobileReport = defineAsyncComponent(() => import('../components/session/mobile/MobileReport.vue'))
 const isMobile = useMediaQuery('(max-width: 767px)')
 const sessionId = String(route.params.id)
@@ -41,7 +44,7 @@ const analysis = computed({
     void router.replace({ query: { ...route.query, view: value ? 'analysis' : 'report' } })
   },
 })
-const showReport = computed(() => isMobile.value && !analysis.value)
+const showReport = computed(() => (isMobile.value || route.name === 'private-chat') && !analysis.value)
 const analysisMounted = ref(false)
 watch(
   showReport,
@@ -65,6 +68,9 @@ const sessionStore = useSessionStore()
 
 const tabs = computed(() => [
   { id: 'insights', labelKey: 'analysis.tabs.insights', icon: 'i-heroicons-presentation-chart-bar' },
+  ...(unlocked.value
+    ? [{ id: 'achievements', labelKey: 'browser.achievements.title', icon: 'i-heroicons-trophy' }]
+    : []),
   ...(route.name === 'group-chat'
     ? [{ id: 'ranking', labelKey: 'analysis.tabs.ranking', icon: 'i-heroicons-trophy' }]
     : []),
@@ -94,16 +100,21 @@ const {
   router,
   overviewMemberId,
   defaultTab: isMobile.value && mobile.tab === 'ranking' ? 'ranking' : 'insights',
-  validTabIds: ['insights', 'ranking'],
+  validTabIds: ['insights', 'ranking', 'achievements'],
 })
 
 provide('session-switch-loading', isSessionSwitching)
 
 const mobileTab = computed({
-  get: () => (activeTab.value === 'ranking' ? 'ranking' : mobile.tab),
+  get: () =>
+    activeTab.value === 'ranking' || activeTab.value === 'achievements'
+      ? activeTab.value
+      : mobile.tab === 'achievements'
+        ? 'overview'
+        : mobile.tab,
   set: (value: string) => {
     mobile.tab = value
-    activeTab.value = value === 'ranking' ? 'ranking' : 'insights'
+    activeTab.value = value === 'ranking' || value === 'achievements' ? value : 'insights'
   },
 })
 const mobileTimeState = computed(() =>
@@ -123,6 +134,35 @@ watch(
 )
 
 const isPrivateChat = computed(() => session.value?.type === 'private')
+const marker = 'chatlab:achievements:' + sessionId
+const read = ref(false)
+const unlocked = computed(() => isPrivateChat.value && read.value)
+function syncMarker() {
+  if (!session.value || session.value.id !== sessionId) return
+  try {
+    read.value = localStorage.getItem(marker) === String(session.value.importedAt)
+  } catch {
+    read.value = false
+  }
+  if (!unlocked.value && activeTab.value === 'achievements') activeTab.value = 'insights'
+}
+watch(() => session.value?.id, syncMarker, { immediate: true })
+useEventListener(window, 'storage', (event) => {
+  if (!event.key || event.key === marker) syncMarker()
+})
+const temporary = ref(false)
+function reveal() {
+  if (!isPrivateChat.value || session.value?.id !== sessionId || !showReport.value) return
+  read.value = true
+  try {
+    localStorage.setItem(marker, String(session.value.importedAt))
+  } catch {
+    temporary.value = true
+  }
+}
+watch(activeTab, (tab) => {
+  if (tab === 'achievements' && !unlocked.value) activeTab.value = 'insights'
+})
 const filteredMessageCount = computed(() =>
   memberActivity.value.reduce((total, member) => total + member.messageCount, 0)
 )
@@ -169,13 +209,23 @@ watch(
     <template v-if="session">
       <MobileSessionHeader v-if="isMobile" v-model:analysis="analysis" :session="session" />
       <MobileReport
-        v-if="isMobile && session.id === sessionId"
+        v-if="(isMobile || showReport) && session.id === sessionId"
         v-model:playing="playing"
         v-model:year="mobile.year"
         :session="session"
         :visible="showReport"
+        @reveal="reveal"
       />
 
+      <UButton
+        v-if="showReport && !isMobile"
+        class="absolute right-6 top-5 z-20"
+        variant="soft"
+        icon="i-heroicons-chart-bar"
+        @click="analysis = true"
+      >
+        {{ t('browser.report.analysis') }}
+      </UButton>
       <!-- Only mount filters for the session that owns this route during page transitions. -->
       <div
         v-if="analysisMounted && currentSessionId === sessionId && session.id === sessionId"
@@ -189,6 +239,7 @@ watch(
           v-model:member="mobile.memberId"
           :session-id="session.id"
           :is-private="isPrivateChat"
+          :unlocked="unlocked"
           :time-range="timeRangeValue"
         >
           <TimeSelect
@@ -221,7 +272,20 @@ watch(
           :show-session-actions="false"
           @update:full-range="fullTimeRange = $event"
           @time-range-initialized="handleTimeRangeInitialized"
-        />
+        >
+          <template #actions>
+            <UButton
+              v-if="isPrivateChat"
+              icon="i-heroicons-sparkles"
+              variant="soft"
+              :title="t('browser.report.previewHint')"
+              @click="analysis = false"
+            >
+              {{ t('browser.report.title') }}
+            </UButton>
+          </template>
+        </SessionAnalysisHeader>
+        <p v-if="temporary" class="text-center text-xs text-muted">{{ t('browser.achievements.temporary') }}</p>
 
         <div
           v-if="!isSessionSwitching || timeRangeValue"
@@ -230,8 +294,12 @@ watch(
         >
           <LoadingState v-if="isLoading && !isSessionSwitching" variant="overlay" :text="t('common.loading')" />
 
+          <AchievementCollection
+            v-if="unlocked && activeTab === 'achievements' && !showReport"
+            :session-id="session.id"
+          />
           <SessionInsights
-            v-if="activeTab === 'insights'"
+            v-else-if="activeTab === 'insights'"
             :key="'insights-' + currentSessionId"
             :session-id="currentSessionId!"
             :session="session"
@@ -243,7 +311,7 @@ watch(
             :filtered-message-count="filteredMessageCount"
             :filtered-member-count="filteredMemberCount"
             :time-filter="isMobile && mobile.tab === 'overview' ? overviewFilter : timeFilter"
-            :mobile-tab="isMobile ? mobile.tab : undefined"
+            :mobile-tab="isMobile ? mobileTab : undefined"
             :mobile-member-id="mobile.memberId"
           />
 
