@@ -112,6 +112,10 @@ export interface WebRuntimeTaskMap {
     payload: { sessionId: string; year?: number }
     result: import('@openchatlab/core').AchievementResult
   }
+  'analysis.achievementContext': {
+    payload: { sessionId: string; messageId: number }
+    result: Awaited<ReturnType<import('../import/session-runtime').BrowserSessionRuntime['getAchievementContext']>>
+  }
   'analysis.reportMessages': {
     payload: { sessionId: string; range: { startTs: number; endTs: number } }
     result: ReturnType<typeof getReportMessages>
@@ -311,6 +315,7 @@ const WEB_RUNTIME_TASK_TYPES: Record<WebRuntimeTaskType, true> = {
   'analysis.hourly': true,
   'analysis.daily': true,
   'analysis.privateAchievements': true,
+  'analysis.achievementContext': true,
   'analysis.reportMessages': true,
   'analysis.weekday': true,
   'analysis.timeDistribution': true,

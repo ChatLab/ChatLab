@@ -38,6 +38,7 @@ export type WorkerSessionRuntime = Pick<
   | 'getHourlyActivity'
   | 'getDailyActivity'
   | 'getPrivateAchievements'
+  | 'getAchievementContext'
   | 'getReportMessages'
   | 'getWeekdayActivity'
   | 'getTimeDistribution'
@@ -291,6 +292,15 @@ export class WebRuntimeWorkerController {
           request.payload.sessionId,
           request.payload.year,
           () => this.throwIfCancelled(request.id)
+        )
+        this.emitAnalysisQueryCompleted(request, startedAt)
+        return result
+      }
+      case 'analysis.achievementContext': {
+        const startedAt = this.startAnalysisQuery()
+        const result = await this.sessionRuntime.getAchievementContext(
+          request.payload.sessionId,
+          request.payload.messageId
         )
         this.emitAnalysisQueryCompleted(request, startedAt)
         return result

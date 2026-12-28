@@ -6,6 +6,8 @@ export interface Achievement {
   person: number // -1 means shared
   day: number // local calendar day, counted from 1970-01-01
   value: number
+  messageId?: number
+  occurrences?: number
   initial?: number
   detail?: number[]
   missing?: string
@@ -100,6 +102,7 @@ function isLowerBound(id: string) {
       n === 143 ||
       (n >= 163 && n <= 166)
     )
+  if (id.startsWith('P') && n >= 243 && n <= 255) return true
   return ['P019', 'P023', 'P024', 'P025', 'P043', 'P045', 'P050', 'P053', 'P113', 'P114', 'M033', 'M086'].includes(id)
 }
 export class Ledger {
@@ -118,30 +121,48 @@ export class Ledger {
     if (!this.evidence.gaps) return results
     return results.filter((a) => !a.year && isLowerBound(a.id))
   }
-  win(id: string, day: number, person = -1, value = 1, year?: number, detail?: number[]) {
+  win(id: string, day: number, person = -1, value = 1, year?: number, detail?: number[], messageId?: number) {
     const key = id + '/' + person + '/' + (year ?? '')
     const old = this.hits.get(key)
-    if (!old || day < old.day) this.hits.set(key, { id, day, person, value, year, detail })
-    else if (value > old.value) {
+    if (!old || day < old.day) {
+      const hit: Achievement = { id, day, person, value, year, detail }
+      if (messageId !== undefined) hit.messageId = messageId
+      this.hits.set(key, hit)
+      return hit
+    }
+    if (value > old.value) {
       old.initial ??= old.value
       old.value = value
       if (id === 'M085') old.detail = detail
     } else if (id === 'M085' && value === old.value && detail && detail[1] > (old.detail?.[1] ?? 0)) {
       old.detail = detail
     }
+    return old
   }
   missing(id: string, day: number, value: number, slot: string) {
     const key = id + '/-1/'
     if (!this.hits.has(key)) this.hits.set(key, { id, day, person: -1, value, missing: slot })
   }
-  count(id: string, day: number, person: number, goal: number, stamp?: number | string, delta = 1, detail?: number[]) {
+  count(
+    id: string,
+    day: number,
+    person: number,
+    goal: number,
+    stamp?: number | string,
+    delta = 1,
+    detail?: number[],
+    messageId?: number
+  ) {
     const key = id + '/' + person
     if (stamp !== undefined) {
       if (this.stamps.get(key) === stamp) return
       this.stamps.set(key, stamp)
     }
     const v = this.counts.add(key, delta)
-    if (v >= goal) this.win(id, day, person, v, undefined, detail)
+    if (v >= goal) {
+      const hit = this.win(id, day, person, v, undefined, detail, messageId)
+      if (delta === 1) hit.occurrences = v
+    }
   }
   collect(id: string, day: number, person: number, goal: number, item: string | number) {
     const key = id + '/' + person

@@ -14,6 +14,7 @@ import {
   getAvailableYears as queryAvailableYears,
   getDailyOverview,
   getPrivateAchievements,
+  getMessageContext,
   getReportMessages,
   getHourlyActivity as queryHourlyActivity,
   getLongMessageCount as queryLongMessageCount,
@@ -392,6 +393,17 @@ export class BrowserSessionRuntime {
     if (!result.incomplete) this.achievementCache = { id, key, result }
     return result
   }
+  async getAchievementContext(id: string, messageId: number) {
+    validateSessionId(id)
+    const session = await this.catalog.get(id)
+    if (session?.type !== 'private') throw new WebRuntimeError('SESSION_NOT_FOUND', 'Private session required')
+    return this.database.withDatabase(sessionDatabaseFilename(id), CHAT_DB_TABLES, (db) => {
+      const rows = getMessageContext(db, [messageId], 3)
+      if (!rows.some((row) => row.id === messageId)) return []
+      return rows.map(({ id, senderName, timestamp, content, type }) => ({ id, senderName, timestamp, content, type }))
+    })
+  }
+
   async getReportMessages(id: string, range: { startTs: number; endTs: number }) {
     return this.withSessionDatabase(id, (db) => getReportMessages(db, range))
   }

@@ -4,18 +4,41 @@ import { useI18n } from 'vue-i18n'
 import type { Achievement, AchievementResult } from '@openchatlab/core'
 import { useBrowserRuntimeRpc } from '@/services/browser-runtime/service'
 import { getMessageTypeName } from '@/types/base'
+import AchievementMedal from './AchievementMedal.vue'
 import { catalog } from './catalog'
-import { groupAwards } from './collection'
+import type { WebRuntimeTaskResult } from '@openchatlab/web-runtime'
+import { categorizeAwards, groupAwards } from './collection'
 
 const props = defineProps<{ sessionId: string; year?: number }>()
 const emit = defineEmits<{ ready: [] }>()
 const { t, locale } = useI18n()
 const filter = ref(-2)
-const limit = ref(30)
-function select(value: number) {
-  filter.value = value
-  limit.value = 30
+const selected = shallowRef<Achievement[]>([])
+const anchor = shallowRef<Achievement>()
+const context = shallowRef<WebRuntimeTaskResult<'analysis.achievementContext'>>()
+const contextFailed = ref(false)
+const matchedSender = computed(() => context.value?.find((line) => line.id === anchor.value?.messageId)?.senderName)
+function closeProof() {
+  selected.value = []
+  anchor.value = undefined
 }
+watch(anchor, async (award, _, cleanup) => {
+  context.value = undefined
+  contextFailed.value = false
+  if (award?.messageId === undefined) return
+  const controller = new AbortController()
+  cleanup(() => controller.abort())
+  try {
+    const rows = await useBrowserRuntimeRpc().request(
+      'analysis.achievementContext',
+      { sessionId: props.sessionId, messageId: award.messageId },
+      { signal: controller.signal }
+    )
+    if (!controller.signal.aborted) context.value = rows
+  } catch {
+    if (!controller.signal.aborted) contextFailed.value = true
+  }
+})
 const data = shallowRef<AchievementResult>()
 const retry = ref(0)
 const failed = ref(false)
@@ -25,6 +48,7 @@ watch(
   async ([sessionId, year], _, cleanup) => {
     const controller = new AbortController()
     cleanup(() => controller.abort())
+    closeProof()
     data.value = undefined
     failed.value = false
     filter.value = -2
@@ -59,6 +83,13 @@ const awards = computed(() =>
     props.year
   )
 )
+const sections = computed(() => (summary.value ? [{ key: '', groups: awards.value }] : categorizeAwards(awards.value)))
+const headings = ref<HTMLElement[]>([])
+function jump(event: Event) {
+  const select = event.target as HTMLSelectElement
+  headings.value.find((h) => h.dataset.category === select.value)?.scrollIntoView({ block: 'start' })
+  select.value = ''
+}
 const simplified = computed(() => locale.value === 'zh-CN')
 const isChinese = computed(() => locale.value.startsWith('zh'))
 function title(a: Achievement) {
@@ -74,7 +105,10 @@ function evidence(award: Achievement) {
   const [x, y, z] = values
   const [a, b] = values.map((v) => v.toLocaleString(locale.value))
   const show = (key: string, params: Record<string, string | number>) => t('browser.achievements.' + key, params)
+  if (comparison(award)) return data.value?.members.map((name, i) => name + ' · ' + score(award, values[i])).join('　')
   switch (award.id) {
+    case 'M155':
+      return show('farewells', { n: x, minutes: y })
     case 'X097':
     case 'X098':
       return show('sequence', { sequence: values.join(' → ') })
@@ -143,6 +177,17 @@ function condition(a: Achievement) {
     )
   return catalog[a.id][simplified.value ? 5 : 4]
 }
+function description(a: Achievement) {
+  const group = catalog[a.id][0]
+  const explain = (key: string, value = a.value) =>
+    t('browser.achievements.reasons.' + key, { n: value.toLocaleString(locale.value) }, value)
+  if (group === 'G05') return a.value < 12 ? explain('months') : explain('years', a.value / 12)
+  if (group === 'G07') return explain('hours', Math.floor(a.value / 3600))
+  if (group === 'G15') return explain('reconnect', a.id === 'P005' ? 30 : 180)
+  if (group === 'G31' || ['C103', 'C108', 'C110', 'P029', 'P035', 'M155', 'M156', 'M157', 'M158'].includes(a.id))
+    return explain(a.id)
+  return condition(a)
+}
 const owner = (a: Achievement) => labels.value[a.person + 2]
 function caption(a: Achievement) {
   const series = catalog[a.id][simplified.value ? 7 : 6]
@@ -152,16 +197,13 @@ function caption(a: Achievement) {
     .join(' · ')
 }
 const date = (a: Achievement) => a.year || stamp(a.day)
-const icon = (id: string) =>
-  ({
-    C: 'i-heroicons-calendar-days',
-    P: 'i-heroicons-chat-bubble-oval-left-ellipsis',
-    H: 'i-heroicons-sparkles',
-    I: 'i-heroicons-trophy',
-    Y: 'i-heroicons-star',
-    M: 'i-heroicons-heart',
-    X: 'i-heroicons-variable',
-  })[id[0]]
+function comparison(a: Achievement) {
+  return a.detail && (a.id.startsWith('I') || ['M012', 'M014', 'Y005'].includes(a.id)) ? a.detail : undefined
+}
+function score(a: Achievement, value: number) {
+  const n = value.toLocaleString(locale.value)
+  return a.id === 'I004' ? t('browser.achievements.seconds', { n }) : n
+}
 </script>
 <template>
   <div class="collection" :class="{ highlights: summary }">
@@ -173,176 +215,428 @@ const icon = (id: string) =>
     <p v-else-if="data.members.length !== 2">{{ t('browser.achievements.unavailable') }}</p>
     <template v-else>
       <p v-if="summary" class="kicker">{{ year }} · ChatLab</p>
-      <h2>
-        {{ summary ? t('browser.achievements.highlights') : t('browser.achievements.count', { n: awards.length }) }}
-      </h2>
+      <div class="toolbar">
+        <h2 v-if="summary">{{ t('browser.achievements.highlights') }}</h2>
+        <i18n-t v-else tag="h2" keypath="browser.achievements.count" scope="global">
+          <template #n>
+            <b>{{ awards.length }}</b>
+          </template>
+        </i18n-t>
+        <label v-if="!summary && sections.length > 1" class="jump-label">
+          <UIcon name="i-heroicons-squares-2x2" class="size-4" />
+          {{ t('browser.achievements.jump') }}
+          <UIcon name="i-heroicons-chevron-down" class="size-3" />
+          <select class="jump" :aria-label="t('browser.achievements.jump')" @change="jump">
+            <option value="" disabled selected>{{ t('browser.achievements.jump') }}</option>
+            <option v-for="section in sections" :key="section.key" :value="section.key">
+              {{ t('browser.achievements.categories.' + section.key) }} · {{ section.groups.length }}
+            </option>
+          </select>
+        </label>
+      </div>
       <p v-if="data.incomplete" class="hint">
         {{ t(data.gaps ? 'browser.achievements.issue' : 'browser.achievements.partial') }}
         <UButton v-if="!data.gaps" variant="soft" @click="retry++">{{ t('common.retry') }}</UButton>
       </p>
       <div v-if="!summary" class="filters">
-        <button v-for="(label, i) in labels" :key="i" :aria-pressed="filter === i - 2" @click="select(i - 2)">
+        <button v-for="(label, i) in labels" :key="i" :aria-pressed="filter === i - 2" @click="filter = i - 2">
           {{ label }}
         </button>
       </div>
       <p v-if="!awards.length" class="hint">{{ t('browser.achievements.empty') }}</p>
-      <div class="cards">
-        <component
-          :is="summary ? 'div' : 'details'"
-          v-for="items in awards.slice(0, limit)"
-          :key="catalog[items[0].id][0]"
-          class="award"
-        >
-          <component :is="summary ? 'div' : 'summary'" class="row">
-            <span class="medal" :class="{ personal: items[0].person >= 0 }">
-              <UIcon :name="icon(items[0].id)" class="size-5" />
-            </span>
-            <div class="min-w-0 flex-1">
-              <strong>{{ title(items[0]) }}</strong>
-              <div class="meta" :class="summary ? 'line-clamp-2' : 'truncate'">
-                {{ summary ? condition(items[0]) : caption(items[0]) }}
+      <template v-for="section in sections" :key="section.key">
+        <h3 v-if="section.key" ref="headings" :data-category="section.key">
+          {{ t('browser.achievements.categories.' + section.key) }}
+          <small>{{ section.groups.length }}</small>
+        </h3>
+        <div class="cards">
+          <button
+            v-for="items in section.groups"
+            :key="catalog[items[0].id][0]"
+            type="button"
+            class="award row"
+            :title="t('browser.achievements.viewProof')"
+            @click="selected = items"
+          >
+            <AchievementMedal :id="items[0].id" />
+            <div class="award-label">
+              <div class="name">
+                <strong>{{ title(items[0]) }}</strong>
+                <span v-if="!summary && isChinese && catalog[items[0].id][1]" class="level">
+                  Lv. {{ catalog[items[0].id][1] }}
+                </span>
+                <small v-if="!summary" class="recipient truncate">{{ owner(items[0]) }}</small>
+              </div>
+              <div class="meta" :class="summary ? 'line-clamp-2' : 'reason'">
+                {{ summary ? condition(items[0]) : description(items[0]) }}
               </div>
             </div>
-            <small :class="{ 'max-w-20 truncate': summary }">{{ summary ? owner(items[0]) : date(items[0]) }}</small>
-            <UIcon v-if="!summary" name="i-heroicons-chevron-down" class="size-4 shrink-0" />
-          </component>
-          <template v-if="!summary">
-            <div v-for="a in items" :key="[a.id, a.person, a.year].join('-')" class="record">
-              <b>{{ title(a) }}</b>
-              · {{ owner(a) }} · {{ date(a) }}
-              <p>{{ condition(a) }}</p>
-              <p v-if="a.initial !== undefined && catalog[a.id][1]">
-                {{
-                  t('browser.achievements.initial', {
-                    n: a.initial.toLocaleString(locale),
-                    best: a.value.toLocaleString(locale),
-                  })
-                }}
-              </p>
-              <p v-if="a.detail && evidence(a) !== condition(a)">{{ evidence(a) }}</p>
-              <details v-if="!isChinese">
-                <summary>{{ t('browser.achievements.originalRule') }}</summary>
-                <p lang="zh-Hant">{{ catalog[a.id][4] }}</p>
-              </details>
-              <p v-else-if="catalog[a.id][1] && condition(a) !== catalog[a.id][simplified ? 5 : 4]">
-                {{ catalog[a.id][simplified ? 5 : 4] }}
-              </p>
-            </div>
-          </template>
-        </component>
-      </div>
+            <small v-if="summary" class="max-w-20 truncate">{{ owner(items[0]) }}</small>
+          </button>
+        </div>
+      </template>
       <p v-if="summary" class="hint">{{ t('browser.achievements.hint') }}</p>
-      <UButton v-else-if="awards.length > limit" class="mt-5" variant="soft" @click="limit += 30">
-        {{ t('browser.achievements.more') }}
-      </UButton>
+      <UModal
+        :open="!!selected.length"
+        :title="t('browser.achievements.proof')"
+        :ui="{
+          body: 'p-0 sm:p-0 overflow-y-auto min-h-0',
+          header: 'min-h-12 px-5 py-3 sm:py-3',
+          overlay: 'z-50',
+          content: 'z-50 max-w-md max-h-[85dvh] rounded-3xl overflow-hidden',
+        }"
+        @update:open="!$event && closeProof()"
+      >
+        <template #body>
+          <div v-for="a in selected" :key="[a.id, a.person, a.year].join('-')" class="record">
+            <div class="record-head">
+              <AchievementMedal :id="a.id" />
+              <div>
+                <strong>{{ title(a) }}</strong>
+                <div class="meta">{{ caption(a) }} · {{ date(a) }}</div>
+              </div>
+            </div>
+            <p v-if="a.year">{{ t('browser.achievements.earnedOn') }} · {{ stamp(a.day) }}</p>
+            <p v-if="a.occurrences" class="total">
+              {{ t('browser.achievements.occurrences', { n: a.occurrences.toLocaleString(locale) }) }}
+            </p>
+            <p>{{ condition(a) }}</p>
+            <p v-if="a.initial !== undefined && catalog[a.id][1]">
+              {{
+                t('browser.achievements.initial', {
+                  n: a.initial.toLocaleString(locale),
+                  best: a.value.toLocaleString(locale),
+                })
+              }}
+            </p>
+            <div v-if="comparison(a)" class="scores">
+              <div v-for="(value, i) in comparison(a)" :key="i" :class="{ winner: a.person === i }">
+                <div class="flex items-center gap-2">
+                  <span class="truncate">{{ data.members[i] }}</span>
+                  <b class="ml-auto">{{ score(a, value) }}</b>
+                </div>
+                <div class="track">
+                  <div :style="{ width: (100 * value) / Math.max(...(a.detail ?? []), 1) + '%' }" />
+                </div>
+              </div>
+            </div>
+            <p v-else-if="a.detail && evidence(a) !== condition(a)">{{ evidence(a) }}</p>
+            <details v-if="!isChinese">
+              <summary>{{ t('browser.achievements.originalRule') }}</summary>
+              <p lang="zh-Hant">{{ catalog[a.id][4] }}</p>
+            </details>
+            <p v-else-if="catalog[a.id][1] && condition(a) !== catalog[a.id][simplified ? 5 : 4]">
+              {{ catalog[a.id][simplified ? 5 : 4] }}
+            </p>
+            <UButton
+              v-if="a.messageId !== undefined"
+              class="mt-4"
+              block
+              variant="soft"
+              size="sm"
+              icon="i-heroicons-chat-bubble-left-right"
+              :aria-expanded="anchor === a"
+              @click="anchor = anchor === a ? undefined : a"
+            >
+              {{ t(anchor === a ? 'browser.achievements.hideConversation' : 'browser.achievements.conversation') }}
+            </UButton>
+            <div v-if="anchor === a" class="transcript" aria-live="polite">
+              <p v-if="contextFailed">{{ t('browser.achievements.contextFailed') }}</p>
+              <p v-else-if="!context">{{ t('browser.achievements.loading') }}</p>
+              <p v-else-if="!context.length">{{ t('browser.achievements.unavailableMessage') }}</p>
+              <div
+                v-for="line in context"
+                :key="line.id"
+                class="excerpt"
+                :class="{ matched: line.id === a.messageId, right: line.senderName === matchedSender }"
+              >
+                <small>{{ line.senderName }} · {{ new Date(line.timestamp * 1000).toLocaleString(locale) }}</small>
+                <strong v-if="line.id === a.messageId" class="block">{{ t('browser.achievements.match') }}</strong>
+                <div class="message whitespace-pre-wrap">{{ line.content || getMessageTypeName(line.type, t) }}</div>
+              </div>
+            </div>
+          </div>
+        </template>
+      </UModal>
     </template>
   </div>
 </template>
 <style scoped>
+.collection,
+.record {
+  --paper: light-dark(#fff, #242430);
+  --muted: light-dark(#737286, #bdbacf);
+  --accent: light-dark(#d42169, #ff99bd);
+  --tint: light-dark(#fff0f6, #44253b);
+}
 .collection {
+  max-width: 1120px;
   margin: auto;
-  max-width: 1080px;
   padding: 1rem 5% 3rem;
-  --paper: light-dark(#fff, #25252f);
-  --muted: light-dark(#66667d, #cdcbd9);
-  --accent: light-dark(#bf265f, #ff9cbc);
+}
+.toolbar,
+.filters,
+h3,
+.record-head,
+.jump-label {
+  display: flex;
+  align-items: center;
+}
+.toolbar {
+  justify-content: space-between;
+  gap: 0.6rem;
 }
 h2 {
-  font-size: 1.4rem;
+  font-size: 1.22rem;
   font-weight: 750;
   letter-spacing: -0.025em;
 }
+h2 b {
+  color: var(--accent);
+  font-size: 1.65rem;
+  font-variant-numeric: tabular-nums;
+}
+.jump-label {
+  position: relative;
+  flex: none;
+  gap: 0.3rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+  padding: 0.55rem 0;
+}
+.jump {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.jump-label:focus-within {
+  outline: 2px solid var(--accent);
+  border-radius: 8px;
+}
 .filters {
-  display: flex;
+  width: 100%;
   overflow: auto;
-  gap: 0.45rem;
-  margin: 1rem 0;
+  gap: 0.3rem;
+  margin: 0.8rem 0;
+  padding: 4px;
+  background: light-dark(#ededf3, #303042);
+  border-radius: 14px;
   scrollbar-width: none;
+  max-width: 100%;
 }
 .filters button {
   white-space: nowrap;
-  max-width: 12rem;
-  flex: none;
+  max-width: 10rem;
+  flex: 1 0 auto;
   overflow: hidden;
   text-overflow: ellipsis;
-  border-radius: 2rem;
-  padding: 0.45rem 0.9rem;
-  font-size: 0.875rem;
-  background: light-dark(#f4f4f8, #32323e);
+  border-radius: 10px;
+  padding: 0.44rem 0.8rem;
+  font-size: 0.82rem;
 }
 .filters button[aria-pressed='true'] {
-  background: var(--accent);
-  color: light-dark(white, #271322);
+  background: var(--paper);
+  color: var(--accent);
+  font-weight: 650;
+  box-shadow: 0 1px 4px #201e4314;
+}
+h3 {
+  gap: 0.5rem;
+  scroll-margin-top: 1rem;
+  font-size: 1rem;
+  font-weight: 700;
+  margin: 1.2rem 0 0.65rem;
+}
+h3 small {
+  background: light-dark(#ececf3, #353548);
+  padding: 0.04rem 0.45rem;
+  border-radius: 20px;
+  font-weight: 550;
+  font-size: 0.74rem;
 }
 .cards {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
-  gap: 0.65rem;
-  align-items: start;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr));
+  gap: 0.85rem;
 }
 .award {
-  background: var(--paper);
-  border: 1px solid light-dark(#ededf5, #ffffff14);
-  border-radius: 1rem;
-  text-align: left;
-  box-shadow: 0 4px 14px #32144306;
-  min-width: 0;
-}
-.row {
   display: flex;
   align-items: center;
-  gap: 0.7rem;
-  padding: 0.8rem;
-  list-style: none;
-}
-summary {
+  min-width: 0;
+  background: var(--paper);
+  border: 1px solid light-dark(#edecf3, #ffffff12);
+  border-radius: 17px;
+  box-shadow: 0 3px 10px #30143604;
   cursor: pointer;
 }
-summary::-webkit-details-marker {
-  display: none;
+.collection:not(.highlights) .award {
+  --medal-size: 54px;
+  padding: 1.2rem 1rem;
+  gap: 1rem;
+  text-align: left;
+  font-size: 1rem;
 }
-.medal {
-  width: 2.35rem;
-  aspect-ratio: 1;
-  display: grid;
-  place-items: center;
-  background: #ffe1ed;
-  color: #b7215a;
-  border-radius: 50%;
+.name {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.recipient {
+  margin-left: auto;
+  max-width: 35%;
   flex: none;
 }
-.personal {
-  background: #ede7ff;
-  color: #734ac6;
+.level {
+  font-size: 0.68rem;
+  line-height: 1.6;
+  font-weight: 650;
+  padding: 0 0.38rem;
+  border-radius: 6px;
+  background: var(--tint);
+  color: var(--accent);
+  white-space: nowrap;
+}
+.award:active {
+  background: var(--tint);
+}
+@media (hover: hover) {
+  .award:hover {
+    border-color: var(--accent);
+  }
+}
+.award-label {
+  flex: 1;
+  min-width: 0;
+  max-width: 100%;
+}
+.award strong {
+  display: block;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
 }
 .meta,
 small,
 .hint {
   font-size: 0.77rem;
   color: var(--muted);
+  font-weight: 400;
 }
-.record {
-  border-top: 1px solid #8882;
-  padding: 0.75rem 1rem;
-  font-size: 0.82rem;
+.meta {
+  margin-top: 0.2rem;
   overflow-wrap: anywhere;
 }
+.reason {
+  margin-top: 0.38rem;
+  font-size: 0.875rem;
+  line-height: 1.6;
+  color: light-dark(#605f78, #c9c7d8);
+  text-wrap: pretty;
+}
+.record {
+  padding: 1.2rem;
+  overflow-wrap: anywhere;
+  font-size: 0.9rem;
+}
+.record + .record {
+  border-top: 1px solid #8883;
+}
+.record-head {
+  gap: 1rem;
+  margin-bottom: 0.85rem;
+}
+.record-head strong {
+  font-size: 1.22rem;
+  font-weight: 700;
+}
 .record p {
-  margin-top: 0.25rem;
-  color: var(--muted);
+  margin-top: 0.42rem;
+  line-height: 1.65;
+}
+.record p.total {
+  font-weight: 650;
+  color: var(--accent);
+}
+.scores {
+  margin-top: 1rem;
+  padding: 1rem;
+  background: light-dark(#f6f6fa, #30303c);
+  border-radius: 16px;
+  font-size: 0.85rem;
+}
+.scores > div + div {
+  margin-top: 0.8rem;
+}
+.winner b {
+  color: var(--accent);
+}
+.track {
+  margin-top: 0.35rem;
+  background: #8882;
+  border-radius: 1rem;
+  overflow: hidden;
+}
+.track div {
+  height: 7px;
+  background: #9681ea;
+  border-radius: inherit;
+}
+.winner .track div {
+  background: linear-gradient(90deg, #ff78a9, #f11e72);
+}
+.transcript {
+  margin-top: 0.8rem;
+  background: light-dark(#f6f6fa, #1c1c27);
+  border-radius: 16px;
+  padding: 0.85rem;
+  font-size: 0.85rem;
+}
+.excerpt + .excerpt {
+  margin-top: 0.7rem;
+}
+.message {
+  margin-top: 0.18rem;
+  padding: 0.38rem 0.68rem;
+  background: var(--paper);
+  width: fit-content;
+  max-width: 100%;
+  border-radius: 3px 12px 12px 12px;
+}
+.right {
+  text-align: right;
+}
+.right .message {
+  margin-left: auto;
+  border-radius: 12px 3px 12px 12px;
+  text-align: left;
+}
+.matched .message {
+  background: #d92169;
+  color: white;
+  font-weight: 600;
+}
+.matched strong {
+  color: var(--accent);
+  font-size: 0.76rem;
 }
 .highlights {
   width: min(100%, 440px);
   padding: 0;
   margin: 0 auto;
+  --medal-size: clamp(32px, 5cqh, 44px);
 }
 .highlights h2 {
+  width: 100%;
   font-size: clamp(21px, 4cqh, 32px);
   margin-bottom: 2cqh;
 }
 .highlights .row {
   padding: clamp(6px, 1.2cqh, 14px);
   font-size: clamp(14px, 2.2cqh, 17px);
+  gap: 0.7rem;
+  text-align: left;
 }
 .highlights .cards {
   gap: 1cqh;
@@ -356,5 +650,22 @@ small,
   letter-spacing: 0.1em;
   color: var(--accent);
   font-weight: 700;
+}
+@media (max-width: 360px) {
+  .collection:not(.highlights) .award {
+    --medal-size: 44px;
+    padding: 1rem 0.8rem;
+    gap: 0.75rem;
+  }
+}
+@media (min-width: 768px) {
+  .collection:not(.highlights) .award {
+    --medal-size: 62px;
+    padding: 1.4rem;
+    gap: 1.15rem;
+  }
+  .cards {
+    gap: 1rem;
+  }
 }
 </style>

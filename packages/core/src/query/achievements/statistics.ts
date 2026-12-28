@@ -40,6 +40,19 @@ function words(text: string) {
       out.add(v.segment)
   return out
 }
+// Match the whole normalized reply. Quoting a catchphrase inside a sentence does not count.
+const replies: [string, number, RegExp][] = [
+  ['P243', 50, /^好{3,}$/],
+  ['P244', 50, /^啊?(?:对{3,}|對{3,})$/],
+  ['P245', 30, /^(?:我|真的|我真的)?(?:绷不住了?|繃不住了?|没绷住|沒繃住)$/],
+  ['P246', 50, /^(?:我)?(?:真的?|真是)?服了(?:你了?)?$/],
+  ['P247', 30, /^(?:太|真|好|真的很)?(?:離譜|离谱)了?$/],
+  ['P248', 30, /^(?:真的假的|真嘟假嘟|尊嘟假嘟)$/],
+  ['P249', 30, /^(?:家人们|家人們)?[谁誰]懂啊?$/],
+  ['P250', 30, /^(这合理吗|這合理嗎|这正常吗|這正常嗎)$/],
+  ['P251', 30, /^(小问题|小問題|问题不大|問題不大|不慌)$/],
+  ['P252', 30, /^(啥|什么|什麼)$/],
+]
 const personal: [string, number, RegExp][] = [
   ['P027', 1000, /[?？]/],
   ['P028', 1000, /[!！]/],
@@ -198,8 +211,8 @@ export class Statistics {
     }
     const d = this.days.get(day)!,
       flags = d.flags
-    const own = (id: string, goal: number, stamp?: number) => book.count(id, day, p, goal, stamp)
-    const win = (id: string, value = 1, person = -1) => book.win(id, day, person, value)
+    const own = (id: string, goal: number, stamp?: number) => book.count(id, day, p, goal, stamp, 1, undefined, m.id)
+    const win = (id: string, value = 1, person = -1) => book.win(id, day, person, value, undefined, undefined, m.id)
     const mask = (key: string) => {
       const bits = flags.n(key) | (1 << p)
       flags.set(key, bits)
@@ -322,7 +335,8 @@ export class Statistics {
             -1,
             total,
             undefined,
-            i === 3 && total === 10000 && !m.uncertain ? [p, kind] : undefined
+            i === 3 && total === 10000 && !m.uncertain ? [p, kind] : undefined,
+            m.uncertain ? undefined : m.id
           )
     own('P019', 10000)
     if (kind !== MT.OTHER) {
@@ -406,7 +420,18 @@ export class Statistics {
       this.first.text === text
     )
       win('H078')
-    for (const [id, n, re] of personal) if (re.test(text)) own(id, n)
+    for (const [id, n, re] of personal)
+      if (re.test(text)) {
+        own(id, n)
+        if (id === 'P038' || id === 'P057' || id === 'P032') u.add(id)
+      }
+    if (t && !m.url && !m.reply) {
+      if (t.length <= 12 || /^(好+|啊?对+|啊?對+)$/.test(t)) {
+        for (const [id, n, re] of replies) if (re.test(t)) own(id, n)
+      }
+      if (h >= 5 && h < 10 && /^(?:快|该|該)?起床(?:了|啦|啊|吧|咯|了吗|了嗎|了没|了沒)?$/.test(t)) own('P253', 30, day)
+      if (/^我有(?:一)?[个個]朋友/.test(t)) own('P255', 20, segment)
+    }
     if (m.emoji.length) add('emojis')
     for (const icon of m.emoji) {
       u.emoji.add(icon)
@@ -490,9 +515,9 @@ export class Statistics {
           if (c.get(key + q) === evening) {
             if (key === 'gn') {
               this.firstNight ??= day
-              book.count('M021', day, -1, 30, evening, 1, [this.firstNight])
-              book.count('M102', day, -1, 100, evening, 1, [this.firstNight])
-            } else book.count('M133', day, -1, 100, evening)
+              book.count('M021', day, -1, 30, evening, 1, [this.firstNight], m.id)
+              book.count('M102', day, -1, 100, evening, 1, [this.firstNight], m.id)
+            } else book.count('M133', day, -1, 100, evening, 1, undefined, m.id)
           }
         }
       }

@@ -36,6 +36,11 @@ function linkedHan(a: string, b: string) {
 }
 const questions = (m: Msg) => /^[?？]+$/.test(m.text)
 const greet = (t: string) => hello(t) || morning(t) || night(t) || /^(hi|hello|安安|你好)$/.test(t)
+const sharedTopics: [string, RegExp][] = [
+  ['M156', /吃什么|吃什麼|吃啥|点外卖|點外賣|吃火锅|吃火鍋|吃烧烤|吃燒烤|吃宵夜|吃夜宵|去哪吃|吃拉面|吃拉麵/],
+  ['M157', /开黑|開黑|打游戏|打遊戲|打排位|上号|上號|开一局|開一局|组队开|組隊開/],
+  ['M158', /追剧|追劇|剧透|劇透|大结局|大結局|看了?第[一二三四五六七八九十百0-9]+集|这部剧|這部劇/],
+]
 export class Conversations {
   private recent?: Msg
   private lastByPerson: (Msg | undefined)[] = []
@@ -135,7 +140,8 @@ export class Conversations {
       firstDay.flags.add('reopen')
       year.flags.add('dualSegments')
       if (!f.uncertain && /^欸/.test(f.clean)) book.count('P234', d, p, 100)
-      if (!f.uncertain && /^(好無聊|好无聊|悶到爆)$/.test(f.clean)) tally('P135', 20, p)
+      if (!f.uncertain && /^(好無聊|好无聊|悶到爆)$/.test(f.clean))
+        book.count('P135', d, p, 20, f.id, 1, undefined, f.id)
       this.firstDual ||= d
       if (this.prevDual) {
         if (f.t - this.prevDual < 3600) this.interval[0]++
@@ -155,7 +161,8 @@ export class Conversations {
           this.greetings.slice(-100).filter(Boolean).length <= 5
         )
           hit('M100')
-        if (gap && prevDay !== undefined && d > addMonths(prevDay, 12)) hit('H015')
+        if (gap && prevDay !== undefined && d > addMonths(prevDay, 12))
+          book.win('H015', d, -1, 1, undefined, undefined, f.id)
         if (picture(f) && picture(s.find((m) => m.p === q)!)) {
           if (this.prevPhoto && d - this.prevPhoto >= 30) hit('M043')
           this.prevPhoto ||= d
@@ -228,6 +235,13 @@ export class Conversations {
       step = 0,
       prevFight = false
     const rolling: number[] = [0, 0]
+    const chars = [0, 0],
+      burstStart = [0, 0]
+    const topics = new Map<string, number>()
+    let topicDay = f.day
+    let departures = 0,
+      farewellAt = 0,
+      resumed = 0
     let left = 0
 
     const laughRuns = [[], []] as number[][]
@@ -235,7 +249,7 @@ export class Conversations {
     const event = (id: string, ok: boolean, n: number, m: Msg, person = -1) => {
       const v = ok ? seq.add(id) : 0
       if (!ok) seq.set(id, 0)
-      if (v === n) book.win(id, m.day, person, v)
+      if (v === n) book.win(id, m.day, person, v, undefined, undefined, m.id)
     }
     for (let i = 0; i < s.length; i++) {
       const m = s[i],
@@ -253,9 +267,9 @@ export class Conversations {
         this.finishYear(before, first <= Date.UTC(before.y, 0, 1) / 86400000 && book.until > before.end)
       }
       this.phrasesYear = y
-      const count = (id: string, n: number, person = -1) => book.count(id, day, person, n, f.id)
-      const self = (id: string, n: number) => book.count(id, day, p, n)
-      const now = (id: string, value = 1, person = -1) => book.win(id, day, person, value)
+      const count = (id: string, n: number, person = -1) => book.count(id, day, person, n, f.id, 1, undefined, m.id)
+      const self = (id: string, n: number) => book.count(id, day, p, n, undefined, 1, undefined, m.id)
+      const now = (id: string, value = 1, person = -1) => book.win(id, day, person, value, undefined, undefined, m.id)
       const before = this.recent
       if (before && !m.uncertain && !before.uncertain && before.p !== p) {
         const delta = m.t - before.t
@@ -267,7 +281,8 @@ export class Conversations {
       }
       const own = this.lastByPerson[p]
       if (own && !m.uncertain && !own.uncertain) {
-        if (own.hour < 22 && shower(own.clean) && day === own.day + 1) self('P140', 10)
+        if (own.hour < 22 && shower(own.clean) && day === own.day + 1)
+          book.count('P140', day, p, 10, undefined, 1, undefined, own.id)
         if (m.t - own.t > DAY && /^(等我一下|等陣|等一等|brb)$/.test(own.clean)) now('H012', 1, p)
         if (m.t - own.t > 7 * DAY && /^(馬上回來|马上回来)$/.test(own.clean)) now('H013', 1, p)
         if (this.nextPresence[p] && m.t - this.nextPresence[p] >= 3600) self('P119', 10)
@@ -310,6 +325,46 @@ export class Conversations {
         rolling[p]++
         while (m.t - s[left].t > 60) rolling[s[left++].p]--
         if (i - left + 1 > 30 && Math.min(...rolling) >= 5) now('C045', i - left + 1)
+      }
+      if (sec && m.len) {
+        // Count non-overlapping bursts, never one pasted message as a burst.
+        while (burstStart[p] < i && m.t - s[burstStart[p]].t > 60) {
+          const out = s[burstStart[p]++]
+          if (out.p === p) chars[p] -= out.len
+        }
+        chars[p] += m.len
+        if (chars[p] > 200 && chars[p] > m.len) {
+          self('P254', 30)
+          chars[p] = 0
+          burstStart[p] = i + 1
+        }
+      }
+      if (day !== topicDay) {
+        topics.clear()
+        topicDay = day
+      }
+      if (dual && t && !m.url && !m.reply) {
+        for (const [id, re] of sharedTopics) {
+          if (!re.test(t)) continue
+          const mask = (topics.get(id) ?? 0) | (1 << p)
+          topics.set(id, mask)
+          if (mask === 3) book.count(id, day, -1, 30, day, 1, undefined, m.id)
+        }
+      }
+      if (m.uncertain) {
+        departures = resumed = 0
+      } else if (bye(t)) {
+        if (!departures || resumed === 3) {
+          if (!departures) farewellAt = m.t
+          departures++
+          resumed = 0
+        }
+      } else if (departures && t) {
+        resumed |= 1 << p
+        if (departures >= 3 && resumed === 3 && m.t - farewellAt >= 1800) {
+          book.win('M155', day, -1, departures, undefined, [departures, Math.floor((m.t - farewellAt) / 60)], m.id)
+          departures = resumed = 0
+        }
       }
       if (hasThai && /^5{3,}\+*$/.test(t)) {
         self('P222', 100)
@@ -455,7 +510,10 @@ export class Conversations {
         if (delta >= 1440 && finalIndex[q] > i) count('P018', 30, p)
         if (m.text && a.text) {
           if (a.text === m.text && !simple(t)) {
-            if (!a.reply && !m.reply && !a.url && !m.url) self('P029', 100)
+            if (!a.reply && !m.reply && !a.url && !m.url) {
+              self('P029', 100)
+              z.add('echo')
+            }
             if (sec && delta <= 10) {
               now('M001')
               book.count('M003', day, -1, 30)
@@ -557,7 +615,7 @@ export class Conversations {
       if (other && visual(a) && visual(m)) {
         fight++
         if (fight === 2 && !prevFight) {
-          book.count('P042', day, -1, 100)
+          book.count('P042', day, -1, 100, undefined, 1, undefined, m.id)
           yr.flags.add('fight')
           prevFight = true
         }

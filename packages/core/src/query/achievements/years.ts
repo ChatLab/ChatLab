@@ -107,7 +107,8 @@ export function annualRules(book: Ledger, years: Year[], first: number) {
     const late = ds.filter((d) => d.hours.every((x) => x & 31)).length
     if (late >= 60) win('Y003', late)
     if (flags.n('fight') >= 100) win('Y004', flags.n('fight'))
-    if (Math.min(a.n('messages'), b.n('messages')) >= 10000) win('Y005', n)
+    if (Math.min(a.n('messages'), b.n('messages')) >= 10000)
+      book.win('Y005', end, -1, n, y, [a.n('messages'), b.n('messages')])
     if (Math.min(...sizes) >= 4 && Math.max(...sizes) <= 2 * Math.min(...sizes)) win('Y006', ds.length)
     if (flags.has('reunion') && ds.filter((d) => d.day >= flags.n('reunion')).length >= 30)
       win('Y007', ds.filter((d) => d.day >= flags.n('reunion')).length)
@@ -155,9 +156,9 @@ export function annualRules(book: Ledger, years: Year[], first: number) {
       win('C117', a.n('ha') + b.n('ha'))
     if (q.every((x) => x === 1) && ds.every((d) => d.chars.every((x) => x >= 100))) win('C069', 4)
     if (days.length <= 5 && n >= 1000 && Math.min(a.n('messages'), b.n('messages')) >= 300) win('H020', n)
-    if (n > 10000 && high <= 0.52 * n) win('M012', n)
+    if (n > 10000 && high <= 0.52 * n) book.win('M012', end, -1, n, y, [a.n('messages'), b.n('messages')])
     if (chats > 100 && !flags.has('ambiguousStart') && Math.max(a.n('start'), b.n('start')) <= 0.55 * chats)
-      win('M014', chats)
+      book.win('M014', end, -1, chats, y, [a.n('start'), b.n('start')])
     const chars = [a.n('chars'), b.n('chars')],
       texts = [a.n('texts'), b.n('texts')]
     if (
@@ -181,7 +182,7 @@ export function annualRules(book: Ledger, years: Year[], first: number) {
     }
     const cmp = (id: string, x: number, z: number, goal: number) => {
       if (bothActive && Math.max(x, z) >= goal && Math.max(x, z) >= 1.2 * Math.min(x, z) && x !== z)
-        win(id, Math.max(x, z), x > z ? 0 : 1)
+        book.win(id, end, x > z ? 0 : 1, Math.max(x, z), y, [x, z])
     }
     const ranks: [string, string, number][] = [
       ['I001', 'messages', 1000],
@@ -201,12 +202,16 @@ export function annualRules(book: Ledger, years: Year[], first: number) {
       ['I021', 'safe', 30],
       ['I022', 'gm', 30],
       ['I028', 'jio', 30],
+      ['I029', 'echo', 30],
+      ['I030', 'P038', 30],
+      ['I031', 'P057', 30],
+      ['I032', 'P032', 100],
     ]
     for (const [id, k, goal] of ranks) cmp(id, a.n(k), b.n(k), goal)
     for (const p of people) {
       const u = yr.person[p]
       if (bothActive && u.n('long') >= 5 && u.n('long') >= 1.2 * yr.person[1 - p].n('long') && u.n('longChars') >= 5000)
-        win('I017', u.n('longChars'), p)
+        book.win('I017', end, p, u.n('longChars'), y, [a.n('long'), b.n('long')])
     }
     if (flags.has('evergreen')) win('Y022')
     if (
@@ -252,7 +257,7 @@ export function annualRules(book: Ledger, years: Year[], first: number) {
         u.latency.median() <= 30 &&
         v.latency.median() >= u.latency.median() * 1.2
       )
-        hit('I004', u.latency.median())
+        book.win('I004', end, p, u.latency.median(), y, [a.latency.median(), b.latency.median()])
       if (chats >= 100 && u.n('start') > 0.7 * chats) hit('P010', u.n('start'))
       if (book.evidence.seconds && u.latency.total() >= 500 && u.latency.median() < 10) hit('P013', u.latency.median())
       if (!flags.has('ambiguousStart') && v.n('start') >= 100) {

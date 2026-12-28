@@ -171,3 +171,92 @@ it('confirms a missing phrase only after a year and 100 active days, keeping its
   assert.equal(check(99), undefined)
   assert.equal(check(100), start + 365)
 })
+
+it('counts only standalone catchphrases and keeps the first qualifying message without its text', () => {
+  const book = new Ledger(evidence, start + 10),
+    stats = new Statistics(book)
+  for (let i = 0; i < 53; i++) {
+    const msg = normalize(
+      row(i, 0, i === 0 ? '好好好好学习' : i === 1 ? '好好好 https://example.com' : '好好好！'),
+      0,
+      evidence
+    )
+    stats.add(msg, i)
+    if (i === 50) assert.ok(!book.awards().some((x) => x.id === 'P243'))
+  }
+  const hit = book.awards().find((x) => x.id === 'P243')
+  assert.equal(hit?.messageId, 52)
+  assert.equal(hit?.occurrences, 51)
+  assert.ok(!JSON.stringify(hit).includes('好好好'))
+})
+
+it('counts shared topics once per day and requires both people in the same conversation', () => {
+  const book = new Ledger(evidence, start + 40),
+    stats = new Statistics(book),
+    chats = new Conversations(book)
+  function pair(i: number, content: string) {
+    const s = ['吃什么', content].map((text, p) =>
+      normalize({ ...row(i, p, text), id: i * 2 + p + 1, ts: row(i, 0, '').ts + p }, p, evidence)
+    )
+    for (const m of s) stats.add(m, s[0].id)
+    chats.process(s, stats.days, stats.years, start, true)
+  }
+  pair(0, '吃瓜')
+  for (let i = 1; i <= 29; i++) {
+    pair(i * 24, '吃火锅')
+    pair(i * 24 + 1, '吃火锅')
+  }
+  assert.ok(!book.awards().some((x) => x.id === 'M156'))
+  pair(30 * 24, '吃火锅')
+  assert.equal(book.awards().find((x) => x.id === 'M156')?.value, 30)
+})
+
+it('requires three distinct goodbyes with two-way conversation after each and at least half an hour', () => {
+  function award(lines: string[], interval: number) {
+    const book = new Ledger(evidence, start + 2),
+      stats = new Statistics(book)
+    const s = lines.map((t, i) =>
+      normalize({ ...row(i, i % 2, t), ts: row(0, 0, t).ts + i * interval }, i % 2, evidence)
+    )
+    for (const m of s) stats.add(m, 1)
+    new Conversations(book).process(s, stats.days, stats.years, start, true)
+    return book.awards().find((x) => x.id === 'M155')
+  }
+  const lines = ['晚安', '等下', '怎么了', '拜拜', '还有件事', '你说', '睡了', '等等', '又怎么了']
+  assert.equal(award(lines, 225)?.messageId, 9)
+  assert.equal(award(lines, 224), undefined)
+  assert.equal(award(['晚安', '拜拜', '睡了', '等等', '好啊'], 500), undefined)
+})
+
+it('requires distinct timed bursts and does not count repeated windows or coarse timestamps', () => {
+  function bursts(seconds: boolean, gap: number) {
+    const book = new Ledger({ ...evidence, seconds }, start + 5),
+      stats = new Statistics(book),
+      chats = new Conversations(book)
+    for (let i = 0; i < 30; i++) {
+      const s = [0, gap, gap + 1].map((dt, j) =>
+        normalize(
+          { ...row(i, 0, '字'.repeat(j === 0 ? 150 : 55)), id: i * 3 + j + 1, ts: row(i, 0, '').ts + dt },
+          0,
+          evidence
+        )
+      )
+      for (const m of s) stats.add(m, s[0].id)
+      chats.process(s, stats.days, stats.years, start, true)
+    }
+    return book.awards().find((x) => x.id === 'P254')
+  }
+  assert.equal(bursts(true, 60)?.occurrences, 30)
+  assert.equal(bursts(true, 61), undefined)
+  assert.equal(bursts(false, 60), undefined)
+})
+
+it('shows the two actual scores when a completed year has a clear praise winner', () => {
+  const book = new Ledger(evidence, dateKey(2025, 1, 2)),
+    stats = new Statistics(book)
+  for (let i = 0; i < 55; i++) stats.add(normalize(row(i, 0, '你真棒'), i < 30 ? 0 : 1, evidence), i)
+  annualRules(book, [...stats.years.values()], start)
+  const hit = book.awards().find((x) => x.id === 'I030')
+  assert.equal(hit?.person, 0)
+  assert.deepEqual(hit?.detail, [30, 25])
+})
