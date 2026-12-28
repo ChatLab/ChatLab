@@ -282,8 +282,11 @@ function score(a: Achievement, value: number) {
         :ui="{
           body: 'p-0 sm:p-0 overflow-y-auto min-h-0',
           header: 'min-h-12 px-5 py-3 sm:py-3',
-          overlay: 'z-50',
-          content: 'z-50 max-w-md max-h-[85dvh] rounded-3xl overflow-hidden',
+          overlay: ['z-50', summary && 'light'],
+          content: [
+            'z-50 max-w-md max-h-[85dvh] rounded-3xl overflow-hidden',
+            summary && 'light scheme-only-light text-default',
+          ],
         }"
         @update:open="!$event && closeProof()"
       >

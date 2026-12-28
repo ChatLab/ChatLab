@@ -10,11 +10,12 @@ const mobileSessions = new Map<string, MobileSessionState>()
 </script>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, provide, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, provide, reactive, ref, watch } from 'vue'
 import { useMediaQuery, useEventListener } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { LoadingDots, LoadingState } from '@/components/UI'
+import soundtrackUrl from '../components/session/mobile/annual/soundtrack.m4a?url'
 import MobileSessionHeader from '../components/session/mobile/MobileSessionHeader.vue'
 import MobileAnalysisTools from '../components/session/mobile/MobileAnalysisTools.vue'
 import TimeSelect from '@/components/common/TimeSelect.vue'
@@ -36,11 +37,42 @@ const sessionId = String(route.params.id)
 const saved = mobileSessions.get(sessionId)
 const mobile = reactive<MobileSessionState>(saved ?? { tab: 'overview', memberId: null })
 const playing = ref(false)
+// Keep one player across the opening, chapters and viewport changes. Only assign
+// a source during a user action, so analysis and restored URLs stay silent.
+const soundtrack = ref<HTMLAudioElement>()
+const music = ref<boolean>()
+function syncMusic() {
+  const audio = soundtrack.value
+  if (!audio) return
+  if (!music.value || document.hidden) {
+    audio.pause()
+    return
+  }
+  if (!audio.src) {
+    audio.volume = 0.35
+    audio.src = soundtrackUrl
+  }
+  void audio.play().catch(() => {
+    // Playback may be interrupted by a pause or blocked until the next tap.
+    if (audio.paused && music.value && !document.hidden) music.value = undefined
+  })
+}
+function startMusic() {
+  // A manual pause takes precedence over tapping "Start" or replaying.
+  music.value ??= true
+}
+watch(music, syncMusic, { flush: 'sync' })
+useEventListener(document, 'visibilitychange', syncMusic)
+onBeforeUnmount(() => soundtrack.value?.pause())
+
 const analysis = computed({
   get: () => route.query.view !== 'report',
   set: (value: boolean) => {
     // A restored report URL must not automatically reveal private messages.
-    if (!value) playing.value = true
+    if (!value) {
+      playing.value = true
+      startMusic()
+    }
     void router.replace({ query: { ...route.query, view: value ? 'analysis' : 'report' } })
   },
 })
@@ -52,6 +84,8 @@ watch(
     if (!show) {
       analysisMounted.value = true
       playing.value = false
+      music.value = undefined
+      if (soundtrack.value?.src) soundtrack.value.currentTime = 0
     }
   },
   { immediate: true }
@@ -193,7 +227,10 @@ watch(
 </script>
 
 <template>
-  <div class="relative flex h-full flex-col md:pt-4 dark:bg-page-dark">
+  <div
+    class="relative flex h-full flex-col md:pt-4"
+    :class="showReport ? 'light scheme-only-light bg-default' : 'dark:bg-page-dark'"
+  >
     <div
       v-if="isSessionSwitching && (!showReport || !session)"
       data-testid="session-switch-loading"
@@ -206,26 +243,32 @@ watch(
       <LoadingDots />
     </div>
 
+    <audio ref="soundtrack" loop preload="none" />
     <template v-if="session">
-      <MobileSessionHeader v-if="isMobile" v-model:analysis="analysis" :session="session" />
+      <MobileSessionHeader v-if="isMobile" v-model:analysis="analysis" v-model:music="music" :session="session" />
       <MobileReport
         v-if="(isMobile || showReport) && session.id === sessionId"
         v-model:playing="playing"
         v-model:year="mobile.year"
         :session="session"
         :visible="showReport"
+        @start="startMusic"
         @reveal="reveal"
       />
 
-      <UButton
-        v-if="showReport && !isMobile"
-        class="absolute right-6 top-5 z-20"
-        variant="soft"
-        icon="i-heroicons-chart-bar"
-        @click="analysis = true"
-      >
-        {{ t('browser.report.analysis') }}
-      </UButton>
+      <div v-if="showReport && !isMobile" class="absolute right-6 top-5 z-20 flex gap-2">
+        <UButton
+          variant="soft"
+          :icon="music ? 'i-heroicons-speaker-wave' : 'i-heroicons-speaker-x-mark'"
+          :aria-label="t('browser.report.music')"
+          :title="t('browser.report.music')"
+          :aria-pressed="!!music"
+          @click="music = !music"
+        />
+        <UButton variant="soft" icon="i-heroicons-chart-bar" @click="analysis = true">
+          {{ t('browser.report.analysis') }}
+        </UButton>
+      </div>
       <!-- Only mount filters for the session that owns this route during page transitions. -->
       <div
         v-if="analysisMounted && currentSessionId === sessionId && session.id === sessionId"

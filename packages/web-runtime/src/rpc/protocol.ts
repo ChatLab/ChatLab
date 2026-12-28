@@ -19,7 +19,7 @@ import type {
   WeekdayActivity,
   TimeDistribution,
   WordFrequencyParams,
-  WordFrequencyResult,
+  getBrowserWordFrequency,
   YearlyActivity,
 } from '@openchatlab/core'
 import type { AnnualSummaryRange, GroupRelationshipGalaxyData, TimeInvestmentResponse } from '@openchatlab/shared-types'
@@ -206,7 +206,7 @@ export interface WebRuntimeTaskMap {
   }
   'analysis.wordFrequency': {
     payload: { sessionId: string; params: Omit<WordFrequencyParams, 'sessionId'>; includeMonthlyTopics?: boolean }
-    result: WordFrequencyResult & { monthlyTopics?: string[][] }
+    result: ReturnType<typeof getBrowserWordFrequency>
   }
   'globalInsight.timeInvestment': {
     payload: { range: AnnualSummaryRange }

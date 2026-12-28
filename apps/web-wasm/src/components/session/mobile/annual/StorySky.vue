@@ -1,0 +1,253 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { usePreferredReducedMotion } from '@vueuse/core'
+import { useI18n } from 'vue-i18n'
+import { field } from './particles'
+import { createStage, raster } from './stage'
+import type { AnnualReport } from '../useAnnualReport'
+
+const props = defineProps<{ scene: string; focus: number; duration: number; report: AnnualReport }>()
+const motion = usePreferredReducedMotion()
+const { t } = useI18n()
+const color = computed(() => (props.scene === 'seasons' ? 'season' + Math.max(0, props.focus) : props.scene))
+const artwork = computed(() => (['topics', 'hush'].includes(props.scene) ? props.scene : 'scatter'))
+const gl = ref<HTMLCanvasElement>()
+const flat = ref<HTMLCanvasElement>()
+let stage: ReturnType<typeof createStage> | undefined
+let ctx: CanvasRenderingContext2D | null = null
+let frame = 0,
+  start = 0,
+  span = 0,
+  density = 1,
+  disposed = false
+let from: Float32Array, to: Float32Array
+let observer: ResizeObserver | undefined
+function progress(now: number) {
+  return span ? Math.min(1, Math.max(0, (now - start) / span)) : 1
+}
+function draw(now: number) {
+  const still = motion.value === 'reduce'
+  const time = still ? 0 : now * 0.001,
+    mix = still ? 1 : progress(now)
+  if (stage) stage.draw(time, mix)
+  else if (ctx) raster(ctx, from, to, time, mix, density)
+  if (!still && (mix < 1 || artwork.value !== 'scatter')) frame = requestAnimationFrame(draw)
+}
+function compose(ms: number, initial = false) {
+  const canvas = flat.value
+  if (!canvas || (!stage && !ctx)) return
+  const w = canvas.clientWidth,
+    h = canvas.clientHeight
+  if (!w || !h) return
+  const unit = Math.min(w, h * 0.54, 500) / 400
+  const dpr = Math.min(devicePixelRatio, 2)
+  density = unit * dpr
+  const n = stage ? 19000 : 6000
+  const make = (key: string) => field(key, props.focus, props.report, t('browser.report.sleep'), n, w / unit, h / unit)
+  const now = performance.now()
+  // Preserve the current pose when a different month is selected mid-transition.
+  if (to && ms) {
+    const x = progress(now)
+    const mix = x * x * (3 - 2 * x)
+    from = x === 1 ? to : from.map((v, i) => v + (to[i] - v) * mix)
+  }
+  to = make(artwork.value)
+  if (initial || !from || !ms) from = initial && ms ? make(artwork.value === 'topics' ? 'fan' : 'scatter') : to
+  start = now
+  span = ms
+  if (stage) stage.set(from, to, w / unit, h / unit, density)
+  else {
+    canvas.width = Math.round(w * dpr)
+    canvas.height = Math.round(h * dpr)
+  }
+  cancelAnimationFrame(frame)
+  draw(now)
+}
+function fallback() {
+  stage?.dispose()
+  stage = undefined
+  if (gl.value) gl.value.hidden = true
+  ctx = flat.value!.getContext('2d')
+  compose(0)
+}
+async function startParticles() {
+  observer = new ResizeObserver(() => compose(0))
+  observer.observe(flat.value!)
+  try {
+    const three = await import('three')
+    if (disposed) return
+    const context = gl.value!.getContext('webgl2', { alpha: false, depth: false, antialias: false })
+    if (context) stage = createStage(gl.value!, context, three)
+    else return fallback()
+    compose(props.duration, true)
+  } catch {
+    if (!disposed) fallback()
+  }
+}
+onMounted(() => {
+  watch(
+    [artwork, () => (props.scene === 'topics' ? props.focus : -1)],
+    ([key], [prev]) => {
+      if (!observer && key !== 'scatter') void startParticles()
+      else compose(key !== prev ? props.duration : 460, prev === 'scatter')
+    },
+    { immediate: true, flush: 'post' }
+  )
+})
+watch(motion, () => compose(0))
+onBeforeUnmount(() => {
+  disposed = true
+  observer?.disconnect()
+  cancelAnimationFrame(frame)
+  stage?.dispose()
+})
+</script>
+<template>
+  <div class="sky" :class="{ quiet: artwork === 'scatter' }" aria-hidden="true">
+    <Transition name="fade">
+      <div :key="color" class="wash" :class="color" />
+    </Transition>
+    <canvas ref="flat" />
+    <canvas ref="gl" @webglcontextlost.prevent="fallback" />
+  </div>
+</template>
+<style scoped>
+.sky,
+.wash,
+canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.sky {
+  isolation: isolate;
+  overflow: hidden;
+  background: var(--base);
+  transition: opacity 0.7s;
+}
+.sky:has(.cover) {
+  opacity: 0;
+}
+@starting-style {
+  .sky {
+    opacity: 0;
+  }
+}
+.fade-leave-active {
+  z-index: 1;
+  transition: opacity 1.1s ease-in-out;
+}
+.fade-leave-to {
+  opacity: 0;
+}
+canvas {
+  z-index: 2;
+  mix-blend-mode: screen;
+  transition: opacity 0.7s;
+}
+.quiet canvas {
+  opacity: 0;
+}
+.meeting {
+  background:
+    radial-gradient(ellipse 85% 40% at 95% 23%, #e0ecea, transparent),
+    radial-gradient(ellipse 84% 47% at 5% 82%, #ffe4c8, transparent),
+    linear-gradient(155deg, #faf8f8, #fffbee 50%, #fcf6f0);
+}
+.overview {
+  background:
+    radial-gradient(ellipse 93% 41% at 100% 86%, #ffd3ac, transparent),
+    linear-gradient(146deg, #fff8ed 20%, #fff2e5 61%, #ffe0c9);
+}
+.season0,
+.season4 {
+  --sky-top: #eff1ff;
+  --sky-edge: #aecaff;
+}
+.season1 {
+  --sky-top: #fff0ec;
+  --sky-edge: #ffbad2;
+}
+.season2 {
+  --sky-top: #f4ffec;
+  --sky-edge: #89e7db;
+}
+.season3 {
+  --sky-top: #fff5c8;
+  --sky-edge: #ffbe80;
+}
+.wash[class*='season'] {
+  background:
+    radial-gradient(ellipse 98% 59% at 96% 52%, var(--sky-edge), transparent),
+    linear-gradient(154deg, var(--sky-top), #fffdf1);
+}
+.topics {
+  background:
+    radial-gradient(ellipse 52% 55% at 78% 43%, #423587, transparent),
+    linear-gradient(156deg, #171236, #100f35 45%, #273c71);
+}
+.words {
+  background:
+    radial-gradient(ellipse 95% 58% at 90% 8%, #d2d5fd, transparent),
+    linear-gradient(140deg, #f5f2ff, #dcf7f1 72%, #e2e5ff);
+}
+.voices,
+.weekend {
+  background:
+    radial-gradient(ellipse at 0 39%, #fffaf0, transparent 62%), linear-gradient(156deg, #ece6ff, #fff6e9 58%, #ffd0a6);
+}
+.talk {
+  background:
+    radial-gradient(ellipse 90% 41% at 85% 50%, #b6494b, transparent),
+    linear-gradient(165deg, #241638, #642452 50%, #281334 83%);
+}
+.rhythm {
+  background:
+    radial-gradient(ellipse 97% 60% at 10% 58%, #573acd, transparent),
+    linear-gradient(152deg, #20134a, #221648 22%, #312699 68%, #292057);
+}
+.hush {
+  background:
+    radial-gradient(ellipse 65% 45% at 54% 48%, #393d94, transparent), linear-gradient(#1a164b, #10102e 68%, #1d2654);
+}
+.night {
+  background:
+    radial-gradient(ellipse 96% 56% at 65% 96%, #672751, transparent),
+    linear-gradient(171deg, #0c1234 14%, #222566 52%, #9e4e52);
+}
+.ticket {
+  background:
+    radial-gradient(ellipse 85% 50% at 97% 14%, #f6b495, transparent),
+    linear-gradient(150deg, #fff4e0, #fff6df 55%, #ffd5aa);
+}
+.peak {
+  background:
+    radial-gradient(ellipse at 100% 42%, #ffce91, transparent 50%),
+    linear-gradient(148deg, #fff1cc, #fff6ea 65%, #eee6ff);
+}
+.achievements {
+  background:
+    radial-gradient(ellipse at 9% 4%, #ffc683, transparent 55%), linear-gradient(156deg, #ffecb5, #fff1df 62%, #e4e0ff);
+}
+.summary {
+  background:
+    radial-gradient(ellipse 88% 60% at 105% 11%, #c7c4ff, transparent),
+    linear-gradient(152deg, #eeefff, #ffebd4 62%, #ffcfa4);
+}
+@container (width >= 520px) and (height < 540px) {
+  .sky:has(.topics) canvas {
+    left: 50%;
+    width: 43%;
+    height: 100%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sky,
+  canvas,
+  .fade-leave-active {
+    transition: none;
+  }
+}
+</style>

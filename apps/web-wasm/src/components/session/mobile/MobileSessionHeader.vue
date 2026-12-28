@@ -11,6 +11,7 @@ import type { AnalysisSession } from '@/types/base'
 
 const props = defineProps<{ session: AnalysisSession }>()
 const analysis = defineModel<boolean>('analysis', { required: true })
+const music = defineModel<boolean>('music')
 const { t, locale } = useI18n()
 const sessionStore = useSessionStore()
 const layout = useLayoutStore()
@@ -55,8 +56,19 @@ function manage() {
       <UIcon name="i-heroicons-chevron-down" class="size-4 shrink-0" />
     </button>
     <button
+      v-if="!analysis"
       type="button"
       class="ml-auto grid size-11 shrink-0 place-items-center"
+      :aria-label="t('browser.report.music')"
+      :aria-pressed="!!music"
+      @click="music = !music"
+    >
+      <UIcon :name="music ? 'i-heroicons-speaker-wave' : 'i-heroicons-speaker-x-mark'" class="size-5" />
+    </button>
+    <button
+      type="button"
+      class="grid size-11 shrink-0 place-items-center"
+      :class="{ 'ml-auto': analysis }"
       :aria-label="t('browser.report.add')"
       aria-haspopup="dialog"
       @click="add"
@@ -165,11 +177,20 @@ function manage() {
   padding: calc(8px + env(safe-area-inset-top)) 4vw 8px 5vw;
   z-index: 5;
 }
+.report-header:has(+ .annual .active:not(.cover)) {
+  color: #29223f;
+}
+.report-header:has(+ .annual :is(.hush, .talk, .night, .rhythm, .topics).active) {
+  color: #fff8ec;
+}
 .mobile-header button {
   min-height: 44px;
   -webkit-tap-highlight-color: transparent;
 }
 @media (prefers-reduced-motion: no-preference) {
+  .report-header:has(+ .annual .moving) {
+    transition: color 0.25s 0.28s;
+  }
   .report-header {
     animation: show-controls 0.3s 0.7s ease-out backwards;
   }

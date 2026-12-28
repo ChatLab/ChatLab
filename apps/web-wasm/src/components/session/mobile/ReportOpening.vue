@@ -4,62 +4,41 @@ import { useI18n } from 'vue-i18n'
 import type { WebRuntimeTaskResult } from '@openchatlab/web-runtime'
 import { useBrowserRuntimeRpc } from '@/services/browser-runtime/service'
 import { reportRuntimeLog } from '@/services/log-report'
+import OpeningMonths from './annual/OpeningMonths.vue'
+import type { AnnualReport } from './useAnnualReport'
 
 const props = defineProps<{
   autoplay: boolean
   sessionId: string
+  platform: string
   rightSpeakerId?: string
   range: { startTs: number; endTs: number }
-  months: { month: number; count: number; daily: number[]; topics: string[] }[]
+  months: AnnualReport['months']
 }>()
 const emit = defineEmits<{ finish: [] }>()
 const { locale, t } = useI18n()
 const excerpts = shallowRef<WebRuntimeTaskResult<'analysis.reportMessages'>>()
 const dates = computed(() => new Intl.DateTimeFormat(locale.value, { month: 'short', day: 'numeric' }))
-const activeMonths = props.months
-  .filter((m) => m.count > 0)
-  .map((m) => {
-    const peak = Math.max(...m.daily)
-    const activeDays = m.daily.filter(Boolean).length
-    let run = 0
-    let longest = 0
-    let end = 0
-    for (const [day, count] of m.daily.entries()) {
-      run = count ? run + 1 : 0
-      if (run > longest) {
-        longest = run
-        end = day
-      }
-    }
-    // A week-long streak is worth calling out unless it repeats the active-day total.
-    const streak = longest >= 7 && longest < activeDays
-    const from = streak ? end - longest + 1 : m.daily.indexOf(peak)
-    const to = streak ? end : from
-    return { ...m, activeDays, peak, streak, from, to }
-  })
-
-function monthHighlight(month: (typeof activeMonths)[number]) {
-  const { activeDays, from, to, peak, streak } = month
-  const year = new Date(props.range.startTs * 1000).getFullYear()
-  const first = new Date(year, month.month, from + 1)
-  if (activeDays === 1) {
-    return first.toLocaleDateString(locale.value, { month: 'short', day: 'numeric', weekday: 'long' })
+const firstTime = computed(() => {
+  const first = excerpts.value?.[0]
+  if (!first) return
+  const instant = new Date(first.timestamp * 1000)
+  return {
+    iso: instant.toISOString(),
+    date: instant.toLocaleDateString(locale.value, { year: 'numeric', month: 'short', day: 'numeric' }),
+    clock: instant.toLocaleTimeString(locale.value, {
+      hourCycle: 'h23',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    }),
   }
-  if (streak) {
-    return t('browser.report.monthStreak', {
-      dates: dates.value.formatRange(first, new Date(year, month.month, to + 1)),
-      days: to - from + 1,
-    })
-  }
-  return t(
-    'browser.report.monthPeak',
-    { date: dates.value.format(first), count: peak.toLocaleString(locale.value) },
-    peak
-  )
-}
-
+})
+const activeMonths = props.months.filter((m) => m.count > 0)
+const calendar = ref<InstanceType<typeof OpeningMonths>>()
 const coverDelay = ref<string>()
 const opening = ref<HTMLElement>()
+const backdrop = ref<HTMLElement>()
 const viewport = ref<HTMLElement>()
 const track = ref<HTMLElement>()
 const stream = ref<HTMLElement>()
@@ -83,11 +62,50 @@ function skip() {
   emit('finish')
 }
 
+// Type in the middle of the screen, then settle into the first message's own date label.
+function typeFirstTime(stamp: HTMLTimeElement, viewport: DOMRect, inset: number) {
+  const label = stamp.getBoundingClientRect()
+  const x = viewport.left + viewport.width / 2 - (label.left + label.width / 2)
+  const y = viewport.top + viewport.height * 0.46 - (label.top + inset + label.height / 2)
+  const scale = Math.min(2.25, (viewport.width * 0.84) / label.width)
+  const clock = stamp.querySelector('b')!
+  const caret = stamp.querySelector('i')!
+  // Measure the finished line once so neither punctuation nor the clock shifts earlier digits.
+  let at = 240
+  const letters = Array.from(stamp.querySelectorAll('span'), (char) => {
+    if (char === clock.firstElementChild) at += 130
+    const delay = at
+    at += char.classList.contains('unit') || char.textContent === ':' ? 110 : 66
+    return { char, delay, left: char.getBoundingClientRect().right - label.left }
+  })
+  const settle = at + 390
+  const stops: Keyframe[] = [{ transform: 'none', offset: 0, easing: 'steps(1, end)' }]
+  for (const { char, left, delay } of letters) {
+    char.animate([{ opacity: 0 }, { opacity: 1 }], { delay, duration: 65, fill: 'backwards' })
+    stops.push({ transform: `translateX(${left}px)`, offset: delay / settle, easing: 'steps(1, end)' })
+  }
+  caret.animate(stops, { duration: settle })
+  caret.animate([{ opacity: 0 }, { opacity: 1, offset: 0.1 }, { opacity: 1, offset: 0.92 }, { opacity: 0 }], {
+    duration: settle,
+  })
+  const move = { delay: settle, duration: 780, easing: 'cubic-bezier(.65,0,.22,1)', fill: 'backwards' } as const
+  backdrop.value?.animate([{ opacity: 0 }, { opacity: 1 }], move)
+  stamp.animate(
+    [
+      { transform: `translate(${x}px,${y}px) scale(${scale})`, color: 'var(--ink)' },
+      { transform: 'none', color: 'var(--muted)' },
+    ],
+    move
+  )
+  clock.animate([{ color: 'var(--accent)' }, { color: 'var(--muted)' }], move)
+  return settle + move.duration - 120
+}
+
 function play() {
   const reel = track.value
   const windowEl = viewport.value
   const belt = stream.value
-  if (!reel || !windowEl || !belt || !opening.value || !skipButton.value) return
+  if (!reel || !windowEl || !belt || !opening.value || !skipButton.value || !calendar.value) return
 
   // Use the yearly cadence as a baseline for the opening.
   const weights = Array.from({ length: 100 }, (_, i) => {
@@ -112,23 +130,24 @@ function play() {
   const distance = reel.offsetHeight + inset + Math.max(height * 0.24, inset) - height
   const rows = Array.from(reel.children).slice(0, intervals.length) as HTMLElement[]
   const blank = 500
-  let intro = blank
+  const stamp = reel.querySelector('time')
+  const firstAt = stamp ? typeFirstTime(stamp, windowEl.getBoundingClientRect(), inset) : blank
+  let intro = firstAt
   const arrivals = rows.map((row, i) => {
     // Keep the yearly timing budget separate from the speed of each incoming bubble.
     if (i > 0) intro += Math.min(intervals[i], weights[i] * unit)
     const push = Math.max(0, row.offsetTop + row.offsetHeight + 2 * inset - height)
     return { row, time: intro, push }
   })
-  if (rows.length && rows.length < intervals.length) intro += blank
+  // Leave a lone reply on screen for a full beat before the calendar fades in.
+  if (rows.length && rows.length < intervals.length) intro += rows.length === 1 ? firstGaps[0] + 300 : blank
 
   const braking = 4700 * Math.min(1, distance / (height * 3))
   const change = 200
   const tail = Math.max(change / 2, braking * 0.6)
+  // Keep the original travel budget for the bubbles, independent of the new calendar speed.
   const monthTime = activeMonths.some((month) => month.topics.length) ? 1400 : 900
   const duration = Math.max(900 + braking, change / 2 + activeMonths.length * monthTime + tail)
-  // Speed up the calendar alone, keeping the opening reel and each transition unchanged.
-  const monthSpan = (duration - tail - change / 2) / 1.3
-  const hide = monthSpan + change / 2
 
   // Average neighboring stops to keep wrapped replies on the same rhythm.
   const pops = arrivals.slice(0, popCount + handoff).map(({ row, time, push }, i) => ({
@@ -191,7 +210,17 @@ function play() {
     const transition = Math.max(0, (i + 1 - popCount) / handoff)
     const beat = velocity ? stride / velocity : intervals[i]
     const bounce = Math.max(0, Math.min(1, (i - 3) / 9)) * (1 - transition)
-    pops[i].row.animate(
+    const { row } = pops[i]
+    // The timestamp is already in place when the first speaker and bubble appear.
+    if (i === 0) {
+      row.querySelector('small > span')!.animate([{ opacity: 0 }, { opacity: 1 }], {
+        delay: at,
+        duration: 200,
+        fill: 'backwards',
+      })
+    }
+    const target = i === 0 ? row.querySelector('.bubble')! : row
+    target.animate(
       [
         { opacity: 0, transform: `translateY(20px) scale(${0.95 - 0.2 * bounce})` },
         { opacity: 1, transform: 'none' },
@@ -211,7 +240,7 @@ function play() {
     let at = arrival.time
     if (arrival.push) {
       const step = arrival.push - offset
-      if (!speed) time = pops[i - 1]?.time ?? blank
+      if (!speed) time = pops[i - 1]?.time ?? firstAt
       // The cadence sets the speed. Wrapped lines take more time to move the
       // extra distance instead of speeding up and slowing down for a single row.
       const cadence = (2 * stride) / (intervals[i] + intervals[i + 1])
@@ -280,45 +309,40 @@ function play() {
     excerpts.value = undefined
   }
 
+  // Let the report colors return as the real messages blur into the calendar.
+  backdrop.value?.animate([{ opacity: 1 }, { opacity: 0 }], {
+    delay: intro - 600,
+    duration: 600 + change,
+    easing: 'ease-in-out',
+    fill: 'forwards',
+  })
+  // Start the loop behind the live bubbles before crossfading the two moving layers.
+  const crossfade = intro - 90
+  const overlap = 300
   const clear = { opacity: 1, filter: 'blur(0px)' }
   windowEl.animate(
     [
       clear,
-      { ...clear, offset: (intro - 300) / total },
-      { opacity: 0.34, filter: 'blur(4px)', offset: (intro + change) / total },
+      { ...clear, offset: (intro - 400) / total },
+      { opacity: 0.34, filter: 'blur(4px)', offset: crossfade / total },
+      { opacity: 0, filter: 'blur(4px)', offset: (crossfade + overlap) / total },
       { opacity: 0, filter: 'blur(4px)' },
     ],
     { duration: total, fill: 'forwards' }
   )
   // The same loop runs behind every month and the cover. Only its opacity changes.
-  belt.style.setProperty('--drift-delay', intro + change + 'ms')
-  belt.animate([{ opacity: 0 }, { opacity: 0.34 }], { delay: intro + change, duration: 300, fill: 'both' })
+  const coverAt = calendar.value.play(intro)
+  belt.style.setProperty('--drift-delay', intro - 450 + 'ms')
+  belt.animate([{ opacity: 0 }, { opacity: 0.34 }], { delay: crossfade, duration: overlap, fill: 'both' })
   belt.animate([{ opacity: 0.34 }, { opacity: 0.23 }], {
-    delay: intro + hide - 210,
+    delay: coverAt - 210,
     duration: 1380,
     fill: 'forwards',
   })
 
-  // Adjacent months travel one row together, so their labels never overlap.
-  const step = monthSpan / activeMonths.length
-  const length = step + change
-  const easing = 'cubic-bezier(.45,0,.25,1)'
-  opening.value.querySelectorAll('.month').forEach((element, i) => {
-    element.animate(
-      [
-        { opacity: 0, transform: 'translateY(100%)', easing },
-        { opacity: 1, transform: 'none', offset: change / length },
-        { opacity: 1, transform: 'none', offset: step / length, easing },
-        { opacity: 0, transform: 'translateY(-100%)' },
-      ],
-      { delay: intro + i * step, duration: length }
-    )
-  })
-
-  // Queue the cover up front, starting halfway through the last month's exit.
-  coverDelay.value = intro + hide + 'ms'
+  coverDelay.value = coverAt + 'ms'
   const fade = skipButton.value.animate([{ opacity: 1 }, { opacity: 0 }], {
-    delay: intro + hide + 2420,
+    delay: coverAt + 2420,
     duration: 400,
     fill: 'forwards',
   })
@@ -354,19 +378,37 @@ onBeforeUnmount(stop)
 </script>
 
 <template>
-  <slot v-if="!autoplay && !coverDelay" :joined="false" />
-  <div v-else ref="opening" class="opening" :style="{ '--cover-delay': coverDelay }">
+  <div
+    ref="opening"
+    class="opening"
+    :data-platform="platform.trim().toLowerCase()"
+    :style="{ '--cover-delay': coverDelay }"
+  >
+    <div v-if="excerpts?.length" ref="backdrop" class="chat-backdrop" />
     <div v-if="excerpts" ref="viewport" class="viewport">
       <div ref="track" class="lines">
         <div
-          v-for="line in excerpts"
+          v-for="(line, i) in excerpts"
           :key="line.id"
           class="line"
           :class="{ right: line.senderPlatformId === rightSpeakerId }"
         >
           <small>
             <span class="truncate">{{ line.senderName }}</span>
-            {{ dates.format(line.timestamp * 1000) }}
+            <time
+              v-if="i === 0 && firstTime"
+              :datetime="firstTime.iso"
+              :aria-label="`${firstTime.date} ${firstTime.clock}`"
+            >
+              <span v-for="(char, j) in firstTime.date" :key="j" :class="{ unit: /[年月日]/.test(char) }">
+                {{ char }}
+              </span>
+              <b>
+                <span v-for="(char, j) in firstTime.clock" :key="j">{{ char }}</span>
+              </b>
+              <i aria-hidden="true" />
+            </time>
+            <template v-else>{{ dates.format(line.timestamp * 1000) }}</template>
           </small>
           <div class="bubble">
             <span class="line-clamp-2">{{ line.content }}</span>
@@ -374,53 +416,20 @@ onBeforeUnmount(stop)
         </div>
       </div>
     </div>
-    <div class="stream" aria-hidden="true">
+    <div v-if="autoplay || coverDelay" class="stream" aria-hidden="true">
       <div ref="stream" class="belt">
         <div v-for="copy in 2" :key="copy">
           <div v-for="(width, i) in bubbles" :key="i" class="line ghost" :class="{ right: width < 0 }">
-            <div class="bubble" :class="{ long: Math.abs(width) > 230 }" :style="{ width: Math.abs(width) + 'px' }" />
+            <div class="bubble" :style="{ width: Math.abs(width) + 'px' }">
+              <span v-if="Math.abs(width) > 230" />
+            </div>
           </div>
         </div>
       </div>
     </div>
-    <slot v-if="coverDelay" :joined="true" />
-    <div v-if="autoplay" class="calendar">
-      <div v-for="month in activeMonths" :key="month.month" class="month">
-        <strong>{{ new Date(2000, month.month).toLocaleDateString(locale, { month: 'short' }) }}</strong>
-        <div v-if="month.topics.length" class="topics">
-          <template v-for="(word, i) in month.topics" :key="word">
-            <span v-if="i" aria-hidden="true">·</span>
-            <b class="truncate">{{ word }}</b>
-          </template>
-        </div>
-        <div class="stats">
-          {{ t('browser.sessions.messages', { count: month.count.toLocaleString(locale) }, month.count) }}
-          <span aria-hidden="true">·</span>
-          {{ t('browser.report.chattedDays', { days: month.activeDays }, month.activeDays) }}
-        </div>
-        <div class="daily" aria-hidden="true">
-          <i
-            v-for="(count, day) in month.daily"
-            :key="day"
-            :class="{ quiet: !count, highlighted: day >= month.from && day <= month.to }"
-            :style="{ height: (count / month.peak) * 100 + '%' }"
-          />
-        </div>
-        <div v-if="!month.topics.length" class="highlight">
-          <UIcon
-            :name="
-              month.activeDays === 1
-                ? 'i-heroicons-calendar-days-solid'
-                : month.streak
-                  ? 'i-heroicons-bolt-solid'
-                  : 'i-heroicons-fire-solid'
-            "
-            class="highlight-icon"
-          />
-          {{ monthHighlight(month) }}
-        </div>
-      </div>
-    </div>
+    <OpeningMonths ref="calendar" :months="months" :playing="autoplay">
+      <slot v-if="!autoplay || coverDelay" :joined="!!coverDelay" />
+    </OpeningMonths>
     <button v-if="autoplay" ref="skipButton" type="button" class="skip" @click="skip">
       {{ t('browser.report.skip') }}
       <UIcon name="i-heroicons-forward-solid" />
@@ -430,11 +439,50 @@ onBeforeUnmount(stop)
 
 <style scoped>
 .opening {
+  --winter: light-dark(#5484e7, #91c7ff);
+  --spring: light-dark(#ef6392, #ffa3c9);
+  --summer: light-dark(#10acaa, #65eee6);
+  --autumn: light-dark(#ed8536, #ffc388);
+  --chat-bg: light-dark(#f0f3f7, #171b22);
+  --received: light-dark(#fff, #2c3038);
+  --sent: light-dark(#d9eaff, #28527e);
+  --chat-meta: light-dark(#61666c, #afb6bc);
   position: absolute;
   inset: var(--top) 0 0;
   display: grid;
   place-items: center;
   padding-bottom: calc(8 * var(--u) + env(safe-area-inset-bottom));
+}
+.opening[data-platform='weixin'],
+.opening[data-platform='wechat'] {
+  --chat-bg: light-dark(#ededed, #111);
+  --received: light-dark(#fff, #2c2c2c);
+  --sent: light-dark(#95ec69, #38a569);
+  --sent-text: #0b190e;
+  --bubble-radius: 5px;
+  --tail-top: min(50% - 7px, 1em);
+  --tail: path('M10 0V14L2 8Q1 7 2 6Z');
+}
+.opening[data-platform='whatsapp'] {
+  --chat-bg: light-dark(#efeae2, #0b141a);
+  --received: light-dark(#fff, #202c33);
+  --sent: light-dark(#d9fdd3, #005c4b);
+  --bubble-radius: 9px;
+  --tail: path('M18 0H2Q0 0 1.5 2.3L8 11H18Z');
+}
+.opening[data-platform='line'] {
+  --chat-bg: light-dark(#94b2d9, #192333);
+  --sent: light-dark(#87e65a, #72ce50);
+  --sent-text: #10200e;
+  --chat-meta: light-dark(#293f5e, #b2bfd4);
+  --bubble-radius: 18px;
+  --tail: path('M3 1Q9 4 17 4V15Q7 13 3 1Z');
+}
+.chat-backdrop {
+  position: absolute;
+  inset: calc(-1 * var(--top)) 0 0;
+  background: var(--chat-bg);
+  pointer-events: none;
 }
 .viewport {
   position: absolute;
@@ -484,7 +532,7 @@ onBeforeUnmount(stop)
   padding: 18px 16px;
 }
 .ghost .bubble::before,
-.ghost .long::after {
+.ghost .bubble span {
   content: '';
   display: block;
   height: 11px;
@@ -492,7 +540,7 @@ onBeforeUnmount(stop)
   opacity: 0.58;
   background: repeating-linear-gradient(90deg, currentColor 0 11px, transparent 11px 14px);
 }
-.ghost .long::after {
+.ghost .bubble span {
   width: 62%;
   margin-top: 10px;
 }
@@ -505,129 +553,88 @@ onBeforeUnmount(stop)
   text-align: left;
 }
 .line {
+  --muted: var(--chat-meta);
   display: flex;
   flex-direction: column;
   align-items: start;
+  color: light-dark(#111b21, #f1f4f6);
   transform-origin: bottom left;
 }
 small {
   margin: 0 4px 5px;
+  max-width: calc(100% - 8px);
   display: flex;
   align-items: center;
   gap: 8px;
   color: var(--muted);
   font-size: 12px;
 }
-small span {
+small > span {
   max-width: 43cqw;
 }
+time {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: baseline;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: pre;
+  letter-spacing: 0.025em;
+}
+time .unit {
+  margin: 0 0.1em;
+  font-size: 0.82em;
+  font-weight: 400;
+}
+time b {
+  display: flex;
+  margin-left: 0.5em;
+  font-weight: inherit;
+}
+time i {
+  position: absolute;
+  inset: 0.23em auto 0.23em 1px;
+  width: 1px;
+  background: var(--accent);
+  box-shadow: 0 0 5px var(--accent);
+  opacity: 0;
+}
 .bubble {
+  position: relative;
   max-width: 84%;
-  border-radius: 19px 19px 19px 4px;
-  background: var(--paper);
-  box-shadow: 0 4px 20px var(--shadow);
+  border-radius: var(--bubble-radius, 19px 19px 19px 4px);
+  background: var(--received);
+  box-shadow: 0 1px 3px #00000010;
   padding: 11px 16px;
   font-size: clamp(15px, 4.3cqw, 19px);
   line-height: 1.45;
   overflow-wrap: anywhere;
+}
+/* The tail overlaps the bubble at x = 8 so the join stays solid during the bounce. */
+.bubble::after {
+  content: '';
+  position: absolute;
+  top: var(--tail-top, 0);
+  left: -8px;
+  width: 18px;
+  height: 16px;
+  background: inherit;
+  clip-path: var(--tail, inset(50%));
 }
 .right {
   align-items: end;
   transform-origin: bottom right;
 }
 .right .bubble {
-  border-radius: 19px 19px 4px 19px;
-  background: var(--pink);
-  color: white;
+  border-radius: var(--bubble-radius, 19px 19px 4px 19px);
+  background: var(--sent);
+  color: var(--sent-text, inherit);
 }
-.calendar {
-  position: absolute;
-  inset: 0 6cqw var(--bottom);
-  margin-block: auto;
-  height: max-content;
-  display: grid;
-  overflow: clip;
-  text-align: left;
-  font-weight: 600;
-  font-size: clamp(15px, 4.6cqw, 21px);
-  color: var(--accent);
-  text-shadow: 0 0 24px var(--paper);
-  pointer-events: none;
-}
-.month {
-  grid-area: 1 / 1;
-  min-width: 0;
-  opacity: 0;
-}
-.month strong {
-  display: block;
-  font:
-    800 min(29cqw, 20cqh)/1.16 system-ui,
-    sans-serif;
-  letter-spacing: -0.06em;
-}
-.topics {
-  display: flex;
-  align-items: center;
-  gap: 0.36em;
-  margin-block: 0.5cqh 1cqh;
-  font-size: clamp(20px, 6.4cqw, 32px);
-  line-height: 1.35;
-  color: var(--ink);
-}
-.topics span {
-  color: var(--accent);
-}
-.topics + .stats {
-  font-size: 0.88em;
-  color: var(--muted);
-}
-.stats {
-  display: flex;
-  align-items: center;
-  gap: 2cqw;
-  color: var(--ink);
-  font-variant-numeric: tabular-nums;
-}
-.stats span {
-  color: var(--accent);
-}
-.daily {
-  display: flex;
-  align-items: end;
-  width: min(70cqw, 320px);
-  height: clamp(25px, 4.5cqh, 46px);
-  margin-top: 1.5cqh;
-  gap: clamp(2px, 0.65cqw, 3px);
-}
-.daily i {
-  flex: 1;
-  min-height: 5px;
-  border-radius: 6px;
-  background: currentColor;
-  opacity: 0.55;
-}
-.daily .quiet {
-  min-height: 3px;
-  opacity: 0.18;
-}
-.daily .highlighted {
-  opacity: 1;
-}
-.highlight {
-  display: flex;
-  align-items: center;
-  gap: 0.4em;
-  margin-top: 1.4cqh;
-  font-size: clamp(14px, 4cqw, 18px);
-  font-variant-numeric: tabular-nums;
-  color: var(--ink);
-}
-.highlight-icon {
-  width: 1.15em;
-  height: 1.15em;
-  flex-shrink: 0;
-  color: var(--accent);
+.right .bubble::after {
+  left: auto;
+  right: -8px;
+  transform: scaleX(-1);
 }
 .skip {
   position: absolute;

@@ -126,6 +126,74 @@ describe('getBrowserWordFrequency', () => {
     assert.equal(result.posTagStats?.find((item) => item.tag === 'v')?.count, 4)
   })
 
+  it('separates shared night greetings and monthly speaker counts from repeated messages by one person', () => {
+    const startTs = new Date(2026, 0, 1).getTime() / 1000
+    const add = raw.prepare('INSERT INTO message (sender_id, ts, type, content) VALUES (?, ?, 0, ?)')
+    const midnight = new Date(2026, 1, 1).getTime() / 1000
+    add.run(1, midnight - 600, 'Good night!')
+    add.run(1, midnight - 20, 'good night')
+    add.run(2, midnight + 20, '晚安。')
+    add.run(1, midnight + 86400, '晚安')
+    add.run(1, midnight + 86401, '晚安')
+    add.run(1, midnight + 86402, 'concert concert')
+    add.run(2, midnight + 86403, 'concert')
+    add.run(2, midnight + 86400, 'first')
+    const result = getBrowserWordFrequency(
+      database,
+      { sessionId: 's', locale: 'en-US', timeFilter: { startTs }, enableStopwords: false },
+      { includeMonthlyTopics: true }
+    )
+    assert.deepEqual(result.report?.nightReply, [midnight - 20, midnight + 20])
+    assert.deepEqual(result.report?.mutualNights.flat(), [31])
+    assert.deepEqual(result.report?.mutualNights[0], [31])
+    assert.deepEqual(
+      result.report?.months[1].find((t) => t.word === 'concert'),
+      { word: 'concert', count: 3, firstCount: 2 }
+    )
+    assert.equal(result.report?.firstId, 1)
+    assert.deepEqual(result.report?.openings, { 1: 1, 2: 1 })
+  })
+
+  it('does not illustrate a night scene with daytime greetings or drop words that fell below a monthly cutoff', () => {
+    const startTs = new Date(2026, 0, 1, 13).getTime() / 1000
+    const add = raw.prepare('INSERT INTO message (sender_id, ts, type, content) VALUES (?, ?, 0, ?)')
+    add.run(1, startTs, '晚安')
+    add.run(2, startTs + 65, '晚安')
+    add.run(1, startTs + 66, 'concert')
+    add.run(2, new Date(2026, 1, 1, 13).getTime() / 1000, 'concert')
+    const read = () =>
+      getBrowserWordFrequency(
+        database,
+        { sessionId: 's', locale: 'en-US', timeFilter: { startTs }, enableStopwords: false },
+        { includeMonthlyTopics: true }
+      )
+    assert.equal(read().report?.nightReply, undefined)
+    const night = startTs + 10 * 3600
+    add.run(2, night, '晚安')
+    add.run(1, night + 120, '晚安')
+    const result = read()
+    assert.deepEqual(result.report?.nightReply, [night, night + 120])
+    assert.deepEqual(result.report?.wordMonths[result.words.findIndex((w) => w.word === 'concert')].slice(0, 2), [1, 1])
+  })
+
+  it('keeps a two-speaker exchange together across midnight but breaks after a 30-minute silence', () => {
+    const add = raw.prepare("INSERT INTO message (sender_id, ts, type, content) VALUES (?, ?, 0, 'hi')")
+    const start = new Date(2026, 1, 1, 23, 50).getTime() / 1000
+    const read = () =>
+      getBrowserWordFrequency(
+        database,
+        { sessionId: 's', locale: 'en-US', timeFilter: { startTs: start } },
+        { includeMonthlyTopics: true }
+      ).report?.conversation
+    for (const offset of [7200, 8100, 9500, 11200]) add.run(1, start + offset)
+    assert.equal(read(), undefined)
+    add.run(2, start + 1800)
+    add.run(1, start)
+    add.run(1, start + 1801)
+    add.run(2, start + 3602)
+    assert.deepEqual(read(), { startTs: start, endTs: start + 1801, count: 3 })
+  })
+
   it('segments browser-safe text and preserves filters without Node NLP dependencies', () => {
     const result = getBrowserWordFrequency(database, {
       sessionId: 'session-one',

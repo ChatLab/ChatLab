@@ -309,6 +309,15 @@ function songId(u: URL) {
   const id = match[1] === 'song' ? match[2] : u.searchParams.get('i')
   return id && /^\d+$/.test(id) ? id : undefined
 }
+export function normalizePhrase(text: string) {
+  return text
+    .normalize('NFKC')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .replace(/[.!?。～~…]+$/u, '')
+    .toLowerCase()
+}
+
 export function normalize(row: Row, p: number, e: Evidence): Msg {
   const t = row.ts,
     day = localDay(t),
@@ -339,12 +348,7 @@ export function normalize(row: Row, p: number, e: Evidence): Msg {
     }
   }
   const url = links[0]?.url ?? ''
-  const clean = text
-    .normalize('NFKC')
-    .trim()
-    .replace(/\s+/g, ' ')
-    .replace(/[.!?。～~…]+$/u, '')
-    .toLowerCase()
+  const clean = normalizePhrase(text)
   const compact = text.replace(/\s/g, '')
   const complex = /\u200d|\uFE0F|\p{M}|\p{Extended_Pictographic}|\p{Regional_Indicator}|[\u{10000}-\u{10FFFF}]/u.test(
     compact

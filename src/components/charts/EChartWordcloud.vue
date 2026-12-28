@@ -62,10 +62,8 @@ const heightStyle = computed(() => {
   return props.height
 })
 
-// 检测暗色模式
-const isDark = computed(() => {
-  return document.documentElement.classList.contains('dark')
-})
+// A local theme (e.g. the annual report) takes precedence over the app theme.
+const themeRoot = computed(() => chartRef.value?.closest('.light, .dark') ?? document.documentElement)
 
 // 颜色方案
 const colorSchemes = {
@@ -162,7 +160,7 @@ const getOption = () => {
           focus: 'self',
           textStyle: {
             shadowBlur: 10,
-            shadowColor: isDark.value ? 'rgba(255,255,255,0.5)' : 'rgba(0,0,0,0.3)',
+            shadowColor: themeRoot.value.classList.contains('dark') ? 'rgba(255,255,255,0.5)' : 'rgba(0,0,0,0.3)',
           },
         },
         data: seriesData,
@@ -223,11 +221,6 @@ watch(() => props.colorScheme, updateChart)
 // 监听字体大小倍率变化
 watch(() => props.sizeScale, updateChart)
 
-// 监听主题变化
-watch(isDark, () => {
-  initChart()
-})
-
 // 监听加载状态
 watch(
   () => props.loading,
@@ -251,11 +244,10 @@ onMounted(() => {
   initChart()
   window.addEventListener('resize', handleResize)
 
-  // 监听 HTML 元素的 class 变化（用于检测暗色模式切换）
   observer = new MutationObserver(() => {
     initChart()
   })
-  observer.observe(document.documentElement, {
+  observer.observe(themeRoot.value, {
     attributes: true,
     attributeFilter: ['class'],
   })

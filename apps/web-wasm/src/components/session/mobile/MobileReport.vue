@@ -9,11 +9,16 @@ import { useToast } from '@/composables/useToast'
 import { reportError } from '@/services/log-report'
 import logo from '@/assets/images/logo.svg'
 import ReportOpening from './ReportOpening.vue'
+import ReportChapters from './annual/ReportChapters.vue'
+import MemoryScene from './annual/MemoryScene.vue'
+import FirstDay from './annual/FirstDay.vue'
+import Journey from './annual/Journey.vue'
+import StorySky from './annual/StorySky.vue'
+import { useStoryMotion } from './annual/useStoryMotion'
 import { useAnnualReport } from './useAnnualReport'
 
 const props = defineProps<{ session: AnalysisSession; visible: boolean }>()
 const playing = defineModel<boolean>('playing', { required: true })
-const page = ref(0)
 const year = defineModel<number>('year')
 const { t, locale } = useI18n()
 const { years, report, loading, failed, stage, retry } = useAnnualReport(
@@ -26,54 +31,85 @@ const closingLine = computed(() => {
   if (report.value && report.value.year < today.year()) return t('browser.report.yearEnded')
   return today.month() === 11 ? t('browser.report.yearEnding') : t('browser.report.yearSoFar')
 })
-const words = computed(() => report.value?.words ?? [])
 const toast = useToast()
 const motion = usePreferredReducedMotion()
 const opening = computed(() => playing.value && motion.value !== 'reduce')
 const replayId = ref(0)
-const story = ref<HTMLElement>()
 const saving = ref(false)
 const AchievementCollection = defineAsyncComponent(() => import('../achievements/AchievementCollection.vue'))
-const emit = defineEmits<{ reveal: [] }>()
+const emit = defineEmits<{ start: []; reveal: [] }>()
 const ready = ref(false)
-const advancing = ref(false)
-const scenes = computed(() => [
-  'cover',
-  'overview',
-  'rhythm',
-  'topics',
-  'peak',
-  ...(isPrivate.value ? ['achievements'] : []),
-  'summary',
-])
-function startAdvance() {
-  advancing.value = ready.value && scenes.value[page.value] === 'achievements' && !document.hidden
-}
-function complete() {
-  if (ready.value && props.visible && !document.hidden && scenes.value[page.value] === 'achievements') emit('reveal')
-}
-watch([year, () => props.visible, opening], () => {
-  ready.value = false
-  advancing.value = false
-})
 const isPrivate = computed(() => props.session.type === 'private')
+const pair = computed(() => isPrivate.value && report.value?.voices.length === 2)
+const compareOpenings = computed(() => pair.value && !!report.value?.voices.some((v) => v.openings))
+const mutual = computed(() => pair.value && !!report.value?.mutualNights.some((days) => days.length))
+const scenes = computed(() => {
+  const data = report.value
+  if (!data) return []
+  const chapters = ['cover', 'meeting', 'overview']
+  if (data.months.filter((m) => m.count).length > 1) chapters.push('seasons')
+  if (data.months.some((month) => month.representative)) chapters.push('topics')
+  if (data.words.length) chapters.push('words')
+  else if (data.activeDays > 1) chapters.push('weekend')
+  if (data.voices.length > 1) chapters.push('voices')
+  const talk = data.conversation
+  if (talk && talk.endTs - talk.startTs >= 60) chapters.push('talk')
+  chapters.push('rhythm')
+  if (pair.value && data.nightReply) chapters.push('hush')
+  if (mutual.value || data.lateDays.some((days) => days.length)) chapters.push('night')
+  if (data.activeDays > 1) chapters.push('ticket')
+  chapters.push('peak')
+  if (pair.value) chapters.push('achievements')
+  return [...chapters, 'summary']
+})
+const { story, page, outgoing, duration, reset, goTo, onWheel, onKey, onTouchStart, onTouchEnd } = useStoryMotion(
+  scenes,
+  opening,
+  motion,
+  () => {
+    if (page.value === 0) emit('start')
+    if (ready.value && props.visible && !document.hidden && scenes.value[page.value] === 'achievements') emit('reveal')
+  }
+)
+watch([year, () => props.visible, locale, opening], () => {
+  ready.value = false
+  reset()
+})
+const focus = ref(-1)
+watch(page, () => {
+  focus.value = -1
+  ready.value = false
+})
 const rightSpeakerId = computed(() => props.session.ownerId || report.value?.mostActiveMemberId)
 const format = (value: number) => value.toLocaleString(locale.value)
-const messages = (count: number) => t('browser.sessions.messages', { count: format(count) }, count)
-const hour = (value: number) => String(value).padStart(2, '0') + ':00'
-const monthName = (month: number) => new Date(2000, month).toLocaleDateString(locale.value, { month: 'short' })
+const hour = (value: number) => String(value % 24).padStart(2, '0') + ':00'
 const dates = computed(() => {
   if (!report.value) return ''
   const { first, last } = report.value
   return first.replaceAll('-', '.') + (first === last ? '' : ' — ' + last.slice(5).replace('-', '.'))
 })
-const peakMonth = computed(() => report.value?.months.reduce((best, m) => (m.count > best.count ? m : best)))
-const peakDate = computed(() =>
-  dayjs(report.value?.peakDay.date).toDate().toLocaleDateString(locale.value, {
-    month: 'long',
-    day: 'numeric',
-  })
-)
+const title = computed(() => {
+  const peak = report.value?.peakHour.hour ?? 0
+  return t(
+    'browser.report.' + (peak < 5 || peak >= 22 ? 'owl' : peak < 12 ? 'early' : peak < 18 ? 'daytime' : 'sunset')
+  )
+})
+const posterMonths = computed(() => {
+  const data = report.value
+  if (!data) return []
+  const months = data.months.filter((m) => m.count)
+  return months
+    .map((m, i) => {
+      const p = months.length === 1 ? 0.5 : i / (months.length - 1)
+      const size = 0.46 + 0.52 * Math.sqrt(m.count / data.peakMonth.count)
+      return {
+        month: m.month,
+        color: ['#5484e7', '#ef6392', '#10acaa', '#ed8536', '#5484e7'][Math.floor((m.month + 1) / 3)],
+        pose: `translate(${58 + p * 284} ${103 + Math.cos(p * Math.PI * 1.6) * 41}) rotate(${p * 44 - 26}) scale(${size})`,
+      }
+    })
+    .reverse()
+})
 const summary = computed<[string, number][]>(() => {
   const data = report.value
   if (!data) return []
@@ -87,47 +123,13 @@ const summary = computed<[string, number][]>(() => {
   ]
 })
 
-function onScroll() {
-  const el = story.value
-  if (!el) return
-  const middle = el.scrollTop + el.clientHeight / 2
-  const next = Math.max(
-    0,
-    Array.from(el.children).filter((section) => (section as HTMLElement).offsetTop <= middle).length - 1
-  )
-  if (next !== page.value) {
-    if (advancing.value && next === page.value + 1) complete()
-    ready.value = false
-    advancing.value = false
-    page.value = next
-  }
-}
-function advance(index: number) {
-  complete()
-  goTo(index + 1)
-}
-function goTo(index: number) {
-  const el = story.value
-  const target = el?.children[index] as HTMLElement | undefined
-  if (!el || !target) return
-  const smooth = index && motion.value !== 'reduce'
-  el.scrollTo({ top: target.offsetTop, behavior: smooth ? 'smooth' : 'instant' })
-  target.focus({ preventScroll: true })
-}
 function replay() {
-  page.value = 0
-  if (motion.value === 'reduce') goTo(0)
-  else {
+  reset()
+  if (motion.value !== 'reduce') {
     replayId.value++
     playing.value = true
   }
 }
-watch(
-  () => props.visible,
-  () => {
-    page.value = 0
-  }
-)
 watch(motion, () => {
   playing.value = false
 })
@@ -159,15 +161,18 @@ async function savePoster() {
       ref="story"
       class="story"
       :aria-label="t('browser.report.title')"
-      @scroll.passive="onScroll"
-      @touchstart.passive="startAdvance"
-      @wheel.passive="startAdvance"
-      @keydown="startAdvance"
+      :class="{ moving: outgoing >= 0 }"
+      @touchstart.passive="onTouchStart"
+      @touchend.passive="onTouchEnd"
+      @wheel="onWheel"
+      @keydown="onKey"
     >
       <section
         v-for="(scene, index) in opening ? ['cover'] : scenes"
+        v-show="scene === 'cover' || page === index || outgoing === index"
         :key="scene"
-        :class="[scene, { active: page === index }]"
+        :inert="page !== index"
+        :class="[scene, { active: page === index, leaving: outgoing === index }]"
         tabindex="-1"
       >
         <ReportOpening
@@ -176,23 +181,13 @@ async function savePoster() {
           v-slot="{ joined }"
           :autoplay="opening"
           :session-id="session.id"
+          :platform="session.platform"
           :right-speaker-id="rightSpeakerId"
           :months="report.months"
           :range="report.timeFilter"
           @finish="playing = false"
         >
           <div class="front" :class="{ joined }" :inert="opening">
-            <div v-if="!joined" class="emblem" aria-hidden="true">
-              <div class="note">
-                <i v-for="height in [10, 22, 13, 31, 21, 12, 18, 8]" :key="height" :style="{ height: height + '%' }" />
-              </div>
-              <div class="typing"><i v-for="n in 3" :key="n" /></div>
-              <svg viewBox="0 0 220 132" fill="currentColor">
-                <path
-                  d="M28 3Q30 19 44 20Q30 21 28 37Q26 21 12 20Q26 19 28 3M202 22Q203 32 213 34Q203 35 202 46Q201 35 191 34Q201 32 202 22M52 100Q53 108 60 109Q53 110 52 118Q51 110 44 109Q51 108 52 100"
-                />
-              </svg>
-            </div>
             <h1>
               <span v-if="joined" class="lead" aria-hidden="true">{{ t('browser.report.chatting') }}</span>
               <span class="year">{{ report.year }}</span>
@@ -213,196 +208,142 @@ async function savePoster() {
             <div class="actions">
               <button class="primary" type="button" @click="goTo(1)">
                 {{ t('browser.report.start') }}
-                <UIcon name="i-heroicons-arrow-right" class="size-5" />
+                <svg viewBox="0 0 40 40" fill="none" stroke="currentColor" aria-hidden="true">
+                  <path d="M9 20H31M23 12l8 8-8 8" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" />
+                </svg>
               </button>
             </div>
           </div>
         </ReportOpening>
 
-        <template v-else-if="scene === 'overview' && peakMonth">
-          <div class="chapter">
-            <h2>{{ t('browser.report.overview') }}</h2>
-            <div class="hero">
-              <i18n-t keypath="browser.report.days" scope="global" :plural="report.activeDays">
-                <template #days>
-                  <strong>{{ format(report.activeDays) }}</strong>
-                </template>
-              </i18n-t>
-            </div>
-            <p class="line-clamp-3">
-              {{
-                report.memberCount === 1
-                  ? messages(report.total)
-                  : isPrivate
-                    ? t('browser.report.privateIntro', { name: session.name, count: format(report.total) })
-                    : t('browser.report.groupIntro', {
-                        members: format(report.memberCount),
-                        count: format(report.total),
-                      })
-              }}
-            </p>
-            <div class="months" aria-hidden="true">
-              <div v-for="m in report.months" :key="m.month" :class="{ hot: m.month === peakMonth.month }">
-                <i :style="{ height: (m.count / peakMonth.count) * 100 + '%' }" />
-                <small>{{ m.month + 1 }}</small>
-              </div>
-            </div>
-            <p class="caption">
-              {{
-                t('browser.report.peakMonth', { month: monthName(peakMonth.month), count: messages(peakMonth.count) })
-              }}
-            </p>
-          </div>
-        </template>
-
-        <template v-else-if="scene === 'rhythm'">
-          <div class="chapter">
-            <h2>{{ t('browser.report.meeting') }}</h2>
-            <div class="hero">
-              <strong>{{ hour(report.peakHour.hour) }}</strong>
-            </div>
-            <p>
-              {{
-                t(
-                  'browser.report.hourCount',
-                  {
-                    start: hour(report.peakHour.hour),
-                    end: hour(report.peakHour.hour + 1),
-                    count: format(report.peakHour.messageCount),
-                  },
-                  report.peakHour.messageCount
-                )
-              }}
-            </p>
-            <div class="wave" aria-hidden="true">
-              <i
-                v-for="slot in report.hours"
-                :key="slot.hour"
-                :class="{ hot: slot.hour === report.peakHour.hour }"
-                :style="{ height: (slot.messageCount / report.peakHour.messageCount) * 100 + '%' }"
-              />
-            </div>
-            <div class="axis">
-              <small v-for="n in [0, 6, 12, 18, 24]" :key="n">{{ hour(n) }}</small>
-            </div>
-          </div>
-        </template>
-
-        <template v-else-if="scene === 'topics'">
-          <div v-if="words.length" class="chapter">
-            <h2>{{ t('browser.report.words') }}</h2>
-            <div class="hero">
-              <strong class="word" :class="{ long: words[0].word.length > 5 }">{{ words[0].word }}</strong>
-            </div>
-            <p>{{ t('browser.report.frequency', { count: format(words[0].count) }, words[0].count) }}</p>
-            <div v-if="words.length > 1" class="cloud">
-              <span v-for="item in words.slice(1)" :key="item.word" class="truncate">{{ item.word }}</span>
-            </div>
-          </div>
-          <div v-else class="chapter">
-            <h2>{{ t('browser.report.weekTitle') }}</h2>
-            <div class="hero">
-              <strong>{{ Math.round((report.weekend / report.total) * 100) }}%</strong>
-            </div>
-            <p>{{ t('browser.report.weekCount', { count: format(report.weekend) }, report.weekend) }}</p>
-            <div class="split"><i :style="{ width: (report.weekend / report.total) * 100 + '%' }" /></div>
-            <div class="axis">
-              <small>{{ t('browser.report.weekends') }} · {{ format(report.weekend) }}</small>
-              <small>{{ t('browser.report.weekdays') }} · {{ format(report.total - report.weekend) }}</small>
-            </div>
-          </div>
-        </template>
-
-        <template v-else-if="scene === 'peak'">
-          <div class="chapter">
-            <h2>{{ t('browser.report.peakTitle') }}</h2>
-            <div class="hero">
-              <strong class="date">{{ peakDate }}</strong>
-            </div>
-            <p>
-              {{
-                isPrivate || report.participantCount === 1
-                  ? t(
-                      'browser.report.peak',
-                      { count: format(report.peakDay.messageCount) },
-                      report.peakDay.messageCount
-                    )
-                  : t('browser.report.groupPeak', {
-                      members: format(report.participantCount),
-                      count: format(report.peakDay.messageCount),
-                    })
-              }}
-            </p>
-            <div class="speakers" :class="{ crowd: report.speakers.length > 2 }">
-              <div
-                v-for="speaker in report.speakers"
-                :key="speaker.platformId"
-                :class="{ right: speaker.platformId === rightSpeakerId }"
-              >
-                <span class="truncate">{{ speaker.name }}</span>
-                <b>{{ messages(speaker.messageCount) }}</b>
-              </div>
-            </div>
-          </div>
-        </template>
-
-        <template v-else-if="scene === 'achievements'">
-          <AchievementCollection
-            v-if="page === index"
-            :key="report.year"
+        <template v-else-if="scene === 'meeting'">
+          <FirstDay
+            v-if="page === index || outgoing === index"
+            :report="report"
             :session-id="session.id"
-            :year="report.year"
-            @ready="ready = true"
+            :right-speaker-id="rightSpeakerId"
+            :folding="outgoing === index && scenes[page] === 'overview'"
           />
         </template>
+        <template v-else-if="['seasons', 'hush', 'talk'].includes(scene)">
+          <Journey
+            v-if="page === index || outgoing === index"
+            :report="report"
+            :scene="scene"
+            :session-id="session.id"
+            :right-speaker-id="rightSpeakerId"
+            :active="page === index"
+            @select="focus = $event"
+          />
+        </template>
+        <template v-else-if="scene === 'night' || scene === 'ticket' || scene === 'topics'">
+          <MemoryScene
+            v-if="page === index || outgoing === index"
+            :report="report"
+            :is-private="isPrivate"
+            :scene="scene"
+            @select="focus = $event"
+          />
+        </template>
+        <div v-else-if="scene !== 'summary'" class="chapter-body">
+          <template v-if="scene === 'achievements'">
+            <AchievementCollection
+              v-if="page === index || outgoing === index"
+              :key="report.year"
+              :session-id="session.id"
+              :year="report.year"
+              @ready="ready = page === index"
+            />
+          </template>
+          <ReportChapters
+            v-else-if="page === index || outgoing === index"
+            :report="report"
+            :session-id="session.id"
+            :name="session.name"
+            :right-speaker-id="rightSpeakerId"
+            :is-private="isPrivate"
+            :compare-openings="compareOpenings"
+            :scene="scene"
+          />
+        </div>
         <template v-else>
-          <div class="poster">
+          <div v-if="page === index || outgoing === index" class="poster">
             <div class="brand">
               <img :src="logo" alt="" />
               ChatLab
+              <span>{{ report.year }} · {{ t('browser.report.cover') }}</span>
             </div>
-            <div class="year">{{ report.year }}</div>
             <h2 class="line-clamp-2">{{ session.name }}</h2>
             <p>{{ dates }}</p>
+            <svg class="artwork" viewBox="-25 -20 450 260" aria-hidden="true">
+              <g v-for="item in posterMonths" :key="item.month" :transform="item.pose">
+                <path
+                  d="M-75 0C-75-39-43-65 0-65S75-39 75 0 43 65 0 65Q-14 65-26 62L-67 70L-57 42Q-75 26-75 0Z"
+                  :fill="item.color"
+                  stroke="#fff9ed"
+                  stroke-width="2.5"
+                />
+                <ellipse v-for="x in [-19, 19]" :key="x" :cx="x" rx="9" ry="14" fill="#fff9ed" />
+              </g>
+            </svg>
+            <small>{{ t('browser.report.monthBubbles') }}</small>
             <dl>
               <div v-for="[label, value] in summary" :key="label">
                 <dt>{{ label }}</dt>
                 <dd>{{ format(value) }}</dd>
               </div>
             </dl>
-            <div class="signature" aria-hidden="true">
-              <i
-                v-for="slot in report.hours"
-                :key="slot.hour"
-                :style="{ height: (slot.messageCount / report.peakHour.messageCount) * 100 + '%' }"
-              />
+            <div class="signature">
+              <b v-if="report.voices.length > 1">{{ title }}</b>
+              <small>
+                {{
+                  t('browser.analysis.busiestHour', {
+                    start: hour(report.peakHour.hour),
+                    end: hour(report.peakHour.hour + 1),
+                  })
+                }}
+              </small>
             </div>
-            <small>
-              {{
-                t('browser.analysis.busiestHour', {
-                  start: hour(report.peakHour.hour),
-                  end: hour(report.peakHour.hour + 1),
-                })
-              }}
-            </small>
           </div>
           <div class="actions">
             <button type="button" class="primary" :disabled="saving" @click="savePoster">
               <UIcon name="i-heroicons-arrow-down-tray" class="size-5" />
               {{ saving ? t('common.generating') : t('browser.report.save') }}
             </button>
-            <button type="button" class="replay" @click="replay">
-              <UIcon name="i-heroicons-arrow-path" />
-              {{ t('browser.report.replay') }}
-            </button>
+            <div class="replay-actions">
+              <button type="button" class="replay" @click="goTo(index - 1)">
+                <UIcon name="i-heroicons-chevron-up" />
+                {{ t('common.back') }}
+              </button>
+              <button type="button" class="replay" @click="replay">
+                <UIcon name="i-heroicons-arrow-path" />
+                {{ t('browser.report.replay') }}
+              </button>
+            </div>
           </div>
         </template>
-        <button v-if="index > 0 && index < scenes.length - 1" type="button" class="next" @click="advance(index)">
-          <span v-if="scene === 'achievements' && ready">{{ t('browser.achievements.done') }}</span>
-          <span v-else>{{ index }} / {{ scenes.length - 1 }}</span>
-          <UIcon name="i-heroicons-chevron-down" class="size-4" />
-        </button>
+        <nav v-if="index > 0 && index < scenes.length - 1">
+          <button class="prev" type="button" :aria-label="t('common.back')" @click="goTo(index - 1)">
+            <UIcon name="i-heroicons-chevron-up" class="size-4" />
+          </button>
+          <button type="button" class="next" @click="goTo(index + 1)">
+            <small>{{ index }} / {{ scenes.length - 1 }}</small>
+            <span v-if="scene === 'achievements' && ready">{{ t('browser.achievements.done') }}</span>
+            <span v-else-if="scenes[index + 1] === 'voices' && !compareOpenings" class="truncate">
+              {{ t('browser.report.talkers') }}
+            </span>
+            <span v-else class="truncate">{{ t('browser.report.links.' + scenes[index + 1]) }}</span>
+            <UIcon name="i-heroicons-arrow-down" class="size-4 shrink-0" />
+          </button>
+        </nav>
       </section>
+      <StorySky
+        v-if="!opening && (page > 0 || outgoing > 0)"
+        :scene="scenes[page]"
+        :focus="focus"
+        :duration="duration"
+        :report="report"
+      />
     </article>
     <div v-else class="flex h-full flex-col items-center justify-center gap-3 px-5 text-center" role="status">
       <div v-if="loading" class="pending">
@@ -428,7 +369,6 @@ async function savePoster() {
   --paper: light-dark(#fff, #342b3b);
   --base: light-dark(#faf9fc, #1c1925);
   --accent: light-dark(#ed2a78, #ff85bb);
-  --pink: light-dark(#f82a83, #d62271);
   --rose: light-dark(#ffe2ed, #452238);
   --lavender: light-dark(#ece8ff, #282445);
   --shadow: light-dark(#36133d10, #120c2059);
@@ -457,12 +397,16 @@ async function savePoster() {
   color: var(--muted);
 }
 .story {
+  --serif: 'Iowan Old Style', 'Songti SC', 'STSong', 'Noto Serif CJK SC', serif;
   --u: min(1cqw, 0.54cqh, 5px);
+  --headline: clamp(20px, 6.65 * var(--u), 34px);
+  --figure: clamp(37px, 13 * var(--u), 65px);
+  --note: clamp(13px, 3.8 * var(--u), 17px);
+  --measure: min(86cqw, max(280px, 94 * var(--u)));
+  --red: #e63919;
   position: relative;
   height: 100%;
-  overflow-y: auto;
-  overflow-x: hidden;
-  scroll-snap-type: y mandatory;
+  overflow: hidden;
   scrollbar-width: none;
   overscroll-behavior-y: contain;
   text-align: center;
@@ -471,15 +415,15 @@ async function savePoster() {
   display: none;
 }
 section {
-  position: relative;
+  position: absolute;
+  inset: 0;
   display: flex;
   align-items: center;
   flex-direction: column;
   justify-content: center;
   min-height: 100%;
   padding: var(--top) 6.5cqw var(--bottom);
-  scroll-snap-align: start;
-  scroll-snap-stop: always;
+  overflow: hidden;
   overflow-wrap: anywhere;
 }
 .annual {
@@ -490,72 +434,10 @@ section {
 section:focus {
   outline: none;
 }
-section:nth-child(even):not(.overview) {
-  background:
-    radial-gradient(ellipse 85% 48% at 95% 29%, var(--lavender), transparent),
-    radial-gradient(ellipse 100% 62% at 12% 72%, var(--rose), transparent) var(--base);
-}
-.front,
-.chapter,
 .actions {
   display: flex;
   flex-direction: column;
   align-items: center;
-}
-.front,
-.chapter {
-  width: min(100%, 420px);
-}
-.emblem {
-  position: relative;
-  width: calc(48 * var(--u));
-  aspect-ratio: 220/132;
-  margin: 0 auto calc(6 * var(--u));
-}
-.emblem svg {
-  position: absolute;
-  inset: 0;
-  color: var(--pink);
-}
-.note,
-.typing {
-  position: absolute;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 51%;
-  height: 56%;
-  gap: 5%;
-  border-radius: 40% / 50%;
-  box-shadow: 0 9px 30px var(--shadow);
-}
-.note {
-  left: 9%;
-  top: 17%;
-  transform: rotate(-13deg);
-  background: var(--paper);
-  border-bottom-left-radius: 8%;
-}
-.note i {
-  width: 4%;
-  border-radius: 8px;
-  background: var(--accent);
-}
-.typing {
-  bottom: 12%;
-  right: 9%;
-  transform: rotate(10deg);
-  background: linear-gradient(155deg, #ff86bb 0%, #ff4798 41%, #f52778);
-  border-bottom-right-radius: 8%;
-  box-shadow:
-    0 9px 28px #e62b7730,
-    inset 0 2px 4px #fff4;
-}
-.typing i {
-  width: 10%;
-  aspect-ratio: 1;
-  border-radius: 50%;
-  background: white;
 }
 h1,
 h2 {
@@ -565,33 +447,119 @@ h2 {
   line-height: 1.35;
   text-wrap: balance;
 }
-.year,
-.hero strong {
-  display: block;
-  font:
-    700 calc(25 * var(--u))/1.1 'Avenir Next',
-    system-ui,
-    sans-serif;
-  letter-spacing: -0.05em;
-  color: var(--accent);
-  padding-right: 0.07em;
+.cover:not(.active, .leaving) {
+  visibility: hidden;
+}
+.cover:not(.active) {
+  --drift-state: paused;
+}
+.front {
+  --line-color: color-mix(in srgb, var(--ink) 90%, var(--last-season));
+  --arrive: 0.7s cubic-bezier(0.2, 0.68, 0.18, 1) backwards;
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: min(100%, 530px);
+  height: min(100% - var(--top), 208 * var(--u));
+  color: var(--ink);
+}
+.front h1 {
+  position: absolute;
+  inset: 0;
+  font-family: var(--serif);
+}
+.front h1 > span,
+.dates,
+.front .actions {
+  position: absolute;
+  inset-inline: 0;
+  margin-inline: auto;
+  translate: 0 -50%;
+}
+.lead,
+.closing {
+  width: 75%;
+  color: var(--line-color);
+  font-size: max(15px, 6.4 * var(--u));
+  line-height: 1.4;
+  letter-spacing: 0.09em;
+  font-weight: 550;
+  animation:
+    line-in var(--arrive) calc(var(--cover-delay) + var(--at)),
+    line-out 0.5s calc(var(--cover-delay) + 2.15s) ease-in forwards;
+}
+.lead {
+  --at: -0.16s;
+  top: 23.5%;
+  text-align: left;
+}
+.closing {
+  --at: 0.7s;
+  top: 51%;
+  text-align: right;
 }
 .year {
-  margin-bottom: calc(3.5 * var(--u));
-  background: linear-gradient(115deg, var(--accent), light-dark(#fb68ab, #ffaecb));
+  top: 35%;
+  width: max-content;
+  padding-right: 0.077em;
+  font:
+    700 calc(35.4 * var(--u))/1 'Avenir Next',
+    system-ui,
+    sans-serif;
+  letter-spacing: -0.071em;
+  color: color-mix(in oklab, var(--last-season) 42%, var(--ink));
+  background:
+    linear-gradient(112deg, transparent 41%, #ffffff4a 50%, transparent 59%) 0 center / 265% 100%,
+    radial-gradient(ellipse 64% 86% at 22% 100%, light-dark(#f3bfcf88, #ffdbd69c), transparent 84%),
+    radial-gradient(ellipse 64% 77% at 80% 0%, light-dark(#abd2f58e, #cbe6ffc2), transparent 88%),
+    linear-gradient(
+      147deg,
+      color-mix(in srgb, currentColor 69%, transparent) 6%,
+      color-mix(in srgb, currentColor 55%, transparent) 36%,
+      color-mix(in srgb, currentColor 34%, transparent) 68%,
+      color-mix(in srgb, currentColor 40%, transparent) 93%
+    );
   background-clip: text;
-  color: transparent;
+  -webkit-text-fill-color: transparent;
+  -webkit-text-stroke: 0.55px #ffffff91;
+}
+.joined .year {
+  animation:
+    year-in 1.1s calc(var(--cover-delay) - 0.13s) cubic-bezier(0.19, 0.72, 0.22, 1) backwards,
+    year-shine 1.68s calc(var(--cover-delay) + 0.71s) ease-in-out backwards,
+    year-lift 1.08s calc(var(--cover-delay) + 2.05s) cubic-bezier(0.46, 0.05, 0.22, 1) backwards;
+}
+.joined .year::after,
+.front .primary::before {
+  content: '';
+  position: absolute;
+  aspect-ratio: 1;
+  clip-path: polygon(50% 0, 59% 41%, 100% 50%, 59% 59%, 50% 100%, 41% 59%, 0 50%, 41% 41%);
+}
+.joined .year::after {
+  top: 0.18em;
+  right: 0.018em;
+  width: 0.16em;
+  background: white;
+  animation: glint 1.24s calc(var(--cover-delay) + 1.08s) ease-in-out both;
+}
+.cover-title {
+  top: 49.45%;
+  padding-left: 0.07em;
+  letter-spacing: 0.07em;
+  font-size: max(18px, 7.75 * var(--u));
 }
 .dates {
-  position: relative;
+  top: 55.5%;
   display: flex;
   align-items: center;
   gap: 5px;
-  margin: 8px auto 0;
-  font-size: 14px;
-  font-variant-numeric: tabular-nums;
-  color: var(--muted);
+  width: max-content;
   min-height: 44px;
+  letter-spacing: 0.06em;
+  font-size: max(12px, 3.45 * var(--u));
+  font-variant-numeric: tabular-nums;
+  color: color-mix(in srgb, var(--line-color) 76%, transparent);
 }
 .dates select {
   position: absolute;
@@ -601,63 +569,21 @@ h2 {
   cursor: pointer;
 }
 .dates:focus-within {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--line-color);
   outline-offset: 3px;
 }
-.actions {
-  gap: 12px;
-  margin-top: calc(15 * var(--u));
-}
-.cover:not(.active) {
-  --drift-state: paused;
-}
-.front.joined {
-  position: relative;
-  width: min(88%, 420px);
-  --pop: 0.5s cubic-bezier(0.32, 1.35, 0.6, 1) backwards;
-  --leave: 0.38s calc(var(--cover-delay) + 2.4s) ease-in-out forwards;
-}
-.joined h1 {
-  position: relative;
-  width: 100%;
-}
-.lead,
-.closing {
-  position: absolute;
-  inset-inline: 0;
-  font-size: 0.95em;
-}
-.lead {
-  top: 0;
-  --drop: calc(24 * var(--u));
-  animation:
-    cover-pop var(--pop) var(--cover-delay),
-    lift 0.52s calc(var(--cover-delay) + 0.31s) ease-in-out backwards,
-    leave var(--leave);
-}
-.joined .year {
-  --drop: calc(17 * var(--u));
-  --rise: calc(10 * var(--u));
-  animation:
-    cover-pop var(--pop) calc(var(--cover-delay) + 0.58s),
-    lift 0.83s calc(var(--cover-delay) + 2.42s) ease-in-out backwards;
-}
-.closing {
-  top: calc(47 * var(--u));
-  animation:
-    cover-pop var(--pop) calc(var(--cover-delay) + 1s),
-    leave var(--leave);
+.front .actions {
+  top: 76.6%;
+  width: max-content;
 }
 .joined .cover-title {
-  display: block;
-  animation: cover-pop var(--pop) calc(var(--cover-delay) + 2.77s);
+  animation: line-in var(--arrive) calc(var(--cover-delay) + 2.62s);
 }
 .joined .dates {
-  animation: cover-pop var(--pop) calc(var(--cover-delay) + 2.94s);
+  animation: line-in var(--arrive) calc(var(--cover-delay) + 2.84s);
 }
 .joined .actions {
-  margin-top: calc(12 * var(--u));
-  animation: cover-pop var(--pop) calc(var(--cover-delay) + 3.23s);
+  animation: line-in var(--arrive) calc(var(--cover-delay) + 3.06s);
 }
 .primary,
 .next,
@@ -669,15 +595,44 @@ h2 {
   gap: 8px;
 }
 .primary {
-  border-radius: 40px;
-  min-width: 186px;
-  min-height: 54px;
-  padding: 0 29px;
-  background: var(--pink);
-  color: white;
-  font-weight: 600;
-  box-shadow: 0 10px 26px #e923762e;
   transition: transform 0.2s;
+}
+.front .primary {
+  position: relative;
+  min-height: 62px;
+  padding: 0 9px 0 35px;
+  gap: 26px;
+  font: 600 clamp(16px, 4.85 * var(--u), 21px)/1 var(--serif);
+  letter-spacing: 0.14em;
+  border-radius: 40px;
+  border: 1px solid light-dark(#ffffffef, #ffffff66);
+  background:
+    radial-gradient(ellipse 60% 90% at 90% 0%, color-mix(in srgb, var(--last-season) 20%, transparent), transparent),
+    radial-gradient(ellipse 70% 100% at 15% 110%, #d79de637, transparent),
+    linear-gradient(115deg, light-dark(#ffffffed, #ffffff30), light-dark(#ffffff8f, #ffffff0a));
+  box-shadow:
+    0 10px 32px -6px color-mix(in srgb, var(--last-season) 25%, transparent),
+    inset 0 1px 6px light-dark(#fff, #fff3);
+  cursor: pointer;
+}
+.front .primary::before {
+  top: 0;
+  left: 25%;
+  translate: -50% -50%;
+  width: 16px;
+  background: light-dark(color-mix(in srgb, var(--last-season) 56%, white), white);
+}
+.front .primary svg {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  color: light-dark(white, #333450);
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--ink) 72%, var(--last-season)),
+    light-dark(#78749d, #cbd0ff)
+  );
+  box-shadow: 0 5px 12px #636ba92a;
 }
 .primary:active {
   transform: scale(0.96);
@@ -691,315 +646,397 @@ p {
 small {
   font-size: 13px;
 }
-.next {
+nav {
   position: absolute;
-  bottom: calc(9px + env(safe-area-inset-bottom));
-  padding: 0 16px;
-  font:
-    500 13px/1.4 system-ui,
-    sans-serif;
-  font-variant-numeric: tabular-nums;
-}
-.hero {
-  display: flex;
-  align-items: baseline;
-  justify-content: center;
-  gap: 0.4em;
-  max-width: 100%;
-  margin: calc(5 * var(--u)) 0;
-  font-size: clamp(20px, 6 * var(--u), 32px);
-  font-weight: 600;
-  color: var(--accent);
-}
-.hero strong {
-  font-size: max(48px, 21 * var(--u));
-}
-p {
-  font-size: clamp(15px, 4.3 * var(--u), 20px);
-  line-height: 1.8;
-  text-wrap: balance;
-  white-space: pre-line;
-}
-.months,
-.wave,
-.signature,
-.axis {
+  bottom: calc(8px + env(safe-area-inset-bottom));
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  width: 100%;
+  max-width: min(96%, 460px);
+  gap: 4px;
+  z-index: 1;
+  font:
+    600 14px/1.4 system-ui,
+    sans-serif;
+  transition: opacity 0.25s;
 }
-.wave,
-.months {
-  gap: 1.55%;
-  margin-top: calc(15 * var(--u));
-  height: calc(31 * var(--u));
+.moving nav {
+  opacity: 0;
 }
-.months {
-  gap: 3%;
-  margin-bottom: 32px;
+.moving section {
+  pointer-events: none;
 }
-.months div {
-  flex: 1;
-  display: flex;
-  align-items: end;
-  justify-content: center;
-  height: 100%;
-  position: relative;
-  border-radius: 20px;
-  background: color-mix(in srgb, var(--paper) 65%, transparent);
+.prev,
+.next {
+  color: inherit;
+  cursor: pointer;
+  min-height: 44px;
+  padding: 0 10px;
 }
-.months small {
+.prev {
+  display: grid;
+  place-items: center;
+  width: 44px;
+}
+.next {
+  min-width: 0;
+}
+@container (width < 370px) {
+  nav {
+    font-size: 12px;
+    gap: 0;
+  }
+  .next {
+    padding-inline: 5px;
+  }
+  .prev {
+    width: 36px;
+  }
+}
+.next small {
+  font-size: 11px;
+  letter-spacing: 0.07em;
+  color: inherit;
+  opacity: 0.72;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  margin-right: 3px;
+}
+section {
+  z-index: 1;
+}
+section:not(.cover) {
+  color: #fffaf2;
+  --muted: #d6d5e8;
+  --accent: #ffdc9e;
+  font-size: clamp(13px, 4 * var(--u), 19px);
+}
+section.meeting {
+  color: #1f1f22;
+  --muted: #57544c;
+  --accent: #393831;
+}
+section:is(.overview, .seasons, .words, .voices, .weekend, .ticket, .peak, .achievements, .summary) {
+  color: #201e23;
+  --muted: #595350;
+  --accent: var(--red);
+}
+section:is(.voices, .words, .weekend) {
+  --accent: #4435c4;
+  --muted: #494962;
+}
+section:is(.night, .hush, .rhythm, .talk, .topics) {
+  --accent: #ffda83;
+  --muted: #d7d9fb;
+}
+section:is(.meeting, .seasons, .talk, .hush, .topics, .night, .ticket) {
+  padding: 0;
+}
+.chapter-body {
   position: absolute;
-  top: calc(100% + 8px);
-  font-size: 12px;
+  inset: calc(var(--top) - 10px) 0 calc(var(--bottom) - 10px);
+  padding-inline: 7cqw;
+  display: flex;
+  justify-content: center;
+  align-items: safe center;
+  overflow: auto;
+  scrollbar-width: none;
 }
-.months i,
-.wave i,
-.signature i {
-  display: block;
-  flex: 1;
-  border-radius: 20px;
-  background: color-mix(in srgb, var(--accent) 38%, transparent);
-  transform-origin: bottom;
+.achievements :deep(.highlights) {
+  --paper: #fffdf5;
+  --muted: #574a45;
+  --accent: #bf381d;
+  --tint: #ffebca;
+  width: var(--measure);
+  text-align: left;
 }
-.wave i,
-.signature i {
-  min-height: 4px;
-  transform-origin: center;
-}
-.hot small {
-  color: var(--accent);
+.achievements :deep(.kicker) {
   font-weight: 700;
 }
-.hot i,
-.wave .hot {
-  background: var(--accent);
+.achievements :deep(.highlights h2) {
+  font-size: var(--headline);
+  margin: 0.3em 0 3cqh;
+  line-height: 1.25;
 }
-.caption {
-  font-size: 14px;
-  margin-top: 14px;
+.achievements :deep(.highlights .cards) {
+  gap: 1.25cqh;
 }
-.axis {
-  margin-top: 14px;
+.achievements :deep(.highlights .award) {
+  border-radius: 4px 20px 20px 20px;
+  border: 0;
+  padding: clamp(9px, 1.7cqh, 18px) 4%;
+  box-shadow: 0 7px 16px #69330908;
 }
-.axis small {
-  font-size: 12px;
+.achievements :deep(.award:nth-child(even)) {
+  border-radius: 20px 4px 20px 20px;
 }
-.hero .word {
-  font-size: max(38px, 16 * var(--u));
-  line-height: 1.38;
-  letter-spacing: -0.045em;
-  overflow-wrap: anywhere;
+.achievements :deep(.award:first-child) {
+  --paper: #31264f;
+  --muted: #ece4ff;
+  --tint: #453267;
+  color: white;
 }
-.hero .long {
-  font-size: max(27px, 9 * var(--u));
+.achievements :deep(.award:is(:hover, :focus-visible)) {
+  background: var(--tint);
 }
-.cloud {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  flex-wrap: wrap;
-  max-width: 100%;
-  margin-top: calc(12 * var(--u));
-  gap: calc(5 * var(--u));
-  font-size: clamp(17px, 5 * var(--u), 25px);
-  color: var(--muted);
-  font-weight: 550;
+.achievements :deep(.award strong) {
+  font-weight: 750;
 }
-.cloud span {
-  max-width: 45%;
-}
-.cloud span:nth-child(3n + 1) {
-  font-size: 1.26em;
-  transform: rotate(-6deg);
-  color: var(--accent);
-}
-.cloud span:nth-child(3n + 2) {
-  color: var(--ink);
-  transform: rotate(4deg);
-}
-.split {
-  width: 100%;
-  margin-top: calc(13 * var(--u));
-  border-radius: 15px;
-  background: var(--paper);
-  overflow: hidden;
-}
-.split i {
-  display: block;
-  height: 14px;
-  background: var(--pink);
-}
-.hero .date {
-  font-size: max(35px, 13 * var(--u));
-  line-height: 1.36;
-  letter-spacing: -0.04em;
-}
-.speakers {
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  margin-top: calc(10 * var(--u));
-}
-.speakers div {
-  display: flex;
-  align-self: start;
-  min-width: 70%;
-  align-items: center;
-  justify-content: space-between;
-  max-width: 92%;
-  gap: 16px;
-  background: var(--paper);
-  box-shadow: 0 4px 24px var(--shadow);
-  border-radius: 22px 22px 22px 5px;
-  padding: 13px 19px;
-  font-size: 15px;
-}
-.speakers .right {
-  align-self: end;
-  background: var(--pink);
-  color: #fff;
-  border-radius: 22px 22px 5px;
-}
-.speakers b {
-  white-space: nowrap;
-  font-weight: 600;
-}
-.crowd {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: min(10px, 1.2cqh);
-}
-.crowd div {
-  max-width: 100%;
-  flex-direction: column;
-  padding: min(10px, 1.2cqh);
-  gap: 1px;
-  font-size: 13px;
-}
-.crowd span {
-  max-width: 100%;
+.achievements :deep(.highlights .hint) {
+  text-align: center;
+  font-size: var(--note);
 }
 .summary {
-  padding-bottom: calc(10px + env(safe-area-inset-bottom));
+  padding: var(--top) 5cqw calc(10px + env(safe-area-inset-bottom));
+  justify-content: safe center;
+  overflow: auto;
+  scrollbar-width: none;
 }
 .poster {
-  width: min(100%, 386px);
-  padding: clamp(18px, 8 * var(--u), 36px) 5%;
-  border-radius: 28px;
-  background-color: var(--paper);
-  background-image: radial-gradient(ellipse 88% 44% at 50% 18%, var(--rose), transparent);
-  box-shadow: 0 15px 44px var(--shadow);
+  flex: none;
+  width: min(100%, max(280px, 94 * var(--u)));
+  border-radius: 18px;
+  padding: calc(5.5 * var(--u));
+  text-align: left;
+  background:
+    radial-gradient(ellipse 70% 36% at 100% 22%, #e5e6ff, transparent),
+    radial-gradient(ellipse 84% 36% at 0 52%, #ffe1be, transparent), #fffaf1;
+  color: #211f29;
+  font-size: var(--note);
+  box-shadow: 0 12px 42px #4b221515;
 }
-.brand {
+.brand,
+.signature {
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 6px;
-  font-size: 16px;
-  font-weight: 700;
-  letter-spacing: -0.025em;
+  justify-content: space-between;
+  gap: 5px;
+}
+.brand {
+  font: 800 1em/1.25 system-ui;
 }
 .brand img {
-  width: 21px;
-  height: 21px;
+  width: 1.45em;
 }
-.poster .year {
-  font-size: clamp(44px, 16 * var(--u), 74px);
-  margin: calc(5 * var(--u)) 0 4px;
-  color: var(--accent);
-  background: none;
+.brand span {
+  margin-left: auto;
+  font-size: 0.86em;
+  font-weight: 600;
+  text-align: right;
 }
 .poster h2 {
-  font-size: clamp(18px, 5.5 * var(--u), 27px);
+  margin-top: 0.76em;
+  font:
+    750 1.85em/1.18 system-ui,
+    sans-serif;
+  letter-spacing: -0.04em;
+  text-wrap: pretty;
+}
+.poster p,
+.poster small {
+  color: #544e52;
+  font-size: 0.9em;
 }
 .poster p {
-  margin-top: 6px;
-  font-size: 13px;
-  white-space: normal;
+  margin-top: 0.25em;
+}
+.artwork {
+  width: 100%;
+  height: calc(43 * var(--u));
+  display: block;
+}
+.signature small {
+  text-align: right;
+}
+.poster > small {
+  display: block;
+  text-align: center;
 }
 dl {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: calc(4 * var(--u)) 12px;
-  border-top: 1px dashed color-mix(in srgb, var(--muted) 25%, transparent);
-  margin-top: calc(6 * var(--u));
-  padding-top: calc(6 * var(--u));
-}
-dl div {
-  display: flex;
-  flex-direction: column-reverse;
+  gap: 0.95em 1em;
+  border-block: 1px solid #34212429;
+  margin: 1.15em 0 0.9em;
+  padding-block: 1.05em;
 }
 dt {
-  color: var(--muted);
-  font-size: 13px;
+  font-size: 0.86em;
 }
 dd {
-  font-weight: 700;
-  font-size: clamp(18px, 6 * var(--u), 28px);
+  font:
+    800 1.86em/1.2 system-ui,
+    sans-serif;
   letter-spacing: -0.045em;
 }
-.signature {
-  margin: calc(6 * var(--u)) auto 8px;
-  height: calc(10 * var(--u));
-  gap: 1.2%;
-  width: 75%;
+dl div:nth-child(-n + 2) dd {
+  color: var(--red);
 }
-.signature i {
-  background: var(--accent);
+.signature b {
+  flex: none;
+  color: #493acd;
+  font-weight: 750;
 }
 .summary .actions {
-  margin-top: calc(7 * var(--u));
-  gap: 5px;
+  margin-top: 2.5cqh;
+  gap: 0.25em;
+}
+.summary .primary {
+  min-width: 186px;
+  min-height: 52px;
+  padding: 0 28px;
+  border-radius: 40px;
+  background: #262331;
+  color: #fffaf1;
+  cursor: pointer;
+  font-weight: 650;
+}
+.replay-actions {
+  display: flex;
+  gap: 22px;
 }
 .replay {
   font-size: 14px;
+  cursor: pointer;
 }
 @container (height < 740px) {
   .poster {
-    padding-block: 14px;
+    padding: 14px 18px;
   }
-  .poster .year {
-    font-size: 42px;
-    margin-top: 10px;
+  .poster h2 {
+    margin-top: 0.5em;
+  }
+  .artwork {
+    height: calc(31 * var(--u));
   }
   dl {
-    margin-top: 12px;
-    padding-top: 12px;
-    row-gap: 9px;
-  }
-  .signature {
-    margin-top: 12px;
+    margin: 0.65em 0;
+    padding-block: 0.6em;
+    row-gap: 0.48em;
   }
   .summary .actions {
-    flex-direction: row-reverse;
-    gap: 16px;
-    margin-top: 14px;
+    gap: 0;
+    margin-top: 10px;
+  }
+  .summary .primary {
+    min-height: 44px;
+  }
+  .achievements :deep(.highlights .cards) {
+    gap: 0.85cqh;
+  }
+  .achievements :deep(.highlights .award) {
+    padding-block: 6px;
+  }
+}
+@container (height < 610px) {
+  .poster {
+    padding: 12px 16px;
+  }
+  .poster h2 {
+    font-size: 1.6em;
+  }
+  .artwork {
+    height: 26cqw;
+    max-height: 15cqh;
+  }
+  .achievements :deep(.highlights h2) {
+    margin-bottom: 1.5cqh;
+  }
+}
+@container (height < 540px) and (width >= 520px) {
+  .achievements :deep(.highlights) {
+    width: 100%;
+  }
+  .achievements :deep(.highlights .cards) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .achievements :deep(.highlights .award) {
+    padding: 6px 9px;
+  }
+  .achievements :deep(.kicker) {
+    float: right;
+  }
+  .achievements :deep(.highlights h2) {
+    margin-top: 0;
+  }
+  .achievements :deep(.highlights .hint) {
+    margin-top: 1cqh;
+  }
+  .poster {
+    display: grid;
+    grid-template-columns: 46% 50%;
+    column-gap: 4%;
+    width: min(90cqw, 510px);
+  }
+  .brand,
+  .signature {
+    grid-column: 1/-1;
+  }
+  .poster > :is(h2, p, .artwork, small) {
+    grid-column: 1;
+  }
+  .artwork {
+    max-height: 20cqh;
+  }
+  .poster > small {
+    font-size: 11px;
+  }
+  dl {
+    grid-area: 2/2/6/3;
+    align-content: center;
+    gap: 1em 0.2em;
+  }
+  dd {
+    font-size: 1.42em;
+  }
+  .signature {
+    padding-top: 0.6em;
+  }
+}
+@container (height < 500px) and (width >= 690px) {
+  .summary {
+    flex-direction: row;
+    align-items: safe center;
+    gap: 3cqw;
+  }
+  .poster {
+    width: min(63cqw, 510px);
   }
   .summary .primary {
     min-width: 0;
-    min-height: 46px;
-    padding: 0 18px;
+    padding-inline: 14px;
+  }
+  .replay-actions {
+    gap: 8px;
   }
 }
-@container (height < 450px) {
-  .joined .actions {
-    margin-top: 4px;
+@container (width < 360px) {
+  .front .primary {
+    padding-left: 28px;
+    gap: 18px;
+    letter-spacing: 0.09em;
   }
-  .joined .primary {
-    min-height: 44px;
+}
+@container (height < 520px) {
+  .dates {
+    top: 60%;
+  }
+  .front .actions {
+    top: 79%;
   }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .cover:not(.active) .front:not(.joined),
-  .cover.active + .overview .chapter {
-    visibility: hidden;
+  .joined .primary::before {
+    animation: button-glint ease-in-out var(--trail-cycle);
+    animation-play-state: var(--drift-state, running);
   }
-  .active .chapter > *,
-  .active .front:not(.joined) > *,
-  .active .poster {
+  .front .primary path {
+    transition: transform 0.25s ease-out;
+  }
+  .front .primary:is(:hover, :focus-visible) path {
+    transform: translateX(2px);
+  }
+  .active .front:not(.joined) > * {
     animation: reveal 0.65s ease-out backwards;
   }
   .active .front:not(.joined) h1 {
@@ -1011,73 +1048,125 @@ dd {
   .active .front:not(.joined) .actions {
     animation: reveal 0.5s 0.65s ease-out backwards;
   }
-  .active .chapter .hero {
-    animation-delay: 0.1s;
+  section :deep(.chapter-label),
+  section :deep(.chapter-title),
+  section :deep(.chapter-detail),
+  .achievements :deep(.kicker),
+  .achievements :deep(.toolbar),
+  .achievements :deep(.award),
+  .summary .poster,
+  .summary .actions {
+    animation: appear 640ms 350ms ease-out backwards;
   }
-  .active .chapter p {
-    animation-delay: 0.22s;
+  section :deep(.chapter-title),
+  .achievements :deep(.toolbar) {
+    animation-delay: 520ms;
   }
-  .active .chapter > div:not(.hero) {
-    animation-delay: 0.3s;
+  section :deep(.chapter-detail),
+  .summary .actions {
+    animation-delay: 1.12s;
   }
-  .active .wave i,
-  .active .months i {
-    animation: grow 0.65s 0.32s ease-out backwards;
+  .achievements :deep(.award) {
+    animation-delay: 610ms;
   }
-  .active .typing i {
-    animation: pulse 1.8s ease-in-out infinite;
+  .overview.leaving:has(+ .seasons.active) :deep(.chapter > :not(.atlas)),
+  .overview.leaving:has(+ .seasons.active) :deep(.atlas b) {
+    transition: opacity 0.24s;
+    opacity: 0;
   }
-  .active .typing i:nth-child(2) {
-    animation-delay: 0.13s;
+  .voices.leaving :deep(.duet > div) {
+    translate: -16% 0;
+    transition: translate 0.5s;
   }
-  .active .typing i:nth-child(3) {
-    animation-delay: 0.26s;
+  .voices.leaving :deep(.duet > .mine) {
+    translate: 16% 0;
+  }
+  .achievements :deep(.award:nth-child(2)) {
+    animation-delay: 700ms;
+  }
+  .achievements :deep(.award:nth-child(3)) {
+    animation-delay: 790ms;
+  }
+  .achievements :deep(.award:nth-child(4)) {
+    animation-delay: 880ms;
+  }
+  .achievements :deep(.award:nth-child(5)) {
+    animation-delay: 970ms;
+  }
+  @keyframes appear {
+    from {
+      opacity: 0;
+      translate: 0 9px;
+    }
   }
 }
-@keyframes cover-pop {
+/* The spark reaches the button about a third of the way along the trail. */
+@keyframes button-glint {
+  0%,
+  20%,
+  46%,
+  100% {
+    opacity: 0.7;
+    transform: scale(0.78);
+  }
+  33% {
+    opacity: 1;
+    transform: scale(1.25);
+  }
+}
+@keyframes year-in {
+  from {
+    opacity: 0;
+    transform: translateY(0.78em);
+    filter: blur(8px);
+  }
+  70% {
+    opacity: 0.9;
+  }
+}
+@keyframes year-shine {
+  from {
+    background-position:
+      100% center,
+      0 0,
+      0 0,
+      0 0;
+  }
+}
+@keyframes year-lift {
+  from {
+    top: 37%;
+  }
+}
+@keyframes glint {
+  0%,
+  100% {
+    transform: scale(0);
+  }
+  50% {
+    transform: scale(1);
+  }
+}
+@keyframes line-in {
   from {
     visibility: hidden;
     opacity: 0;
-    transform: translateY(var(--rise, 19px)) scale(0.9);
-  }
-  20% {
-    opacity: 0.18;
-  }
-  65% {
-    opacity: 1;
+    filter: blur(2.5px);
+    transform: translateY(14px);
   }
 }
-@keyframes lift {
-  from {
-    translate: 0 var(--drop);
-  }
-}
-@keyframes leave {
+@keyframes line-out {
   to {
     opacity: 0;
     visibility: hidden;
-    transform: translateY(-18px);
+    transform: translateY(-15px);
+    filter: blur(3px);
   }
 }
 @keyframes reveal {
   from {
     opacity: 0;
     transform: translateY(17px);
-  }
-}
-@keyframes grow {
-  from {
-    transform: scaleY(0);
-  }
-}
-@keyframes pulse {
-  0%,
-  38%,
-  100% {
-    transform: none;
-  }
-  19% {
-    transform: translateY(-50%);
   }
 }
 </style>
