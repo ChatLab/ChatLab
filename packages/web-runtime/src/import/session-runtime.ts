@@ -35,6 +35,7 @@ import {
   getTimeInvestmentSessionFacts,
   hasSessionIndex,
   writeParseResultToDb,
+  type AchievementResult,
   type ClusterGraphData,
   type ClusterGraphOptions,
   type DailyOverview,
@@ -155,6 +156,9 @@ const SUPPORTED_FORMATS: BrowserImportFormatInfo[] = [
 const SYSTEM_SENDER_ID = 'SYSTEM'
 const SYSTEM_MEMBER_NAME = '系统消息'
 const CHATLAB_FORMATS = new Set<string>([PARSER_FORMAT_IDS.CHATLAB, PARSER_FORMAT_IDS.CHATLAB_JSONL])
+
+// Bump when achievement rules or the serialized result shape change.
+const ACHIEVEMENT_CACHE_VERSION = 1
 
 export class BrowserSessionRuntime {
   private readonly catalog: BrowserSessionCatalog
@@ -355,7 +359,7 @@ export class BrowserSessionRuntime {
     return this.database.withDatabase(sessionDatabaseFilename(id), CHAT_DB_TABLES, (db) => getDailyOverview(db, filter))
   }
 
-  private achievementCache?: { id: string; key: string; result: import('@openchatlab/core').AchievementResult }
+  private achievementCache?: { id: string; key: string; result: AchievementResult }
 
   async getPrivateAchievements(id: string, year?: number, check?: () => void) {
     validateSessionId(id)
@@ -364,7 +368,10 @@ export class BrowserSessionRuntime {
       throw new WebRuntimeError('SESSION_NOT_FOUND', 'Private session required')
     const format = session.formatId
     const telegram = format === PARSER_FORMAT_IDS.TELEGRAM_NATIVE || format === PARSER_FORMAT_IDS.TELEGRAM_NATIVE_SINGLE
+    const scope = year === undefined ? 'all' : String(year)
     const key = JSON.stringify([
+      ACHIEVEMENT_CACHE_VERSION,
+      format,
       id,
       session.importedAt,
       session.messageCount,
@@ -374,9 +381,43 @@ export class BrowserSessionRuntime {
       Intl.DateTimeFormat().resolvedOptions().timeZone,
     ])
     check?.()
-    if (this.achievementCache?.key === key) return this.achievementCache.result
-    const result = await this.withSessionDatabase(id, (db) =>
-      getPrivateAchievements(
+    // Future-dated messages can enter the query window before the next local day.
+    const cacheable = (session.lastMessageTs ?? 0) <= Date.now() / 1000
+    if (cacheable && this.achievementCache?.key === key) return this.achievementCache.result
+    const result = await this.database.withDatabase(sessionDatabaseFilename(id), CHAT_DB_TABLES, async (db) => {
+      check?.()
+      if (cacheable) {
+        try {
+          db.exec(`CREATE TABLE IF NOT EXISTS browser_analysis_cache (
+            analysis TEXT NOT NULL, scope TEXT NOT NULL, fingerprint TEXT NOT NULL, result TEXT NOT NULL,
+            PRIMARY KEY (analysis, scope)
+          )`)
+          const row = db
+            .prepare(
+              "SELECT result FROM browser_analysis_cache WHERE analysis = 'achievements' AND scope = ? AND fingerprint = ?"
+            )
+            .get(scope, key)
+          if (typeof row?.result === 'string') {
+            const cached: AchievementResult = JSON.parse(row.result)
+            if (
+              cached.incomplete === false &&
+              Array.isArray(cached.members) &&
+              Array.isArray(cached.awards) &&
+              cached.awards.every(
+                (a) =>
+                  typeof a?.id === 'string' &&
+                  typeof a.value === 'number' &&
+                  typeof a.person === 'number' &&
+                  typeof a.day === 'number'
+              )
+            )
+              return cached
+          }
+        } catch {
+          // An unavailable or damaged cache must not block the source query.
+        }
+      }
+      const computed = await getPrivateAchievements(
         db,
         {
           gaps: !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='browser_import_gaps'").get(),
@@ -388,11 +429,23 @@ export class BrowserSessionRuntime {
         year,
         check
       )
-    )
+      check?.()
+      if (cacheable && !computed.incomplete) {
+        try {
+          db.prepare(
+            "INSERT OR REPLACE INTO browser_analysis_cache (analysis, scope, fingerprint, result) VALUES ('achievements', ?, ?, ?)"
+          ).run(scope, key, JSON.stringify(computed))
+        } catch {
+          // Keep the computed result available even when storage is full.
+        }
+      }
+      return computed
+    })
     check?.()
-    if (!result.incomplete) this.achievementCache = { id, key, result }
+    if (cacheable && !result.incomplete) this.achievementCache = { id, key, result }
     return result
   }
+
   async getAchievementContext(id: string, messageId: number) {
     validateSessionId(id)
     const session = await this.catalog.get(id)

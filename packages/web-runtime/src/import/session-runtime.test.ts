@@ -970,6 +970,39 @@ describe('BrowserSessionRuntime', () => {
     const third = await load('private', true)
     assert.equal((await runtime.getPrivateAchievements(third.sessionId)).awards.length, 0)
   })
+  it('reuses separate annual and lifetime achievements after restart and recovers from stale or broken cache entries', async () => {
+    const db = new MemoryWorkspaceDatabase(await sqlite3InitModule())
+    const runtime = new BrowserSessionRuntime(db)
+    const input = chat('Cache', 'alice', 1704500000)
+    input.meta.type = 'private'
+    input.messages.push({ ...input.messages[0], sender: 'bob', accountName: 'bob', timestamp: 1704500010 })
+    const { sessionId } = await runtime.importSource(source('chat.json', input), { formatId: 'chatlab' })
+    const all = await runtime.getPrivateAchievements(sessionId)
+    const annual = await runtime.getPrivateAchievements(sessionId, 2024)
+    const sql = db.getDatabase(sessionDatabaseFilename(sessionId))!
+    const reload = (year?: number) => new BrowserSessionRuntime(db).getPrivateAchievements(sessionId, year)
+    // Distinct markers prove the results were restored rather than recomputed.
+    for (const [scope, result] of [
+      ['all', all],
+      ['2024', annual],
+    ] as const) {
+      sql
+        .prepare('UPDATE browser_analysis_cache SET result = ? WHERE scope = ?')
+        .run(JSON.stringify({ ...result, members: [scope, 'bob'] }), scope)
+    }
+    await runtime.renameSession(sessionId, 'Renamed')
+    assert.equal((await reload()).members[0], 'all')
+    assert.equal((await reload(2024)).members[0], '2024')
+    sql.exec("UPDATE browser_analysis_cache SET fingerprint = 'old' WHERE scope = 'all'")
+    assert.deepEqual(await reload(), all)
+    sql.exec("UPDATE browser_analysis_cache SET result = 'invalid'")
+    assert.deepEqual(await reload(2024), annual)
+    sql.exec(`CREATE TRIGGER reject_cache BEFORE INSERT ON browser_analysis_cache
+      BEGIN SELECT RAISE(ABORT, 'write failed'); END`)
+    assert.deepEqual(await reload(), all)
+    db.dispose()
+  })
+
   it('distinguishes genuine Telegram timestamps and reply chains from minute-only LINE records', async () => {
     const db = new MemoryWorkspaceDatabase(await sqlite3InitModule())
     let i = 0
