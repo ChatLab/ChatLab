@@ -28,6 +28,108 @@ export function useHourDrag(selected: Ref<number>) {
   return { start, follow, end }
 }
 
+// These small marks need to stay visible while both pages fade through the background.
+function passInk(layer: SVGSVGElement, before: HTMLElement, after: HTMLElement, duration: number) {
+  const bounds = layer.getBoundingClientRect()
+  const moves: Animation[] = []
+  const options: KeyframeAnimationOptions = { duration, fill: 'both', easing: 'cubic-bezier(.32,.04,.23,1)' }
+  const pause = before.querySelector<SVGPathElement>('.exchange .comma')
+  const word = after.querySelector<HTMLElement>('.manuscript h2 i')
+  if (pause && word) {
+    const start = pause.getBoundingClientRect(),
+      end = word.getBoundingClientRect()
+    const scale = start.height / pause.getBBox().height
+    const mark = pause.cloneNode(false) as SVGPathElement
+    mark.removeAttribute('class')
+    layer.append(mark)
+    const fromX = start.left + start.width / 2 - bounds.left,
+      fromY = start.top + start.height / 2 - bounds.top
+    const toX = end.left + end.width * 0.23 - bounds.left,
+      toY = end.top + end.height * 0.77 - bounds.top
+    const land = `translate(${toX}px,${toY}px) scale(${end.height / 130})`
+    moves.push(
+      pause.animate([{ opacity: 0 }, { opacity: 0 }], options),
+      mark.animate(
+        [
+          {
+            transform: `translate(${fromX}px,${fromY}px) scale(${scale})`,
+            fill: '#d4d7ff',
+            opacity: 1,
+            filter: 'drop-shadow(0 0 9px #7e96ff)',
+          },
+          {
+            transform: `translate(${fromX + end.width}px,${(fromY + toY) / 2}px) rotate(-15deg) scale(${scale})`,
+            fill: '#fff5db',
+            filter: 'drop-shadow(0 0 9px #ffb771)',
+            offset: 0.44,
+          },
+          { transform: land, opacity: 1, fill: '#ffdd9e', filter: 'drop-shadow(0 0 8px #ff8c36)', offset: 0.88 },
+          { transform: land, opacity: 0 },
+        ],
+        options
+      ),
+      word.animate([{ opacity: 0 }, { opacity: 0, offset: 0.84 }, { opacity: 1 }], options)
+    )
+  }
+
+  const dial = after.querySelector('.hours .dial')
+  if (dial) {
+    const base = dial.getBoundingClientRect()
+    before.querySelectorAll('.expression .ink-stroke').forEach((stroke, i) => {
+      const rect = stroke.getBoundingClientRect(),
+        ink = getComputedStyle(stroke)
+      const line = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+      line.setAttribute('d', 'M0 0 Q47 -6 100 0')
+      line.setAttribute('stroke', ink.borderTopColor)
+      line.setAttribute('stroke-width', ink.borderTopWidth)
+      line.setAttribute('fill', 'none')
+      layer.append(line)
+      const origin = `translate(${rect.left - bounds.left}px,${rect.top + rect.height / 2 - bounds.top}px) rotate(-4deg) scaleX(${rect.width / 100})`
+      const joined = `translate(${base.left - bounds.left + (i * base.width) / 2}px,${base.bottom - bounds.top - 0.5}px) scale(${base.width / 200},.24)`
+      moves.push(
+        stroke.animate([{ opacity: 0 }, { opacity: 0 }], options),
+        line.animate(
+          [
+            { transform: origin, opacity: 1, offset: 0 },
+            { transform: origin, opacity: 1, offset: 0.31 },
+            { transform: joined, opacity: 1, offset: 0.77 },
+            { transform: joined, opacity: 0 },
+          ],
+          { ...options, easing: 'ease-in-out' }
+        )
+      )
+    })
+  }
+
+  const reflection = before.querySelector<SVGSVGElement>('.lights .water svg')
+  const week = after.querySelector('.fire .week')
+  if (reflection && week) {
+    const source = reflection.getBoundingClientRect()
+    const delta = source.top - week.getBoundingClientRect().bottom
+    const water = reflection.cloneNode(true) as SVGSVGElement
+    water.removeAttribute('style')
+    water.setAttribute('x', String(source.left - bounds.left))
+    water.setAttribute('y', String(source.top - bounds.top))
+    water.setAttribute('width', String(source.width))
+    water.setAttribute('height', String(source.height))
+    water.setAttribute('stroke', '#ffda83')
+    water.setAttribute('fill', 'none')
+    layer.append(water)
+    moves.push(
+      week.parentElement!.animate([{ transform: `translateY(${delta}px)` }, { transform: 'none' }], options),
+      water.animate(
+        [
+          { opacity: 0, transform: 'none' },
+          { opacity: Number(getComputedStyle(reflection).opacity) * 0.9, offset: 0.46 },
+          { opacity: 0, transform: `translateY(${-delta}px)` },
+        ],
+        options
+      )
+    )
+  }
+  return moves
+}
+
 export function useStoryMotion(
   scenes: Ref<string[]>,
   paused: Ref<boolean>,
@@ -78,6 +180,8 @@ export function useStoryMotion(
     if (!duration.value) return finish()
     const direction = forward ? 1 : -1
     const options: KeyframeAnimationOptions = { duration: duration.value, fill: 'both', easing: 'ease-in-out' }
+    const overlay = root.querySelector<SVGSVGElement>('.handoff')
+    if (overlay) animations.push(...passInk(overlay, before, after, duration.value))
     // Carry the real day's light across the dissolve only if that date was in view.
     const spark = forward && before.querySelector<HTMLElement>('.peak-flare, .date-stop')
     const sunrise = spark && spark.classList.contains('date-stop')

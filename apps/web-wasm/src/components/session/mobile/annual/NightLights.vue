@@ -171,7 +171,7 @@ const glints = Array.from({ length: 56 }, (_, i) => {
 </template>
 <style scoped>
 .lights {
-  --water: 30cqh;
+  --water: min(38cqh, 26cqh + 72px, 390px);
   --moon: min(100cqw, 46cqh, 550px);
   position: absolute;
   inset: 0;
@@ -431,6 +431,12 @@ footer b {
 @container (height<700px) {
   .lights {
     padding-top: calc(var(--top) - 10px);
+  }
+  .lights.mutual {
+    --water: 30cqh;
+  }
+  .mutual.foreign h2 {
+    font-size: clamp(18px, 6.5 * var(--u), 26px);
   }
   .mutual strong,
   .foreign strong {

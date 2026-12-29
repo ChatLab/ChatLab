@@ -53,11 +53,14 @@ const digits = Math.max(...pair.map((p) => fmt(p.emoji?.count ?? 0).length))
           </div>
           <div class="author">
             <b class="truncate" :title="person.name">{{ person.name }}</b>
-            <i18n-t keypath="browser.report.expression.uses" tag="div" scope="global">
-              <template #count>
-                <strong>{{ fmt(person.emoji.count) }}</strong>
-              </template>
-            </i18n-t>
+            <div>
+              <i18n-t keypath="browser.report.expression.uses" scope="global">
+                <template #count>
+                  <strong>{{ fmt(person.emoji.count) }}</strong>
+                </template>
+              </i18n-t>
+              <i class="ink-stroke" aria-hidden="true" />
+            </div>
             <small v-if="person.emoji.tied">{{ t('browser.report.expression.tie') }}</small>
           </div>
         </template>
@@ -199,8 +202,7 @@ header strong {
     sans-serif;
   letter-spacing: -0.069em;
 }
-.author div::after {
-  content: '';
+.ink-stroke {
   position: absolute;
   left: 0;
   bottom: -0.76em;
@@ -250,7 +252,7 @@ header strong {
   .author b {
     font-size: 1.42em;
   }
-  .author div::after {
+  .ink-stroke {
     bottom: -0.72em;
     height: 0.37em;
   }
@@ -332,7 +334,7 @@ header strong {
   .rule {
     animation: ink 0.58s 1.12s ease-out backwards;
   }
-  .author div::after {
+  .ink-stroke {
     transform-origin: left;
     animation: tick 0.37s calc(1.35s + var(--i) * 0.12s) ease-out backwards;
   }

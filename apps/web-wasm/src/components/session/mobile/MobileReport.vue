@@ -609,6 +609,11 @@ async function savePoster() {
           </button>
         </nav>
       </section>
+      <svg
+        v-if="isPrivate && outgoing >= 0 && page > outgoing && ['letters', 'rhythm', 'ticket'].includes(active)"
+        class="handoff"
+        aria-hidden="true"
+      />
       <StorySky
         v-if="!opening && (page > 0 || outgoing > 0)"
         :scene="active"
@@ -715,6 +720,14 @@ async function savePoster() {
   scrollbar-width: none;
   overscroll-behavior-y: contain;
   text-align: center;
+}
+.handoff {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 2;
+  pointer-events: none;
 }
 .story::-webkit-scrollbar {
   display: none;

@@ -405,14 +405,11 @@ header p b {
   }
 }
 @media (prefers-reduced-motion: no-preference) {
-  h2 i {
-    animation: land 0.9s 0.2s cubic-bezier(0.25, 0.54, 0.24, 1) backwards;
-  }
   .halo {
     animation: remember 1.36s 0.17s cubic-bezier(0.18, 0.7, 0.18, 1) backwards;
   }
   .stroke path {
-    animation: thread 0.56s 0.43s ease-out backwards;
+    animation: thread 0.56s 0.72s ease-out backwards;
   }
   .flourish > path {
     animation: thread 1.5s 0.9s ease-in-out backwards;
@@ -432,11 +429,6 @@ header p b {
   }
   .note {
     animation: write 0.48s 1.78s ease-out backwards;
-  }
-  @keyframes land {
-    from {
-      transform: translate(9cqw, 28cqh) scale(1.7);
-    }
   }
   @keyframes remember {
     from {
