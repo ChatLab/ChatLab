@@ -13,6 +13,7 @@ import logo from '@/assets/images/logo.svg'
 import ReportOpening from './ReportOpening.vue'
 import ReportChapters from './annual/ReportChapters.vue'
 import WrittenLines from './annual/WrittenLines.vue'
+import HourWaves from './annual/HourWaves.vue'
 import MessageForms from './annual/MessageForms.vue'
 import ExpressionPages from './annual/ExpressionPages.vue'
 import ConversationEdges from './annual/ConversationEdges.vue'
@@ -454,6 +455,9 @@ async function savePoster() {
           <template v-else-if="scene === 'letters'"><WrittenLines v-if="inView(index)" :report="report" /></template>
           <template v-else-if="scene === 'media' && report.media">
             <MessageForms v-if="inView(index)" :report="report" :media="report.media" />
+          </template>
+          <template v-else-if="isPrivate && scene === 'rhythm'">
+            <HourWaves v-if="inView(index)" :report="report" />
           </template>
           <template v-else-if="scene === 'emoji'">
             <ExpressionPages v-if="inView(index)" :report="report" />
@@ -1073,6 +1077,11 @@ section:not(.cover) {
   --muted: #d6d5e8;
   --accent: #ffdc9e;
   font-size: clamp(13px, 4 * var(--u), 19px);
+}
+section.rhythm.private {
+  color: #111014;
+  --muted: #403631;
+  --accent: #c12000;
 }
 section.voices.private {
   color: #150e0a;

@@ -461,7 +461,13 @@
       "messageTotal": "全部消息 · 条",
       "oneByOne": "一句，接着一句。",
       "between": "两句话之间",
-      "lap": "一圈 {n} 秒"
+      "lap": "一圈 {n} 秒",
+      "day": "一年里的 24 小时",
+      "most": "这一小时，消息最多。",
+      "joint": "消息数并列第一。",
+      "timeSlice": "{start} — {end}，{count} 条，占 {rate}。",
+      "explore": "点按或横滑，看看别的时刻",
+      "blank": "这一小时，安静。"
     },
     "expression": {
       "letters": "那些长消息",

@@ -1006,7 +1006,13 @@
       "messageTotal": "Messages",
       "oneByOne": "One line after another.",
       "between": "Between the lines",
-      "lap": "{n} s per turn"
+      "lap": "{n} s per turn",
+      "day": "The year in 24 hours",
+      "most": "The busiest hour.",
+      "joint": "Tied for busiest hour.",
+      "timeSlice": "{start} – {end} · {count} message · {rate} | {start} – {end} · {count} messages · {rate}",
+      "explore": "Tap or slide to explore other hours",
+      "blank": "A quiet hour."
     },
     "expression": {
       "letters": "Long messages",

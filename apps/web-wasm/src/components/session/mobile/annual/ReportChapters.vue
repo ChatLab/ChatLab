@@ -65,24 +65,7 @@ const peakStats = [
 ]
   .filter(Boolean)
   .join(' · ')
-const hourGroups = [
-  { hours: report.hours, peak: report.peakHour, total: report.total },
-  ...(report.comparedHours ?? []),
-]
-const hourLabels = [
-  'browser.report.exchangeStats.year',
-  'browser.report.exchangeStats.monFri',
-  'browser.report.weekends',
-]
-const scope = ref(0)
-const clock = computed(() => hourGroups[scope.value])
-const slot = computed(() => clock.value.hours[selected.value] ?? clock.value.peak)
-const tiedHours = report.hours.filter((h) => h.messageCount === report.peakHour.messageCount).length > 1
-const weekdays = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
-function changeScope(index: number) {
-  scope.value = index
-  selected.value = -1
-}
+const slot = computed(() => report.hours[selected.value] ?? report.peakHour)
 const { dictionary } = report
 const word = computed(() =>
   props.scene === 'wordTrail'
@@ -165,39 +148,21 @@ const leadingShare = computed(() => Math.round((report.speakers[0].messageCount 
     <template v-else-if="scene === 'rhythm'">
       <div class="chapter-label">{{ report.year }} · 24 H</div>
       <h2 class="chapter-title">
-        {{
-          t(
-            slot === clock.peak && !(isPrivate && !scope && tiedHours)
-              ? 'browser.report.meeting'
-              : 'browser.report.hourly'
-          )
-        }}
+        {{ t(slot === report.peakHour ? 'browser.report.meeting' : 'browser.report.hourly') }}
       </h2>
 
       <div class="clock">
         <b>{{ hour(slot.hour) }}</b>
-        <span>{{ Math.round((slot.messageCount / clock.total) * 100) }}%</span>
-      </div>
-      <div v-if="report.comparedHours" class="scopes">
-        <button
-          v-for="(group, i) in hourGroups"
-          :key="i"
-          type="button"
-          :aria-pressed="scope === i"
-          @click="changeScope(i)"
-        >
-          {{ t(hourLabels[i]) }}
-          <b>{{ hour(group.peak.hour) }}</b>
-        </button>
+        <span>{{ Math.round((slot.messageCount / report.total) * 100) }}%</span>
       </div>
       <div class="dial">
         <button
-          v-for="h in clock.hours"
+          v-for="h in report.hours"
           :key="h.hour"
           type="button"
           :aria-pressed="slot.hour === h.hour"
           :aria-label="hour(h.hour) + ' · ' + messages(h.messageCount)"
-          :style="{ '--level': h.messageCount / clock.peak.messageCount, '--hour': h.hour }"
+          :style="{ '--level': h.messageCount / report.peakHour.messageCount, '--hour': h.hour }"
           @click="selected = h.hour"
         >
           <i />
@@ -213,18 +178,6 @@ const leadingShare = computed(() => Math.round((report.speakers[0].messageCount 
           )
         }}
       </p>
-      <small v-if="report.peakWeekday">
-        {{
-          t(
-            'browser.report.exchangeStats.weekday',
-            {
-              day: t('common.weekday.' + weekdays[report.peakWeekday.weekday - 1]),
-              count: format(report.peakWeekday.messageCount),
-            },
-            report.peakWeekday.messageCount
-          )
-        }}
-      </small>
       <small>{{ t('browser.report.dialHint') }}</small>
     </template>
     <template v-else-if="scene === 'voices'">
@@ -551,32 +504,6 @@ button {
 .clock span {
   font-size: 1.46em;
   font-weight: 700;
-}
-.scopes {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0.65em;
-  margin-top: 2cqh;
-  font-size: var(--note);
-}
-.scopes button {
-  min-height: 44px;
-  border-bottom: 1px solid #d7d9fb55;
-  padding-bottom: 0.35em;
-  color: var(--muted);
-}
-.scopes b {
-  display: block;
-  font-size: 1.14em;
-  font-variant-numeric: tabular-nums;
-}
-.scopes [aria-pressed='true'] {
-  color: var(--accent);
-  border-bottom: 3px solid;
-  font-weight: 680;
-}
-.scopes + .dial {
-  height: 25cqh;
 }
 .dial {
   position: relative;
@@ -1120,12 +1047,6 @@ button {
   }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .scopes {
-    animation: appear 0.55s 0.6s ease-out backwards;
-  }
-  .scopes + .dial i {
-    transition: height 0.32s ease-out;
-  }
   [data-page='peak']:has(.day-words) > p,
   .day-words > small {
     animation: appear 0.55s 0.58s ease-out backwards;

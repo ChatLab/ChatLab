@@ -1006,7 +1006,13 @@
       "messageTotal": "メッセージ数",
       "oneByOne": "ひと言、またひと言。",
       "between": "言葉の合間",
-      "lap": "一周 {n} 秒"
+      "lap": "一周 {n} 秒",
+      "day": "一年を24時間に",
+      "most": "いちばん賑やかな時間。",
+      "joint": "最多タイの時間帯。",
+      "timeSlice": "{start}〜{end}、{count} 件（{rate}）",
+      "explore": "タップや横スライドで他の時間も",
+      "blank": "静かな時間。"
     },
     "expression": {
       "letters": "長いメッセージ",

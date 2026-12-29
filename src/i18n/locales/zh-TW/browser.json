@@ -461,7 +461,13 @@
       "messageTotal": "全部訊息 · 則",
       "oneByOne": "一句，接著一句。",
       "between": "兩句話之間",
-      "lap": "一圈 {n} 秒"
+      "lap": "一圈 {n} 秒",
+      "day": "一年裡的 24 小時",
+      "most": "這一小時，訊息最多。",
+      "joint": "訊息數並列第一。",
+      "timeSlice": "{start} — {end}，{count} 則，佔 {rate}。",
+      "explore": "點按或橫滑，看看別的時刻",
+      "blank": "這一小時，安靜。"
     },
     "expression": {
       "letters": "那些長訊息",

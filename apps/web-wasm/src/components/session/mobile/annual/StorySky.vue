@@ -359,6 +359,28 @@ canvas {
     radial-gradient(ellipse 97% 60% at 10% 58%, #573acd, transparent),
     linear-gradient(152deg, #20134a, #221648 22%, #312699 68%, #292057);
 }
+.private .rhythm {
+  background:
+    radial-gradient(ellipse 76% 38% at 22% 46%, #ddedff, transparent),
+    linear-gradient(155deg, #80ceff 0, #c3eaff 26%, #ffdfcb 56%, #ffebd5 79%, #ffbd99);
+}
+.private .rhythm::before,
+.private .rhythm::after {
+  content: '';
+  position: absolute;
+  inset: -8%;
+  pointer-events: none;
+  background: url('./paper-grain.svg');
+  mix-blend-mode: multiply;
+  opacity: 0.41;
+}
+.private .rhythm::after {
+  background: radial-gradient(circle, #002aa2 0 0.6px, transparent 0.9px) 0 0/3.2px 3.2px;
+  transform: rotate(18deg) scale(1.24);
+  opacity: 0.43;
+  mask-image:
+    radial-gradient(ellipse at 0 14%, #000, transparent 48%), radial-gradient(ellipse at 92% 89%, #000, transparent 36%);
+}
 .hush {
   background:
     radial-gradient(ellipse 65% 45% at 54% 48%, #393d94, transparent), linear-gradient(#1a164b, #10102e 68%, #1d2654);
