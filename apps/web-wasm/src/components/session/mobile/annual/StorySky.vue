@@ -448,8 +448,39 @@ canvas {
 }
 .history {
   background:
-    radial-gradient(ellipse 92% 58% at 10% 92%, #ffc6a1, transparent),
-    linear-gradient(145deg, #fff2d9, #fff9ee 56%, #e6deff);
+    radial-gradient(ellipse 65% 17% at 81% 83%, #001a2ca6, transparent),
+    radial-gradient(ellipse 53% 14% at 35% 34%, #001123c4, transparent),
+    linear-gradient(0deg, #00152295, transparent 17%),
+    #01172a url('./blue-horizon.webp') center/100% 100% no-repeat;
+}
+@container (width>=520px) and (height<590px) {
+  .history {
+    background-position:
+      center,
+      center,
+      center,
+      right center;
+    background-size:
+      cover,
+      cover,
+      cover,
+      100% 140%;
+    background-image:
+      linear-gradient(0deg, #001326bb, transparent 28%, transparent 70%, #001323aa),
+      linear-gradient(90deg, #000916d6, transparent 68%),
+      radial-gradient(ellipse 65% 17% at 81% 83%, #001a2ca6, transparent), url('./blue-horizon.webp');
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .history {
+    transform-origin: 88% 26%;
+    animation: eclipse 1.9s cubic-bezier(0.19, 0.65, 0.29, 1) backwards;
+  }
+  @keyframes eclipse {
+    from {
+      transform: scale(1.38) rotate(-9deg);
+    }
+  }
 }
 .folded {
   background:

@@ -1,12 +1,11 @@
 <script setup lang="ts">
-import { defineAsyncComponent, ref } from 'vue'
 import dayjs from 'dayjs'
 import { useI18n } from 'vue-i18n'
 import type { AnnualReport } from '../useAnnualReport'
 import Excerpt from './Excerpt.vue'
 import FoldedCalendar from './FoldedCalendar.vue'
+import YearOrbits from './YearOrbits.vue'
 
-const AchievementMedal = defineAsyncComponent(() => import('../../achievements/AchievementMedal.vue'))
 const props = defineProps<{
   report: AnnualReport
   history: NonNullable<AnnualReport['history']>
@@ -17,25 +16,11 @@ const props = defineProps<{
 }>()
 const { report, history } = props
 const { year, language } = report
-const { years, reply, previous, terms } = history
+const { reply, terms } = history
 const { t, tm, rt } = useI18n()
-const first = years[0].year
-const selected = ref(year)
 const format = (n: number) => n.toLocaleString(language)
-const messages = (count: number) => t('browser.sessions.messages', { count: format(count) }, count)
 const stamp = (iso: string) =>
   dayjs(iso).toDate().toLocaleDateString(language, { year: 'numeric', month: 'long', day: 'numeric' })
-function detail(index: number) {
-  const y = years[index]
-  return (
-    y.year +
-    ' · ' +
-    (y.activeDays
-      ? t('browser.report.days', { days: y.activeDays }, y.activeDays) + ' · ' + messages(y.messageCount)
-      : t('browser.report.history.empty'))
-  )
-}
-const scale = Math.max(...years.map((y) => y.activeDays))
 const lastTerm = terms?.reduce((last, date, i) => (date > terms[last] ? i : last), 0) ?? 0
 const termNames = terms ? (tm('browser.report.history.termNames') as string[]).map((name) => rt(name)) : []
 </script>
@@ -48,70 +33,9 @@ const termNames = terms ? (tm('browser.report.history.termNames') as string[]).m
     :language="language"
     :rise="scene === 'almanacA'"
   />
+  <YearOrbits v-else-if="scene === 'history'" :report="report" :history="history" :thousand-day="thousandDay" />
   <div v-else class="retrospect">
-    <template v-if="scene === 'history'">
-      <header>
-        <div class="chapter-label">{{ first }} – {{ year }} · {{ t('browser.report.history.title') }}</div>
-        <h2 v-if="thousandDay" class="chapter-title">
-          {{ stamp(thousandDay) }}
-          <br />
-          <i18n-t keypath="browser.report.history.thousand" scope="global">
-            <template #count>
-              <strong>{{ format(1000) }}</strong>
-            </template>
-          </i18n-t>
-        </h2>
-        <h2 v-else-if="previous" class="chapter-title">
-          <i18n-t keypath="browser.report.history.surpassed" scope="global">
-            <template #year>{{ year }}</template>
-            <template #count>
-              <strong>{{ format(report.total) }}</strong>
-            </template>
-          </i18n-t>
-        </h2>
-        <h2 v-else class="chapter-title">
-          <i18n-t keypath="browser.report.history.total" scope="global">
-            <template #years>{{ history.recorded }}</template>
-            <template #count>
-              <strong>{{ format(history.activeDays) }}</strong>
-            </template>
-          </i18n-t>
-        </h2>
-      </header>
-      <div v-if="thousandDay" class="graphic milestone">
-        <AchievementMedal id="C015" />
-        <b>{{ t('browser.report.history.medal') }}</b>
-      </div>
-      <div v-else-if="previous" class="graphic comparison">
-        <div v-for="(n, i) in [previous, report.total]" :key="i">
-          <span>{{ i ? year : year - 5 + ' – ' + (year - 1) }}</span>
-          <b>{{ messages(n) }}</b>
-          <i :style="{ width: (100 * n) / report.total + '%' }" />
-        </div>
-      </div>
-      <div v-else class="graphic columns" :class="{ dense: years.length > 6 }">
-        <button
-          v-for="(y, i) in years"
-          :key="y.year"
-          type="button"
-          :aria-label="detail(i)"
-          :aria-pressed="y.year === selected"
-          @click="selected = y.year"
-        >
-          <span
-            v-if="y.activeDays"
-            :style="{ height: (y.activeDays / scale) * 100 + '%', '--delay': i / years.length + 's' }"
-          >
-            <b v-if="years.length <= 6 || selected === y.year">{{ y.activeDays }}</b>
-          </span>
-          <i v-else>–</i>
-          <small v-if="years.length <= 6 || i === 0 || y.year === year">{{ y.year }}</small>
-        </button>
-      </div>
-      <p v-if="!thousandDay && !previous" class="chapter-detail" aria-live="polite">{{ detail(selected - first) }}</p>
-    </template>
-
-    <template v-else-if="reply">
+    <template v-if="reply">
       <header>
         <div class="chapter-label">{{ year }} · {{ t('browser.report.history.reply') }}</div>
         <h2 class="chapter-title">
@@ -202,102 +126,6 @@ strong {
   margin: auto 0;
   padding: 2.4cqh 0;
   min-width: 0;
-}
-button {
-  cursor: pointer;
-}
-.columns {
-  height: min(41cqh, 400px);
-  display: flex;
-  justify-content: space-evenly;
-  padding: 2em 0;
-}
-.columns button {
-  position: relative;
-  flex: 1;
-  max-width: 36%;
-  min-width: 0;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  color: var(--muted);
-}
-.columns span {
-  display: block;
-  position: relative;
-  width: min(78%, 5em);
-  min-height: 3px;
-  border-radius: 1.15em 1.15em 1.15em 0.16em;
-  background: #6456d5;
-  transform-origin: bottom;
-}
-.columns b,
-.columns small {
-  position: absolute;
-  white-space: nowrap;
-  left: 50%;
-  translate: -50% 0;
-  font-size: 1em;
-}
-.columns b {
-  bottom: calc(100% + 0.35em);
-  color: #4b3dba;
-  font-size: 1.13em;
-}
-.columns small {
-  top: calc(100% + 0.65em);
-}
-.columns i {
-  padding-bottom: 0.25em;
-}
-.dense button:first-child small {
-  left: 0;
-  translate: 0;
-}
-.dense button:last-child small {
-  left: auto;
-  right: 0;
-  translate: 0;
-}
-.columns [aria-pressed='true'] span {
-  background: var(--red);
-}
-.columns [aria-pressed='true'] :is(b, small) {
-  color: #ac3318;
-  font-weight: 750;
-}
-.milestone {
-  --medal-size: min(28cqh, 43cqw, 225px);
-  display: grid;
-  justify-items: center;
-  gap: 1.5em;
-}
-.milestone b {
-  font-size: var(--headline);
-}
-.comparison > div {
-  display: grid;
-  grid-template-columns: auto auto;
-  justify-content: space-between;
-  align-items: baseline;
-  row-gap: 0.65em;
-}
-.comparison > div + div {
-  margin-top: 5cqh;
-}
-.comparison b {
-  font-size: 1.2em;
-}
-.comparison i {
-  grid-column: 1 / -1;
-  height: clamp(16px, 5cqh, 54px);
-  border-radius: 1.6em 1.6em 1.6em 0.2em;
-  background: #6054ce;
-  transform-origin: left;
-  min-width: 3px;
-}
-.comparison > div + div i {
-  background: var(--red);
 }
 .connection {
   --distance: min(12cqh, 120px);
@@ -409,9 +237,6 @@ button {
     grid-area: 1/2/3/3;
     align-self: center;
   }
-  .columns {
-    height: 56cqh;
-  }
   .connection {
     --distance: 6cqh;
   }
@@ -434,9 +259,6 @@ button {
 @media (prefers-reduced-motion: no-preference) {
   .graphic {
     animation: appear 0.52s 0.6s ease-out backwards;
-  }
-  .columns span {
-    animation: grow 0.54s calc(0.62s + 0.5 * var(--delay)) ease-out backwards;
   }
   .connection::before {
     animation: grow 0.6s 0.88s ease-out backwards;

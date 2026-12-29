@@ -1131,7 +1131,6 @@ section:is(
   .ticket,
   .peak,
   .stickers,
-  .history,
   .oldReply,
   .achievements,
   .summary
@@ -1151,6 +1150,9 @@ section:is(.night, .hush, .rhythm, .talk, .topics, .newYear, .folded) {
 }
 section:is(.meeting, .seasons, .talk, .hush, .topics, .night, .ticket) {
   padding: 0;
+}
+section.history .chapter-body {
+  padding-inline: 4cqw;
 }
 .chapter-body {
   position: absolute;

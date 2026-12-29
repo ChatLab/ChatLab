@@ -51,8 +51,9 @@ export function useStoryMotion(
     const direction = forward ? 1 : -1
     const options: KeyframeAnimationOptions = { duration: duration.value, fill: 'both', easing: 'ease-in-out' }
     // Carry the real day's light across the dissolve only if that date was in view.
-    const spark = forward && before.querySelector<HTMLElement>('.peak-flare')
-    const sun = spark && after.querySelector<HTMLElement>('.date-stop')
+    const spark = forward && before.querySelector<HTMLElement>('.peak-flare, .date-stop')
+    const sunrise = spark && spark.classList.contains('date-stop')
+    const sun = spark && after.querySelector<HTMLElement>(sunrise ? '.orbital-sun' : '.date-stop')
     if (spark && sun) {
       const a = spark.getBoundingClientRect(),
         b = sun.getBoundingClientRect()
@@ -62,7 +63,7 @@ export function useStoryMotion(
       animations.push(
         spark.animate(
           [
-            { transform: 'scale(.3)', opacity: 0 },
+            { transform: sunrise ? 'none' : 'scale(.3)', opacity: sunrise ? 1 : 0 },
             { transform: 'scale(1)', opacity: 1, offset: 0.12 },
             { transform: `translate(${-dx}px,${-dy}px) scale(${scale})`, opacity: 1 },
           ],

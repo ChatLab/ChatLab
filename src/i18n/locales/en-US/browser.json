@@ -910,7 +910,7 @@
     },
     "history": {
       "title": "Over the years",
-      "total": "Across {years} years of chats,\nthere were messages on {count} days.",
+      "total": "Days with messages",
       "empty": "No records for this year",
       "thousand": "Your {count}th day of two-way messages.",
       "medal": "A thousand days together",
@@ -960,7 +960,16 @@
         "Minor Snow",
         "Major Snow",
         "Winter Solstice"
-      ]
+      ],
+      "recorded": "{years} years on record",
+      "journey": "At the pace of Verne’s\nAround the World in Eighty Days,",
+      "laps": "{n} trip around the world, plus {days}. | {n} trips around the world, plus {days}.",
+      "round": "exactly {n} trip around the world. | exactly {n} trips around the world.",
+      "together": "Put those days together.",
+      "weeks": "That’s {n} week and {days}. | That’s {n} weeks and {days}.",
+      "exactWeeks": "Exactly {n} week. | Exactly {n} weeks.",
+      "pick": "Tap a year to look back",
+      "dot": "One dot per day"
     },
     "vocabulary": {
       "title": "A shared vocabulary",
