@@ -51,6 +51,16 @@ describe('StreamingThinkTagParser', () => {
     ])
   })
 
+  it('matches split tags case-insensitively while preserving the original text', () => {
+    const events = collect(['<THI', 'NK>Check ABC</Th', 'InK>Answer XYZ'])
+    assert.deepEqual(events, [
+      { type: 'thinking_start', tag: 'think' },
+      { type: 'thinking_delta', content: 'Check ABC' },
+      { type: 'thinking_end' },
+      { type: 'content', content: 'Answer XYZ' },
+    ])
+  })
+
   it('handles content before and after think block', () => {
     const events = collect(['before<think>middle</think>after'])
     assert.deepEqual(events, [

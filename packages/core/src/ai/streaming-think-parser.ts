@@ -89,7 +89,8 @@ export class StreamingThinkTagParser {
     // Look for <tagName> pattern
     for (const tag of THINK_TAGS) {
       const openTag = `<${tag}>`
-      if (this.buffer.startsWith(openTag)) {
+      const prefix = this.buffer.slice(0, openTag.length).toLowerCase()
+      if (prefix === openTag) {
         this.buffer = this.buffer.slice(openTag.length)
         this.state = 'thinking'
         this.activeTag = tag
@@ -97,7 +98,7 @@ export class StreamingThinkTagParser {
         return 'matched'
       }
       // Could be a partial match — check if buffer is a prefix of the tag
-      if (openTag.startsWith(this.buffer) && this.buffer.length < openTag.length) {
+      if (openTag.startsWith(prefix)) {
         return 'incomplete'
       }
     }
@@ -106,7 +107,8 @@ export class StreamingThinkTagParser {
 
   private tryMatchCloseTag(): 'matched' | 'incomplete' | 'no_match' {
     const closeTag = `</${this.activeTag}>`
-    if (this.buffer.startsWith(closeTag)) {
+    const prefix = this.buffer.slice(0, closeTag.length).toLowerCase()
+    if (prefix === closeTag) {
       this.buffer = this.buffer.slice(closeTag.length)
       this.state = 'content'
       this.emit({ type: 'thinking_end' })
@@ -114,7 +116,7 @@ export class StreamingThinkTagParser {
       return 'matched'
     }
     // Could be a partial match
-    if (closeTag.startsWith(this.buffer) && this.buffer.length < closeTag.length) {
+    if (closeTag.startsWith(prefix)) {
       return 'incomplete'
     }
     // Not a close tag — emit the '<' as thinking content and continue
