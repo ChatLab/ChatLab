@@ -12,6 +12,7 @@ import { useBrowserRuntimeRpc } from '@/services/browser-runtime/service'
 import logo from '@/assets/images/logo.svg'
 import ReportOpening from './ReportOpening.vue'
 import ReportChapters from './annual/ReportChapters.vue'
+import WrittenLines from './annual/WrittenLines.vue'
 import ExpressionPages from './annual/ExpressionPages.vue'
 import ConversationEdges from './annual/ConversationEdges.vue'
 import ExchangePages from './annual/ExchangePages.vue'
@@ -449,7 +450,8 @@ async function savePoster() {
           <template v-else-if="scene === 'replies'">
             <ExchangePages v-if="inView(index)" :report="report" />
           </template>
-          <template v-else-if="['letters', 'media', 'emoji'].includes(scene)">
+          <template v-else-if="scene === 'letters'"><WrittenLines v-if="inView(index)" :report="report" /></template>
+          <template v-else-if="['media', 'emoji'].includes(scene)">
             <ExpressionPages v-if="inView(index)" :report="report" :scene="scene" />
           </template>
           <ReportChapters
@@ -1110,19 +1112,7 @@ section:is(
   --muted: #595350;
   --accent: var(--red);
 }
-section:is(
-  .voices,
-  .words,
-  .wordTrail,
-  .habits,
-  .weekend,
-  .letters,
-  .media,
-  .emoji,
-  .almanac:not(.folded),
-  .sync,
-  .shower
-) {
+section:is(.voices, .words, .wordTrail, .habits, .weekend, .media, .emoji, .almanac:not(.folded), .sync, .shower) {
   color: #201e23;
   --accent: #4435c4;
   --muted: #494962;

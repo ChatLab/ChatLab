@@ -8,11 +8,6 @@ const { t } = useI18n()
 const { media, language, pair } = report
 const format = (value: number) => value.toLocaleString(language)
 const messages = (count: number) => t('browser.sessions.messages', { count: format(count) }, count)
-const written = report.months.filter((m) => m.characters)
-const months = written.length <= 2 ? written : report.months
-const maxChars = Math.max(1, ...months.map((m) => m.characters))
-const month = (m: number) => new Date(report.year, m).toLocaleDateString(language, { month: 'short' })
-const colors = ['#3152bd', '#bb3067', '#007973', '#bd4515', '#3152bd']
 const rows =
   media?.kind === 'split'
     ? [
@@ -39,17 +34,7 @@ if (items.length > visible.length) {
     <header>
       <div class="chapter-label">{{ report.year }} · {{ t('browser.report.expression.' + scene) }}</div>
       <h2 class="chapter-title">
-        <i18n-t
-          v-if="scene === 'letters'"
-          keypath="browser.report.expression.longMessages"
-          scope="global"
-          :plural="report.longMessages"
-        >
-          <template #n>
-            <strong>{{ format(report.longMessages) }}</strong>
-          </template>
-        </i18n-t>
-        <i18n-t v-else-if="scene === 'emoji'" keypath="browser.report.expression.distinct" scope="global">
+        <i18n-t v-if="scene === 'emoji'" keypath="browser.report.expression.distinct" scope="global">
           <template #n>
             <strong>{{ format(report.distinctEmoji) }}</strong>
           </template>
@@ -63,31 +48,7 @@ if (items.length > visible.length) {
       </h2>
     </header>
 
-    <template v-if="scene === 'letters'">
-      <p v-if="months.length > 1" class="total">
-        {{ t('browser.report.expression.characters', { count: format(report.characters) }) }}
-      </p>
-      <div class="illustration manuscript" :class="{ compact: months.length <= 2 }">
-        <div v-for="(m, i) in months" :key="m.month" :style="{ '--i': i }">
-          <span>
-            {{ month(m.month) }}
-            <template v-if="months.length === 1">· {{ t('analysis.overview.identity.totalCharacters') }}</template>
-          </span>
-          <div class="rule">
-            <i
-              :style="{
-                width: (m.characters / maxChars) * 100 + '%',
-                background: colors[Math.floor((m.month + 1) / 3)],
-              }"
-            />
-          </div>
-          <b>{{ m.characters ? format(m.characters) : '—' }}</b>
-        </div>
-      </div>
-      <p class="chapter-detail">{{ t('browser.report.expression.byMonth') }}</p>
-    </template>
-
-    <template v-else-if="scene === 'emoji'">
+    <template v-if="scene === 'emoji'">
       <div class="illustration symbols">
         <div v-for="person in pair" :key="person.memberId">
           <template v-if="person.emoji">
@@ -185,10 +146,6 @@ h2 strong {
   color: var(--accent);
   letter-spacing: -0.055em;
 }
-.total {
-  font-size: 1.13em;
-  margin-top: 1.8cqh;
-}
 .chapter-detail {
   color: var(--muted);
   text-wrap: pretty;
@@ -199,37 +156,6 @@ h2 strong {
   align-content: center;
   margin: auto 0;
   padding: 3cqh 0;
-}
-.manuscript {
-  grid-template-columns: auto 1fr auto;
-  gap: 1.25cqh 0.9em;
-}
-.manuscript > div {
-  display: grid;
-  grid-template-columns: subgrid;
-  grid-column: 1/-1;
-  align-items: center;
-}
-.manuscript span {
-  color: var(--muted);
-}
-.manuscript b {
-  text-align: right;
-  font-weight: 600;
-}
-.manuscript.compact {
-  row-gap: 5cqh;
-  grid-template-columns: auto 1fr;
-}
-.compact > div {
-  align-items: baseline;
-}
-.compact b {
-  font-size: clamp(24px, 10 * var(--u), 48px);
-  letter-spacing: -0.045em;
-}
-.compact .rule {
-  grid-area: 2/1/3/-1;
 }
 .rule {
   display: flex;
@@ -382,10 +308,6 @@ h2 strong {
   .expression {
     padding-block: 2cqh;
   }
-  .manuscript {
-    row-gap: 0.47cqh;
-    padding-block: 1.8cqh;
-  }
 }
 @container (width >= 520px) and (height < 540px) {
   .expression {
@@ -408,9 +330,6 @@ h2 strong {
     grid-area: 1/2/-1/3;
     padding: 0;
   }
-  .manuscript {
-    line-height: 1.2;
-  }
   .bubble {
     flex-basis: min(44%, 30cqh);
   }
@@ -419,8 +338,7 @@ h2 strong {
   }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .illustration,
-  .total {
+  .illustration {
     animation: arrive 0.64s 0.74s ease-out backwards;
   }
   .rule i {

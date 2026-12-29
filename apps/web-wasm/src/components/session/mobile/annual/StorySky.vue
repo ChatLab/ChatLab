@@ -285,8 +285,9 @@ canvas {
 }
 .letters {
   background:
-    radial-gradient(ellipse 92% 62% at 100% 100%, #e2dafe, transparent),
-    linear-gradient(158deg, #ffe5ca, #fffbf2 46%, #f6f2ff);
+    radial-gradient(ellipse at 84% 18%, #14205278, transparent 55%),
+    radial-gradient(ellipse 100% 60% at 35% 95%, #35255038, transparent),
+    linear-gradient(137deg, #080b22, #070b21 70%, #13132e);
 }
 .media {
   background:

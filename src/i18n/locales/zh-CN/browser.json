@@ -465,8 +465,8 @@
     },
     "expression": {
       "letters": "那些长消息",
-      "longMessages": "有 {n} 条消息\n超过了 500 个字符。",
-      "characters": "这一年，共写下 {count} 个字符。",
+      "longMessages": "有 {n} 条消息超过了 500 个字符。",
+      "characters": "{count} 个字符",
       "byMonth": "每月字符数，包含标点和空格。",
       "media": "消息的模样",
       "split": "一个写下更多文字，\n一个发来更多图片。",
@@ -478,7 +478,9 @@
       "distinct": "这一年，用了\n{n} 种 Emoji。",
       "uses": "用了 {count} 次",
       "tie": "并列最常用",
-      "emojiRule": "各自最常用的 Emoji，只统计文字消息。"
+      "emojiRule": "各自最常用的 Emoji，只统计文字消息。",
+      "keepWriting": "有些话，\n一写就很长。",
+      "totalWritten": "这一年，共写下"
     },
     "talkers": "谁发的消息最多？",
     "participants": "这一年，共有 {count} 人在这里发言。",

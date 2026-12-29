@@ -1010,8 +1010,8 @@
     },
     "expression": {
       "letters": "長いメッセージ",
-      "longMessages": "500文字を超えた\nメッセージは {n} 件。",
-      "characters": "この一年で、合わせて {count} 文字。",
+      "longMessages": "500文字を超えたメッセージは {n} 件。",
+      "characters": "{count} 文字",
       "byMonth": "月ごとの文字数。句読点や空白も含みます。",
       "media": "メッセージのかたち",
       "split": "ひとりは文字を多く、\nもうひとりは画像を多く。",
@@ -1023,7 +1023,9 @@
       "distinct": "この一年で使った絵文字は\n{n} 種類。",
       "uses": "{count} 回使用",
       "tie": "同率1位",
-      "emojiRule": "それぞれが文中で最も使った絵文字。スタンプは除きます。"
+      "emojiRule": "それぞれが文中で最も使った絵文字。スタンプは除きます。",
+      "keepWriting": "ひと言では、\n書ききれない。",
+      "totalWritten": "この一年で、合計"
     },
     "talkers": "いちばん多く送ったのは？",
     "participants": "今年発言したのは {count} 人でした。",

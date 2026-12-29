@@ -1011,7 +1011,7 @@
     "expression": {
       "letters": "Long messages",
       "longMessages": "{n} message ran over 500 characters. | {n} messages ran over 500 characters.",
-      "characters": "The year added up to {count} characters.",
+      "characters": "{count} characters",
       "byMonth": "Characters by month, including punctuation and spaces.",
       "media": "Ways to chat",
       "split": "One wrote more.\nThe other sent more pictures.",
@@ -1023,7 +1023,9 @@
       "distinct": "{n} distinct emoji in this year’s texts.",
       "uses": "Used {count} times",
       "tie": "Tied for first",
-      "emojiRule": "Each person’s top emoji in texts. Stickers are excluded."
+      "emojiRule": "Each person’s top emoji in texts. Stickers are excluded.",
+      "keepWriting": "Some thoughts\ntake more words.",
+      "totalWritten": "All year long"
     },
     "talkers": "Who sent the most messages?",
     "participants": "{count} people posted this year.",
