@@ -1020,8 +1020,8 @@
       "mix": "{total} messages in {n} forms.",
       "remaining": "Remaining {count} types",
       "emoji": "Signature emoji",
-      "distinct": "{n} distinct emoji in this year’s texts.",
-      "uses": "Used {count} times",
+      "distinct": "{n} distinct emoji in your texts this year.",
+      "uses": "{count} times",
       "tie": "Tied for first",
       "emojiRule": "Each person’s top emoji in texts. Stickers are excluded.",
       "keepWriting": "Some thoughts\ntake more words.",
@@ -1029,7 +1029,9 @@
       "picture": "Sometimes,\na picture is enough.",
       "otherWays": "More than one\nway to talk.",
       "sharing": "Sharing is a\nconversation, too.",
-      "entries": "{n} message | {n} messages"
+      "entries": "{n} message | {n} messages",
+      "regulars": "Familiar faces\nin the chat.",
+      "sameEmoji": "You both had\nthe same favorite."
     },
     "talkers": "Who sent the most messages?",
     "participants": "{count} people posted this year.",

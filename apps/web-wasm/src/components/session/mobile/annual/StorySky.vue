@@ -325,8 +325,29 @@ canvas {
 }
 .emoji {
   background:
-    radial-gradient(ellipse 92% 55% at 100% 75%, #ffbda4, transparent),
-    linear-gradient(145deg, #ede7ff, #fff6e3 55%, #ffd6cf);
+    radial-gradient(ellipse 52% 30% at 10% 50%, #209cef 19%, #63bffc 41%, transparent 93%),
+    radial-gradient(ellipse 53% 30% at 97% 3%, #ff754f, transparent 80%),
+    radial-gradient(ellipse 66% 42% at 120% 103%, #ff8058, transparent 86%),
+    linear-gradient(155deg, #fffdf1, #fff5e7 65%, #f7eece);
+}
+.emoji::before,
+.emoji::after {
+  position: absolute;
+  content: '';
+  inset: 0;
+  pointer-events: none;
+}
+.emoji::before {
+  background:
+    radial-gradient(ellipse 40% 33% at 100% 54%, #f95a45, transparent 95%),
+    radial-gradient(ellipse 60% 33% at 94% 52%, #ff7039, transparent);
+}
+.emoji::after {
+  background:
+    radial-gradient(circle, #fffcde88 0.65px, transparent 0.85px) 0/3px 3px,
+    url('./paper-grain.svg');
+  opacity: 0.52;
+  mix-blend-mode: overlay;
 }
 .talk {
   background:

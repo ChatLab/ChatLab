@@ -1138,6 +1138,7 @@ section:is(.meeting, .seasons, .talk, .hush, .topics, .night, .ticket) {
   overflow: auto;
   scrollbar-width: none;
 }
+.emoji .chapter-body,
 .media .chapter-body {
   inset: 0;
   padding-block: calc(var(--top) - 10px) calc(var(--bottom) - 10px);
