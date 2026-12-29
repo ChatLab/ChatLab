@@ -1089,6 +1089,14 @@
       "achievements": "一緒に手にした称号",
       "summary": "思い出を持ち帰る"
     },
-    "monthlyMentions": "話題にしたのは {count} 回"
+    "monthlyMentions": "話題にしたのは {count} 回",
+    "lights": {
+      "afterDark": "夜ふけにも、メッセージ。",
+      "count": "{month}、光ったのは {count} 日。",
+      "nights": "{month}、「おやすみ」を交わしたのは {count} 晩。",
+      "first": "{date}、この月で最初の灯り。",
+      "off": "{month}、灯りはありません。",
+      "hours": "夜10時から朝5時までに、文字か絵文字が届いた日。"
+    }
   }
 }

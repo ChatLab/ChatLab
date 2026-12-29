@@ -1089,6 +1089,14 @@
       "achievements": "What we unlocked",
       "summary": "Keep this memory"
     },
-    "monthlyMentions": "{count} mention | {count} mentions"
+    "monthlyMentions": "{count} mention | {count} mentions",
+    "lights": {
+      "afterDark": "Messages after dark.",
+      "count": "{month} · {count} day lit up. | {month} · {count} days lit up.",
+      "nights": "{month} · {count} shared good night. | {month} · {count} shared good nights.",
+      "first": "{date} · The first light that month.",
+      "off": "No lights in {month}.",
+      "hours": "Dates with texts or emoji between 10 pm and 5 am."
+    }
   }
 }

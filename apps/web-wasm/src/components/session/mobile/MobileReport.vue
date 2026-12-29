@@ -13,6 +13,7 @@ import logo from '@/assets/images/logo.svg'
 import ReportOpening from './ReportOpening.vue'
 import ReportChapters from './annual/ReportChapters.vue'
 import WrittenLines from './annual/WrittenLines.vue'
+import NightLights from './annual/NightLights.vue'
 import HourWaves from './annual/HourWaves.vue'
 import MessageForms from './annual/MessageForms.vue'
 import ExpressionPages from './annual/ExpressionPages.vue'
@@ -399,12 +400,14 @@ async function savePoster() {
         <template v-else-if="isPrivate && scene === 'topics'">
           <TopicTides v-if="inView(index)" :report="report" />
         </template>
+        <template v-else-if="isPrivate && scene === 'night'">
+          <NightLights v-if="inView(index)" :report="report" :greeting-award="greetingAward" @select="focus = $event" />
+        </template>
         <template v-else-if="scene === 'night' || scene === 'ticket' || scene === 'topics'">
           <MemoryScene
             v-if="inView(index)"
             :report="report"
             :is-private="isPrivate"
-            :greeting-award="greetingAward"
             :scene="scene"
             @select="focus = $event"
           />

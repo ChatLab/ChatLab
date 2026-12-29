@@ -390,6 +390,9 @@ canvas {
     radial-gradient(ellipse 84% 44% at 5% 78%, #ab4c3f, transparent),
     linear-gradient(165deg, #12204d 8%, #503b76 49%, #7a3a51 75%, #392341);
 }
+.private .night {
+  background: linear-gradient(#06142d 18%, #061c37 67%, #1c3e5f 83%, #06142d);
+}
 .night {
   background:
     radial-gradient(ellipse 96% 56% at 65% 96%, #672751, transparent),

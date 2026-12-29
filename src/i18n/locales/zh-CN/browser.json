@@ -544,6 +544,14 @@
       "achievements": "看看一起解锁的成就",
       "summary": "收下这一年的回忆"
     },
-    "monthlyMentions": "提起了 {count} 次"
+    "monthlyMentions": "提起了 {count} 次",
+    "lights": {
+      "afterDark": "夜深了，还有消息。",
+      "count": "{month}，亮了 {count} 天。",
+      "nights": "{month}，互道晚安 {count} 晚。",
+      "first": "{date}，这个月的第一盏灯。",
+      "off": "{month}，这一列是空的。",
+      "hours": "晚上十点到清晨五点，有文字或表情的日子。"
+    }
   }
 }
