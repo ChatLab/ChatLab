@@ -13,6 +13,7 @@ import logo from '@/assets/images/logo.svg'
 import ReportOpening from './ReportOpening.vue'
 import ReportChapters from './annual/ReportChapters.vue'
 import WrittenLines from './annual/WrittenLines.vue'
+import BusiestDays from './annual/BusiestDays.vue'
 import NightLights from './annual/NightLights.vue'
 import HourWaves from './annual/HourWaves.vue'
 import MessageForms from './annual/MessageForms.vue'
@@ -403,14 +404,11 @@ async function savePoster() {
         <template v-else-if="isPrivate && scene === 'night'">
           <NightLights v-if="inView(index)" :report="report" :greeting-award="greetingAward" @select="focus = $event" />
         </template>
+        <template v-else-if="isPrivate && scene === 'ticket'">
+          <BusiestDays v-if="inView(index)" :report="report" />
+        </template>
         <template v-else-if="scene === 'night' || scene === 'ticket' || scene === 'topics'">
-          <MemoryScene
-            v-if="inView(index)"
-            :report="report"
-            :is-private="isPrivate"
-            :scene="scene"
-            @select="focus = $event"
-          />
+          <MemoryScene v-if="inView(index)" :report="report" :scene="scene" @select="focus = $event" />
         </template>
         <div v-else-if="scene !== 'summary'" class="chapter-body">
           <template v-if="isPrivate && scene === 'words'">

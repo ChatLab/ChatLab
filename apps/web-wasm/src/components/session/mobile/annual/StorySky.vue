@@ -398,6 +398,21 @@ canvas {
     radial-gradient(ellipse 96% 56% at 65% 96%, #672751, transparent),
     linear-gradient(171deg, #0c1234 14%, #222566 52%, #9e4e52);
 }
+.private .ticket {
+  background:
+    radial-gradient(ellipse 88% 64% at 62% 66%, #2f478c77, transparent),
+    linear-gradient(
+      #00103c,
+      #06194e 29%,
+      #162b65 52%,
+      #81546f 65%,
+      #414270 71%,
+      #563752 83%,
+      #aa5760 90%,
+      #ffa994 94%,
+      #ffd7a3
+    );
+}
 .ticket {
   background:
     radial-gradient(ellipse 85% 50% at 97% 14%, #f6b495, transparent),

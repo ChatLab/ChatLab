@@ -310,7 +310,16 @@
       "tiedMonth": "{month}，並列最熱鬧的月份",
       "dayMax": "單日最多 {count} 則訊息",
       "mentions": "{count} 次",
-      "nextDay": "隔天 {time}"
+      "nextDay": "隔天 {time}",
+      "week": "七天",
+      "monthCalendar": "{month}日曆",
+      "monthRank": "{month}排行",
+      "everyDay": "這七天，每一天都有訊息。",
+      "someDays": "七天裡，有 {days} 天在聊。",
+      "unit": "則",
+      "topMonth": "{month}，訊息最多的月份",
+      "firstPlace": "{month}，並列第一",
+      "weekHint": "點一下，再放一次煙花"
     },
     "receipt": {
       "legend": "有訊息的月份各有一個氣泡，越大聊得越多。",

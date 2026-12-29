@@ -855,7 +855,16 @@
       "tiedMonth": "{month} tied for busiest month",
       "dayMax": "Daily high of {count} message | Daily high of {count} messages",
       "mentions": "{count} mention | {count} mentions",
-      "nextDay": "{time} the next day"
+      "nextDay": "{time} the next day",
+      "week": "7 days",
+      "monthCalendar": "{month} calendar",
+      "monthRank": "{month} top 3",
+      "everyDay": "A message on every one of those days.",
+      "someDays": "Messages on {days} of those seven days.",
+      "unit": "message | messages",
+      "topMonth": "{month}, the busiest month",
+      "firstPlace": "{month}, tied for first",
+      "weekHint": "Tap a day to replay its firework"
     },
     "receipt": {
       "legend": "Bigger bubbles mean busier months.",

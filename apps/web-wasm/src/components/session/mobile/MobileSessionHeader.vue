@@ -186,6 +186,7 @@ function manage() {
       .hush,
       .talk,
       .night,
+      .ticket.private,
       .rhythm:not(.private),
       .replies,
       .letters,

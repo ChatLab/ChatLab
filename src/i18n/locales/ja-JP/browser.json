@@ -855,7 +855,16 @@
       "tiedMonth": "{month}はメッセージ数が同率1位",
       "dayMax": "1日あたりの最多は {count} 件",
       "mentions": "{count} 回",
-      "nextDay": "翌日 {time}"
+      "nextDay": "翌日 {time}",
+      "week": "7日間",
+      "monthCalendar": "{month}の暦",
+      "monthRank": "{month}の上位",
+      "everyDay": "7日間、毎日メッセージが届いた。",
+      "someDays": "7日間のうち、{days} 日にメッセージが届いた。",
+      "unit": "件",
+      "topMonth": "{month}、一番にぎやかな月",
+      "firstPlace": "{month}、同率1位",
+      "weekHint": "タップでもう一度打ち上げる"
     },
     "receipt": {
       "legend": "記録のある月ごとに、件数が多いほど大きな吹き出し。",

@@ -310,7 +310,16 @@
       "tiedMonth": "{month}，并列最热闹的月份",
       "dayMax": "单日最多 {count} 条消息",
       "mentions": "{count} 次",
-      "nextDay": "次日 {time}"
+      "nextDay": "次日 {time}",
+      "week": "七天",
+      "monthCalendar": "{month}日历",
+      "monthRank": "{month}排行",
+      "everyDay": "这七天，每一天都有消息。",
+      "someDays": "七天里，有 {days} 天在聊。",
+      "unit": "条",
+      "topMonth": "{month}，消息最多的月份",
+      "firstPlace": "{month}，并列第一",
+      "weekHint": "点一下，再放一次烟花"
     },
     "receipt": {
       "legend": "有消息的月份各有一个气泡，越大聊得越多。",

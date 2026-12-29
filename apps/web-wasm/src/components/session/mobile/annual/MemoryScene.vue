@@ -8,11 +8,10 @@ const emit = defineEmits<{ select: [index: number] }>()
 const props = defineProps<{
   report: AnnualReport
   scene: 'night' | 'ticket' | 'topics'
-  isPrivate: boolean
 }>()
-const { report, scene, isPrivate } = props
+const { report, scene } = props
 const { t } = useI18n()
-const { year, language, months, peakMonth: peak, voices } = report
+const { year, language, months, peakMonth: peak } = report
 const format = (n: number) => n.toLocaleString(language)
 const monthNames = months.map(({ month }) => new Date(year, month, 1).toLocaleDateString(language, { month: 'short' }))
 const date = (month: number, day: number) =>
@@ -23,17 +22,8 @@ const activeDays = peak.daily.filter(Boolean).length
 const top = Math.max(...peak.daily)
 const busiest = peak.daily.flatMap((n, i) => (n === top ? [date(peak.month, i + 1)] : []))
 const chosen = ref(-1)
-const { week, showMonth } = report
-const inMonth = week && week.start.month === peak.month && week.end.month === peak.month && showMonth
-const separateWeek = week && !inMonth
-const weekDates = week ? date(week.start.month, week.start.day) + ' – ' + date(week.end.month, week.end.day) : ''
-const weekTop = week ? Math.max(...week.counts) : 0
-const weekDays = week?.counts.filter(Boolean).length ?? 0
-const tiedMonth = isPrivate && months.filter((m) => m.count === peak.count).length > 1
-const ticket = ref<'week' | 'calendar' | 'ranking'>(separateWeek ? 'week' : inMonth ? 'calendar' : 'ranking')
-const nextTicket = computed(() =>
-  ticket.value === 'week' ? 'calendar' : ticket.value === 'calendar' ? 'ranking' : separateWeek ? 'week' : 'calendar'
-)
+const ticket = ref<'ranking' | 'calendar'>('ranking')
+const nextTicket = computed(() => (ticket.value === 'ranking' ? 'calendar' : 'ranking'))
 const nightMonth = computed(() =>
   chosen.value >= 0 ? chosen.value : nights.reduce((best, m, i) => (m.length > nights[best].length ? i : best), 0)
 )
@@ -42,23 +32,9 @@ const ends = [topics[0], topics.at(-1)]
 const useEnds = ends[0] !== ends[1] && ends.every((word) => word && word.length <= 5)
 const month = computed(() => months[chosen.value < 0 ? months.findIndex((m) => m.representative) : chosen.value])
 const topic = computed(() => (scene === 'ticket' ? peak.ranked[0] : month.value?.representative))
-const pair = [...voices].slice(0, 2)
-if (pair[1]?.memberId === report.firstId) pair.reverse()
-const split = computed(() => {
-  const item = topic.value
-  if (!item || !isPrivate || voices.length !== 2 || pair[0].memberId !== report.firstId) return ''
-  return pair
-    .map(({ name }, i) =>
-      t('browser.report.mentions', { name, count: format(i ? item.count - item.firstCount : item.firstCount) })
-    )
-    .join('  ·  ')
-})
 const hint = computed(() => {
   if (scene === 'night') return t('browser.report.selectNight')
   if (scene === 'topics') return t('browser.report.selectTopic')
-  if (!showMonth) return ''
-  if (ticket.value === 'week') return t('browser.report.highlights.viewMonth')
-  if (nextTicket.value === 'week') return t('browser.report.highlights.viewWeek')
   return t(nextTicket.value === 'ranking' ? 'browser.report.viewRanking' : 'browser.report.viewCalendar')
 })
 const ranking = peak.ranked.length
@@ -95,22 +71,10 @@ function move(e: KeyboardEvent) {
         </h2>
         <p>{{ t('browser.report.lateRange') }}</p>
       </template>
-      <template v-else-if="scene === 'ticket' && ticket === 'week' && week">
-        <h2>
-          {{ t('browser.report.highlights.busiestWeek') }}
-          <br />
-          <i18n-t keypath="browser.report.ticketTotal" scope="global" :plural="week.total">
-            <template #count>
-              <strong :class="{ many: week.total >= 100000 }">{{ format(week.total) }}</strong>
-            </template>
-          </i18n-t>
-        </h2>
-        <p>{{ weekDates }}</p>
-      </template>
       <template v-else-if="scene === 'ticket'">
         <h2>
           {{
-            t(tiedMonth ? 'browser.report.highlights.tiedMonth' : 'browser.report.hotMonth', {
+            t('browser.report.hotMonth', {
               month: monthNames[peak.month],
             })
           }}
@@ -141,19 +105,11 @@ function move(e: KeyboardEvent) {
       v-if="scene === 'ticket'"
       type="button"
       class="touch"
-      :aria-label="hint || weekDates"
-      :aria-pressed="separateWeek ? undefined : ticket === 'ranking'"
-      :disabled="!showMonth"
+      :aria-label="hint"
+      :aria-pressed="ticket === 'ranking'"
       @click="ticket = nextTicket"
     >
-      <span v-if="ticket === 'week' && week" class="week">
-        <span v-for="(n, i) in week.counts" :key="i" :style="{ '--rank': i }">
-          <b>{{ format(n) }}</b>
-          <i :style="{ height: (n / weekTop) * 76 + '%' }" :class="{ highest: n === weekTop }" />
-          <small>{{ new Date(year, week.start.month, week.start.day + i).getDate() }}</small>
-        </span>
-      </span>
-      <span v-else-if="ticket === 'calendar'" class="days">
+      <span v-if="ticket === 'calendar'" class="days">
         <i
           v-for="(n, i) in peak.daily"
           :key="i"
@@ -161,7 +117,7 @@ function move(e: KeyboardEvent) {
             gridColumnStart: !i ? weekday + 1 : undefined,
             opacity: n ? 0.65 + 0.35 * Math.sqrt(n / top) : 0.24,
           }"
-          :class="{ hot: n === top, during: inMonth && week && i + 1 >= week.start.day && i + 1 <= week.end.day }"
+          :class="{ hot: n === top }"
         >
           {{ i + 1 }}
         </i>
@@ -223,19 +179,8 @@ function move(e: KeyboardEvent) {
         </b>
         <p>{{ t('browser.report.lateLight') }}</p>
       </template>
-      <template v-else-if="scene === 'ticket' && ticket === 'week' && week">
-        <b>{{ t('browser.report.chattedDays', { days: weekDays }, weekDays) }}</b>
-        <p>{{ t('browser.report.highlights.weekNote') }}</p>
-      </template>
-      <template v-else-if="scene === 'ticket' && ticket === 'calendar' && inMonth && week">
-        <b>{{ weekDates }} · {{ t('browser.sessions.messages', { count: format(week.total) }, week.total) }}</b>
-        <p>{{ t('browser.report.highlights.insideMonth') }}</p>
-      </template>
       <template v-else-if="scene === 'ticket' && (ticket === 'calendar' || !topic)">
-        <b v-if="isPrivate && busiest.length > 2">
-          {{ t('browser.report.highlights.dayMax', { count: format(top) }, top) }}
-        </b>
-        <b v-else>
+        <b>
           {{
             t(
               'browser.report.monthPeak',
@@ -261,7 +206,7 @@ function move(e: KeyboardEvent) {
           {{ monthNames[month.month] }} ·
           {{ t('browser.sessions.messages', { count: format(month.count) }, month.count) }}
         </b>
-        <p>{{ split || (scene === 'ticket' ? t('browser.report.ranking') : t('browser.report.monthlyWord')) }}</p>
+        <p>{{ scene === 'ticket' ? t('browser.report.ranking') : t('browser.report.monthlyWord') }}</p>
       </template>
     </div>
   </div>
@@ -455,44 +400,7 @@ button {
   background: #e3431d;
   font-weight: 700;
 }
-.days .during {
-  border-radius: 28%;
-  background: #ffb674;
-  color: #5c2712;
-  outline: 1px solid #db6d30;
-}
-.days .during.hot {
-  background: #bd3918;
-  color: white;
-}
-.week {
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  height: min(36cqh, 340px);
-  font-size: clamp(11px, 3.35 * var(--u), 16px);
-  font-variant-numeric: tabular-nums;
-}
-.week span {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 0.6em;
-}
-.week i {
-  width: 58%;
-  background: #ff9953;
-  border-radius: 3em 3em 4px 4px;
-}
-.week i.highest {
-  background: #d93916;
-}
-.week small {
-  font-size: 1em;
-}
-.touch:disabled {
-  cursor: default;
-}
+
 .ranking {
   display: grid;
   gap: 0.85cqh;
@@ -621,7 +529,6 @@ button {
     animation: light 0.5s calc(0.49s + var(--day) * 0.021s + var(--month) * 0.025s) ease-out backwards;
   }
   .ranking > span,
-  .week span,
   .days,
   .rings button {
     animation: appear 0.52s ease-out backwards;
@@ -629,8 +536,7 @@ button {
   .rings button {
     animation-delay: calc(0.38s + var(--month) * 0.06s);
   }
-  .ranking > span,
-  .week span {
+  .ranking > span {
     animation-delay: calc(0.12s * var(--rank));
   }
   @keyframes light {
