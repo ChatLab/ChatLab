@@ -8,9 +8,11 @@ import { reportError } from '@/services/log-report'
 
 const props = defineProps<{
   sessionId: string
-  range: { startTs: number; endTs: number }
+  range: { startTs: number; endTs: number; messageIds?: readonly [number, number] }
   rightSpeakerId?: string
   paper?: boolean
+  segment?: boolean
+  disabled?: boolean
 }>()
 const { t } = useI18n()
 const previews = shallowRef<WebRuntimeTaskResult<'analysis.reportMessages'>>()
@@ -31,8 +33,8 @@ async function toggleMessages() {
       { sessionId: props.sessionId, range: props.range },
       { signal: controller.signal }
     )
-    previews.value = data.slice(0, 3)
-    show.value = !!data.length
+    previews.value = props.range.messageIds && data.length !== 2 ? [] : data.slice(0, 3)
+    show.value = !!previews.value.length
   } catch (error) {
     if (!controller.signal.aborted) {
       failed.value = true
@@ -47,12 +49,24 @@ onBeforeUnmount(() => controller.abort())
 <template>
   <div v-if="show" class="excerpts">
     <div v-for="message in previews" :key="message.id" :class="{ right: message.senderPlatformId === rightSpeakerId }">
-      <small class="truncate">{{ message.senderName }} · {{ dayjs.unix(message.timestamp).format('HH:mm') }}</small>
+      <small v-if="range.messageIds" class="endpoint">
+        <span class="truncate" :title="message.senderName">{{ message.senderName }}</span>
+        <time>{{ dayjs.unix(message.timestamp).format('YYYY.MM.DD HH:mm') }}</time>
+      </small>
+      <small v-else class="truncate">
+        {{ message.senderName }} · {{ dayjs.unix(message.timestamp).format('HH:mm') }}
+      </small>
       <b class="line-clamp-2">{{ message.content }}</b>
     </div>
   </div>
   <slot v-else />
-  <button type="button" :aria-expanded="show" :disabled="busy || previews?.length === 0" @click="toggleMessages">
+  <button
+    v-if="!disabled"
+    type="button"
+    :aria-expanded="show"
+    :disabled="busy || previews?.length === 0"
+    @click="toggleMessages"
+  >
     <UIcon :name="show ? (paper ? 'i-lucide-users' : 'i-lucide-arrow-left') : 'i-lucide-messages-square'" />
     {{
       busy
@@ -60,8 +74,12 @@ onBeforeUnmount(() => controller.abort())
         : failed
           ? t('common.retry')
           : previews?.length === 0
-            ? t('browser.report.noText')
-            : t(show ? (paper ? 'browser.report.backToNames' : 'common.back') : 'browser.report.readDay')
+            ? t(segment ? 'browser.report.highlights.emptyTalk' : 'browser.report.noText')
+            : show
+              ? t(paper ? 'browser.report.backToNames' : 'common.back')
+              : range.messageIds
+                ? t('browser.report.history.read')
+                : t(segment ? 'browser.report.highlights.readTalk' : 'browser.report.readDay')
     }}
   </button>
 </template>
@@ -97,6 +115,18 @@ button {
   display: block;
   color: var(--muted);
   font-size: max(11px, 0.8em);
+}
+.excerpts .endpoint {
+  display: flex;
+  gap: 0.5em;
+  align-items: baseline;
+  font-size: max(12px, 0.9em);
+}
+.right .endpoint {
+  justify-content: flex-end;
+}
+.endpoint time {
+  white-space: nowrap;
 }
 button:disabled {
   cursor: auto;

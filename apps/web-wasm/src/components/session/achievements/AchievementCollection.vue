@@ -9,7 +9,12 @@ import { catalog } from './catalog'
 import type { WebRuntimeTaskResult } from '@openchatlab/web-runtime'
 import { categorizeAwards, groupAwards } from './collection'
 
-const props = defineProps<{ sessionId: string; year?: number }>()
+const props = defineProps<{
+  sessionId: string
+  year?: number
+  annualData?: AchievementResult & { groups: Achievement[][] }
+  compact?: boolean
+}>()
 const emit = defineEmits<{ ready: [] }>()
 const { t, locale } = useI18n()
 const filter = ref(-2)
@@ -53,11 +58,13 @@ watch(
     failed.value = false
     filter.value = -2
     try {
-      const result = await useBrowserRuntimeRpc().request(
-        'analysis.privateAchievements',
-        { sessionId, year },
-        { signal: controller.signal }
-      )
+      const result =
+        (!retry.value && props.annualData) ||
+        (await useBrowserRuntimeRpc().request(
+          'analysis.privateAchievements',
+          { sessionId, year },
+          { signal: controller.signal }
+        ))
       if (controller.signal.aborted) return
       data.value = result
       await nextTick()
@@ -75,14 +82,17 @@ const labels = computed(() => [
   ...(data.value?.members ?? []),
   t('browser.achievements.yearly'),
 ])
-const awards = computed(() =>
-  groupAwards(
+const awards = computed(() => {
+  if (!retry.value && props.annualData) return props.annualData.groups
+  const groups = groupAwards(
     (data.value?.awards ?? []).filter(
       (a) => filter.value === -2 || (filter.value === 2 ? !!a.year : a.person === filter.value)
     ),
     props.year
   )
-)
+  // A retry at the receipt must still fit next to the poster.
+  return props.compact ? groups.slice(0, 2) : groups
+})
 const sections = computed(() => (summary.value ? [{ key: '', groups: awards.value }] : categorizeAwards(awards.value)))
 const headings = ref<HTMLElement[]>([])
 function jump(event: Event) {
@@ -189,6 +199,12 @@ function description(a: Achievement) {
   return condition(a)
 }
 const owner = (a: Achievement) => labels.value[a.person + 2]
+function recapReason(a: Achievement) {
+  if (a.id === 'C103') return description(a)
+  if (a.id === 'C015') return condition(a)
+  const key = /^P(24[3-9]|25[0-2])$/.test(a.id) ? 'phrase' : a.id
+  return t('browser.report.badges.' + key, { n: a.value.toLocaleString(locale.value) })
+}
 function caption(a: Achievement) {
   const series = catalog[a.id][simplified.value ? 7 : 6]
   const level = catalog[a.id][1]
@@ -206,7 +222,7 @@ function score(a: Achievement, value: number) {
 }
 </script>
 <template>
-  <div class="collection" :class="{ highlights: summary }">
+  <div class="collection" :class="{ highlights: summary, compact }">
     <p v-if="failed" role="alert">
       {{ t('browser.achievements.failed') }}
       <UButton variant="soft" @click="retry++">{{ t('common.retry') }}</UButton>
@@ -214,9 +230,9 @@ function score(a: Achievement, value: number) {
     <p v-else-if="!data" role="status">{{ t('browser.achievements.loading') }}</p>
     <p v-else-if="data.members.length !== 2">{{ t('browser.achievements.unavailable') }}</p>
     <template v-else>
-      <p v-if="summary" class="kicker">{{ year }} · ChatLab</p>
-      <div class="toolbar">
-        <h2 v-if="summary">{{ t('browser.achievements.highlights') }}</h2>
+      <p v-if="summary && !compact" class="kicker">{{ year }} · ChatLab</p>
+      <div v-if="!compact" class="toolbar">
+        <h2 v-if="summary">{{ t('browser.report.badges.title') }}</h2>
         <i18n-t v-else tag="h2" keypath="browser.achievements.count" scope="global">
           <template #n>
             <b>{{ awards.length }}</b>
@@ -243,7 +259,7 @@ function score(a: Achievement, value: number) {
           {{ label }}
         </button>
       </div>
-      <p v-if="!awards.length" class="hint">{{ t('browser.achievements.empty') }}</p>
+      <p v-if="!awards.length && !compact" class="hint">{{ t('browser.achievements.empty') }}</p>
       <template v-for="section in sections" :key="section.key">
         <h3 v-if="section.key" ref="headings" :data-category="section.key">
           {{ t('browser.achievements.categories.' + section.key) }}
@@ -267,15 +283,19 @@ function score(a: Achievement, value: number) {
                 </span>
                 <small v-if="!summary" class="recipient truncate">{{ owner(items[0]) }}</small>
               </div>
-              <div class="meta" :class="summary ? 'line-clamp-2' : 'reason'">
-                {{ summary ? condition(items[0]) : description(items[0]) }}
-              </div>
+              <template v-if="summary">
+                <div v-for="item in items" :key="item.person" class="meta fact">
+                  <span v-if="item.person >= 0" class="truncate" :title="owner(item)">{{ owner(item) }}</span>
+                  {{ recapReason(item) }}
+                </div>
+              </template>
+              <div v-else class="meta reason">{{ description(items[0]) }}</div>
             </div>
-            <small v-if="summary" class="max-w-20 truncate">{{ owner(items[0]) }}</small>
+            <UIcon v-if="summary" class="shrink-0" name="i-heroicons-chevron-right" />
           </button>
         </div>
       </template>
-      <p v-if="summary" class="hint">{{ t('browser.achievements.hint') }}</p>
+      <p v-if="summary && !compact" class="hint">{{ t('browser.achievements.hint') }}</p>
       <UModal
         :open="!!selected.length"
         :title="t('browser.achievements.proof')"
@@ -640,6 +660,44 @@ small,
   font-size: clamp(14px, 2.2cqh, 17px);
   gap: 0.7rem;
   text-align: left;
+}
+.fact {
+  font-size: var(--note);
+  line-height: 1.4;
+  text-wrap: pretty;
+}
+.fact span {
+  display: inline-block;
+  max-width: 6em;
+  font-weight: 650;
+  vertical-align: bottom;
+}
+.highlights.compact {
+  --medal-size: 30px;
+  --muted: #514552;
+  --paper: transparent;
+  flex: none;
+  width: min(100%, max(280px, 94 * var(--u)));
+  margin: 1.4cqh 0 0;
+}
+.compact .cards {
+  gap: 0;
+}
+.compact .award {
+  padding: 0.45em 0.6em;
+  border: 0;
+  box-shadow: none;
+  border-radius: 0;
+  font-size: var(--note);
+}
+.compact .award + .award {
+  border-top: 1px dashed #513e6436;
+}
+.compact .fact {
+  margin-top: 0;
+}
+.compact .award:hover {
+  background: #ffffff4a;
 }
 .highlights .cards {
   gap: 1cqh;

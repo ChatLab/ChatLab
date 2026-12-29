@@ -9,6 +9,7 @@ import type { TimeFilter } from '@openchatlab/shared-types'
 import type { DatabaseAdapter } from '../../interfaces'
 import { buildSystemMessageFilter, buildTimeFilter, hasTable } from '../filters'
 import { hasSessionIndex } from '../session-queries'
+import { queryAnnualHistory } from './annual-history'
 
 const SILENCE_THRESHOLD_SECONDS = 24 * 60 * 60
 
@@ -61,6 +62,7 @@ export interface JourneyRange {
 }
 
 export interface JourneyStats {
+  history?: ReturnType<typeof queryAnnualHistory>['history']
   range: JourneyRange | null
   hasSessionIndex: boolean
   months: JourneyMonth[]
@@ -70,7 +72,7 @@ export interface JourneyStats {
   longestSilence: JourneySilence | null
 }
 
-interface MonthlyRow {
+export interface MonthlyRow {
   month: string
   messageCount: number
   activeDays: number
@@ -98,17 +100,19 @@ const EMPTY_RESULT: JourneyStats = {
   longestSilence: null,
 }
 
-export function getJourneyStats(db: DatabaseAdapter, filter?: TimeFilter): JourneyStats {
+export function getJourneyStats(db: DatabaseAdapter, filter?: TimeFilter, report?: { gaps: boolean }): JourneyStats {
   const effectiveFilter = filter
     ? {
         startTs: filter.startTs,
         endTs: filter.endTs,
       }
     : undefined
-  const monthlyRows = queryMonthlyRows(db, effectiveFilter)
+  // A recap spans the entire history through the selected year, with no segment breakdown.
+  const annual = report && filter?.endTs !== undefined ? queryAnnualHistory(db, filter.endTs, report.gaps) : undefined
+  const monthlyRows = annual ? annual.months : queryMonthlyRows(db, effectiveFilter)
   if (monthlyRows.length === 0) return { ...EMPTY_RESULT }
 
-  const indexAvailable = hasSessionIndex(db) && hasTable(db, 'message_context')
+  const indexAvailable = !annual && hasSessionIndex(db) && hasTable(db, 'message_context')
   const segmentRows = indexAvailable ? querySegmentRows(db, effectiveFilter) : []
   const segmentCountByMonth = new Map<string, number>()
   for (const segment of segmentRows) {
@@ -134,6 +138,7 @@ export function getJourneyStats(db: DatabaseAdapter, filter?: TimeFilter): Journ
   const lastMessageTs = lastRow.lastMessageTs
 
   return {
+    ...(annual && { history: annual.history }),
     range: {
       firstMessageTs,
       lastMessageTs,

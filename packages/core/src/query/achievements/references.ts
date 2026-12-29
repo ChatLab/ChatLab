@@ -25,6 +25,10 @@ function forum(u: URL) {
 export class References {
   private edges = new Map<string, Edge>()
   private links = new Map<string, number[]>()
+  private shares = [
+    new Map<string, { segment: number; ts: number }>(),
+    new Map<string, { segment: number; ts: number }>(),
+  ]
   private channels = new Map<string, { week: number; n: number; urls: Set<string> }>()
   private counts = new Counts()
   private ptt = [new Set<string>(), new Set<string>()]
@@ -44,6 +48,8 @@ export class References {
   process(s: Msg[], years: Map<number, Year>) {
     const book = this.book,
       f = s[0]
+    const moments = book.moments
+    const batch = [new Map<string, [number, number]>(), new Map<string, [number, number]>()]
     const last: Array<Msg | undefined> = []
     for (const x of s) last[x.p] = x
     const ids = [new Set<string>(), new Set<string>()],
@@ -152,6 +158,14 @@ export class References {
           this.counts.set('sale' + p, day)
           if (this.counts.get('sale' + q) === day) win('C168')
         }
+        // Compare the normalized URL locally. Track IDs and host names are not article identities.
+        if (moments && !moments.link && day >= moments.startDay) {
+          const earlier = this.shares[q].get(url)
+          if (earlier && earlier.segment !== f.id) {
+            moments.link = { first: q, sent: earlier.ts, returned: m.t }
+            for (const entries of this.shares) entries.clear()
+          } else if (!this.shares[p].has(url)) this.shares[p].set(url, { segment: f.id, ts: m.t })
+        }
         for (const key of [url, track].filter(Boolean)) {
           const old = this.links.get(key) ?? [0, 0, 0, 0]
           if (old[q] && old[q] !== f.id) win(key === url ? 'M006' : 'M007')
@@ -254,7 +268,18 @@ export class References {
             if (this.counts.get('minute' + q) === when) win('H054')
           }
           ids[p].add(reply)
-          if (ids[p].size === 5) win('P065', 5, p)
+          const citedFive = ids[p].size === 5 ? win('P065', 5, p) : undefined
+          if (moments && moments.replies?.kind !== 'batch' && a.day >= moments.startDay && a.t < m.t) {
+            if (!batch[p].has(reply)) batch[p].set(reply, [a.t, m.t])
+            if (batch[p].size === 5) {
+              moments.replies = {
+                kind: 'batch',
+                person: p,
+                edges: Array.from(batch[p].values()),
+                medal: citedFive?.day === day,
+              }
+            }
+          }
           if (parent.seg !== f.id) {
             old[p].add(parent.seg)
             if (old[p].size === 3) win('P099', 3, p)
@@ -267,7 +292,23 @@ export class References {
           if (a.links.some((link) => link.track && m.links.some((x) => x.track === link.track))) win('M046')
           edge.depth = parent.depth + 1
           edge.root = parent.root
-          if (edge.depth >= 8) win('M072', edge.depth)
+          if (edge.depth >= 8) {
+            win('M072', edge.depth)
+            if (moments && !moments.replies && day >= moments.startDay) {
+              // Trace direct parents, not the most recent eight replies in the chat.
+              const path: [number, number][] = []
+              let child = m
+              while (path.length < 8) {
+                const previous = this.edges.get(child.reply)?.m
+                if (!previous || previous.day < moments.startDay || previous.t >= child.t || previous.p === child.p)
+                  break
+                path.push([previous.t, child.t])
+                child = previous
+              }
+              if (path.length === 8)
+                moments.replies = { kind: 'chain', person: 1 - p, edges: path.reverse(), medal: false }
+            }
+          }
           if (!this.crossed) {
             edge.parent = parent
             edge.firstReply = parent.firstReply ?? m.t

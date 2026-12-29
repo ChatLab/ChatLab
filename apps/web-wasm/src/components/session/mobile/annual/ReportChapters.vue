@@ -3,9 +3,13 @@ import { computed, ref, defineAsyncComponent } from 'vue'
 import dayjs from 'dayjs'
 import { useI18n } from 'vue-i18n'
 import Excerpt from './Excerpt.vue'
+import WordMonths from './WordMonths.vue'
 import type { AnnualReport } from '../useAnnualReport'
 
 const EChartWordcloud = defineAsyncComponent(() => import('@/components/charts/EChartWordcloud.vue'))
+const AchievementMedal = defineAsyncComponent(() => import('../../achievements/AchievementMedal.vue'))
+const emit = defineEmits<{ showTalk: [] }>()
+const chosenWord = defineModel<string>('chosenWord', { required: true })
 const props = defineProps<{
   scene: string
   report: AnnualReport
@@ -13,6 +17,7 @@ const props = defineProps<{
   name: string
   isPrivate: boolean
   compareOpenings: boolean
+  calendarAward: boolean
   rightSpeakerId?: string
 }>()
 const { report } = props
@@ -25,6 +30,31 @@ const selected = ref(-1)
 const cloud = { words: report.words }
 const shortList = report.words.length <= 5
 const first = dayjs(report.first)
+const { highlight } = report
+const start = dayjs(highlight?.start)
+const end = dayjs(highlight?.end)
+const stamp = (d: dayjs.Dayjs) => d.toDate().toLocaleDateString(report.language, { month: 'short', day: 'numeric' })
+function marked(m: number, d: number) {
+  return (
+    !!highlight &&
+    (m > start.month() || (m === start.month() && d >= start.date())) &&
+    (m < end.month() || (m === end.month() && d <= end.date()))
+  )
+}
+const calendarNote = computed(() => {
+  if (selected.value >= 0) return month(selected.value) + ' · ' + messages(report.months[selected.value].count)
+  if (!props.isPrivate) return t('browser.report.streak', { days: report.longest }, report.longest)
+  if (!highlight) return ''
+  if (highlight.kind === 'month')
+    return t('browser.report.highlights.fullMonth', { month: month(start.month()), days: end.date() })
+  const dates = stamp(start) + ' – ' + stamp(end)
+  if (highlight.kind === 'steady') {
+    const { min, max } = highlight
+    const range = min === max ? format(min) : format(min) + '–' + format(max)
+    return t('browser.report.highlights.steady', { dates, range })
+  }
+  return t('browser.report.highlights.run', { dates, days: report.longest })
+})
 const peakStats = [
   report.peakDay.characterCount &&
     t(
@@ -37,16 +67,48 @@ const peakStats = [
 ]
   .filter(Boolean)
   .join(' · ')
-function chooseWord(text: string) {
-  selected.value = report.words.findIndex((w) => w.word === text)
+const hourGroups = [
+  { hours: report.hours, peak: report.peakHour, total: report.total },
+  ...(report.comparedHours ?? []),
+]
+const hourLabels = [
+  'browser.report.exchangeStats.year',
+  'browser.report.exchangeStats.monFri',
+  'browser.report.weekends',
+]
+const scope = ref(0)
+const clock = computed(() => hourGroups[scope.value])
+const slot = computed(() => clock.value.hours[selected.value] ?? clock.value.peak)
+const tiedHours = report.hours.filter((h) => h.messageCount === report.peakHour.messageCount).length > 1
+const weekdays = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
+function changeScope(index: number) {
+  scope.value = index
+  selected.value = -1
 }
-const slot = computed(() => report.hours[selected.value] ?? report.peakHour)
-const word = computed(() => report.words[selected.value] ?? report.words[0])
+const { dictionary } = report
+const word = computed(() =>
+  props.scene === 'wordTrail'
+    ? report.trail!.term
+    : (report.words.find((w) => w.word === chosenWord.value) ?? dictionary ?? report.words[0])
+)
+const shared = computed(() => dictionary?.word === word.value.word)
+function returnToShared(event: MouseEvent) {
+  // The button goes away on selection. Keep arrow-key navigation in the report.
+  const button = event.currentTarget as HTMLElement
+  button.closest('section')?.focus({ preventScroll: true })
+  chosenWord.value = ''
+}
 const date = dayjs(report.peakDay.date)
 const peakDate = date.toDate().toLocaleDateString(report.language, { month: 'long', day: 'numeric' })
+const talkRange = computed(() => {
+  if (!report.conversation) return ''
+  const { startTs, endTs } = report.conversation
+  const from = dayjs.unix(startTs),
+    to = dayjs.unix(endTs)
+  const label = (d: dayjs.Dayjs) => (d.isSame(date, 'day') ? '' : stamp(d) + ' ') + d.format('HH:mm')
+  return label(from) + ' – ' + label(to)
+})
 const leadingShare = computed(() => Math.round((report.speakers[0].messageCount / report.peakDay.messageCount) * 100))
-const counts = computed(() => report.wordMonths[Math.max(0, selected.value)] ?? [])
-const maxCount = computed(() => Math.max(1, ...counts.value))
 </script>
 <template>
   <div class="chapter" :data-page="scene">
@@ -77,16 +139,26 @@ const maxCount = computed(() => Math.max(1, ...counts.value))
           type="button"
           :class="{ picked: selected === m.month }"
           :aria-label="month(m.month) + ' · ' + messages(m.count)"
+          :aria-description="
+            calendarAward && start.month() === m.month ? t('browser.achievements.reasons.C103') : undefined
+          "
           :aria-pressed="selected === m.month"
           @click="selected = selected === m.month ? -1 : m.month"
         >
-          <b>{{ month(m.month) }}</b>
+          <b>
+            {{ month(m.month) }}
+            <AchievementMedal
+              v-if="calendarAward && start.month() === m.month"
+              id="C103"
+              :title="t('browser.achievements.reasons.C103')"
+            />
+          </b>
           <span aria-hidden="true">
             <i
               v-for="(n, i) in m.daily"
               :key="i"
               :data-lit="n ? true : undefined"
-              :class="{ origin: m.month === first.month() && i + 1 === first.date() }"
+              :class="{ origin: m.month === first.month() && i + 1 === first.date(), marked: marked(m.month, i + 1) }"
               :style="{
                 '--strength': n ? 0.5 + 0.5 * Math.sqrt(n / report.peakDay.messageCount) : 0.13,
                 gridColumnStart: i ? undefined : ((new Date(report.year, m.month, 1).getDay() + 6) % 7) + 1,
@@ -96,35 +168,46 @@ const maxCount = computed(() => Math.max(1, ...counts.value))
         </button>
       </div>
       <p class="chapter-detail" aria-live="polite">
-        <b>
-          {{
-            selected < 0
-              ? t('browser.report.streak', { days: report.longest }, report.longest)
-              : month(selected) + ' · ' + messages(report.months[selected].count)
-          }}
-        </b>
-        <br />
+        <b v-if="calendarNote">{{ calendarNote }}</b>
         {{ t('browser.report.oneDot') }}
       </p>
     </template>
     <template v-else-if="scene === 'rhythm'">
       <div class="chapter-label">{{ report.year }} · 24 H</div>
       <h2 class="chapter-title">
-        {{ t(slot === report.peakHour ? 'browser.report.meeting' : 'browser.report.hourly') }}
+        {{
+          t(
+            slot === clock.peak && !(isPrivate && !scope && tiedHours)
+              ? 'browser.report.meeting'
+              : 'browser.report.hourly'
+          )
+        }}
       </h2>
 
       <div class="clock">
         <b>{{ hour(slot.hour) }}</b>
-        <span>{{ Math.round((slot.messageCount / report.total) * 100) }}%</span>
+        <span>{{ Math.round((slot.messageCount / clock.total) * 100) }}%</span>
+      </div>
+      <div v-if="report.comparedHours" class="scopes">
+        <button
+          v-for="(group, i) in hourGroups"
+          :key="i"
+          type="button"
+          :aria-pressed="scope === i"
+          @click="changeScope(i)"
+        >
+          {{ t(hourLabels[i]) }}
+          <b>{{ hour(group.peak.hour) }}</b>
+        </button>
       </div>
       <div class="dial">
         <button
-          v-for="h in report.hours"
+          v-for="h in clock.hours"
           :key="h.hour"
           type="button"
           :aria-pressed="slot.hour === h.hour"
           :aria-label="hour(h.hour) + ' · ' + messages(h.messageCount)"
-          :style="{ '--level': h.messageCount / report.peakHour.messageCount, '--hour': h.hour }"
+          :style="{ '--level': h.messageCount / clock.peak.messageCount, '--hour': h.hour }"
           @click="selected = h.hour"
         >
           <i />
@@ -140,6 +223,18 @@ const maxCount = computed(() => Math.max(1, ...counts.value))
           )
         }}
       </p>
+      <small v-if="report.peakWeekday">
+        {{
+          t(
+            'browser.report.exchangeStats.weekday',
+            {
+              day: t('common.weekday.' + weekdays[report.peakWeekday.weekday - 1]),
+              count: format(report.peakWeekday.messageCount),
+            },
+            report.peakWeekday.messageCount
+          )
+        }}
+      </small>
       <small>{{ t('browser.report.dialHint') }}</small>
     </template>
     <template v-else-if="scene === 'voices'">
@@ -179,39 +274,71 @@ const maxCount = computed(() => Math.max(1, ...counts.value))
         }}
       </p>
     </template>
-    <template v-else-if="scene === 'words'">
+    <template v-else-if="scene === 'words' || scene === 'wordTrail'">
       <div class="chapter-label">
-        {{ report.year }} · {{ t(shortList ? 'browser.report.words' : 'browser.report.wordCloud') }}
+        {{ report.year }} ·
+        <template v-if="scene === 'wordTrail'">{{ t('browser.report.vocabulary.trail') }}</template>
+        <template v-else-if="dictionary">{{ t('browser.report.vocabulary.title') }}</template>
+        <template v-else>{{ t(shortList ? 'browser.report.words' : 'browser.report.wordCloud') }}</template>
       </div>
-      <h2 class="chapter-title" aria-live="polite">
-        <strong :key="word.word" class="truncate" :class="{ long: word.word.length > 8 }">{{ word.word }}</strong>
+      <h2 class="chapter-title keyword" aria-live="polite">
+        <strong :key="word.word" :title="word.word" class="truncate" :class="{ long: word.word.length > 8 }">
+          {{ word.word }}
+        </strong>
         {{ t('browser.report.frequency', { count: format(word.count) }, word.count) }}
       </h2>
-      <div v-if="!shortList" class="cloud">
+      <div v-if="scene === 'words' && dictionary" class="shared">
+        <template v-if="shared">
+          <div class="duo">
+            <div v-for="(p, i) in report.pair" :key="p.memberId">
+              <b class="truncate" :title="p.name">{{ p.name }}</b>
+              {{
+                t('browser.report.highlights.mentions', { count: format(dictionary.counts[i]) }, dictionary.counts[i])
+              }}
+            </div>
+          </div>
+          <p>
+            {{
+              t(
+                dictionary.sizes[0] === dictionary.sizes[1]
+                  ? 'browser.report.vocabulary.equal'
+                  : 'browser.report.vocabulary.overlap',
+                { left: dictionary.sizes[0], right: dictionary.sizes[1], count: dictionary.overlap },
+                dictionary.overlap
+              )
+            }}
+          </p>
+        </template>
+        <button v-else type="button" @click="returnToShared">
+          <UIcon name="i-lucide-undo-2" class="shrink-0" />
+          <span class="truncate">{{ t('browser.report.vocabulary.back', { word: dictionary.word }) }}</span>
+        </button>
+      </div>
+      <div v-if="scene === 'words' && !shortList" class="cloud">
         <EChartWordcloud
           :data="cloud"
           height="100%"
           shape="rectangle"
           color-scheme="cool"
           :size-scale="report.words.length >= 18 ? 1.13 : 0.94"
-          @word-click="chooseWord"
+          @word-click="chosenWord = $event"
         />
       </div>
-      <div class="word-info chapter-detail">
-        <div v-if="counts.length" :key="word.word" class="months">
-          <span v-for="(amount, i) in counts" :key="i" :title="month(i) + ' · ' + format(amount)">
-            <i :style="{ height: (amount / maxCount) * 72 + '%', '--month': i }" />
-            {{ i + 1 }}
-          </span>
-        </div>
-      </div>
-      <div class="tracks" :class="{ list: shortList }">
+      <WordMonths
+        v-if="word.months.length"
+        :key="word.word"
+        :report="report"
+        :term="word"
+        :expanded="scene === 'wordTrail'"
+        :short-list="shortList"
+      />
+      <div v-if="scene === 'words'" class="tracks" :class="{ list: shortList }">
         <button
-          v-for="(w, i) in report.words.slice(0, 5)"
+          v-for="w in report.words.slice(0, 5)"
           :key="w.word"
           type="button"
-          :aria-pressed="w === word"
-          @click="selected = i"
+          :aria-pressed="w.word === word.word"
+          @click="chosenWord = w.word"
         >
           <small>0{{ report.words.findIndex((item) => item.count === w.count) + 1 }}</small>
           <b class="truncate">{{ w.word }}</b>
@@ -229,7 +356,14 @@ const maxCount = computed(() => Math.max(1, ...counts.value))
       <p>{{ t('browser.report.weekdays') }} · {{ messages(report.total - report.weekend) }}</p>
     </template>
     <template v-else-if="scene === 'peak'">
-      <div class="chapter-label">{{ report.year }} · {{ t('browser.report.peakTitle') }}</div>
+      <div class="chapter-label">
+        {{ report.year }} ·
+        {{
+          isPrivate && report.peakDays.length > 1
+            ? t('browser.report.tiedDays', { days: report.peakDays.length })
+            : t('browser.report.peakTitle')
+        }}
+      </div>
       <h2 class="chapter-title">{{ peakDate }}</h2>
       <p>
         {{
@@ -240,12 +374,29 @@ const maxCount = computed(() => Math.max(1, ...counts.value))
                 count: format(report.peakDay.messageCount),
               })
         }}
-        <small v-if="peakStats">{{ peakStats }}</small>
-        <small v-if="report.peakDays.length > 1">
+        <small v-if="peakStats && !report.mergeTalk">{{ peakStats }}</small>
+        <small v-if="!isPrivate && report.peakDays.length > 1">
           {{ t('browser.report.tiedDays', { days: report.peakDays.length }) }}
         </small>
       </p>
-      <div v-if="report.speakers.length <= 2" class="share" aria-hidden="true">
+      <button v-if="report.mergeTalk" type="button" class="to-talk" @click="emit('showTalk')">
+        <span>
+          {{ t('browser.report.longestTalk') }}
+          <time>{{ talkRange }}</time>
+        </span>
+        <UIcon name="i-heroicons-chevron-right" class="shrink-0" />
+      </button>
+      <div v-if="report.peakTopics.length" class="day-words">
+        <small>{{ t('browser.report.highlights.periods') }}</small>
+        <ol>
+          <li v-for="(entry, i) in report.peakTopics" :key="entry.word" :style="{ '--rank': i }">
+            <time>{{ dayjs.unix(entry.ts).format('HH:mm') }}</time>
+            <b class="truncate" :title="entry.word">{{ entry.word }}</b>
+            <small>{{ t('browser.report.highlights.mentions', { count: format(entry.count) }, entry.count) }}</small>
+          </li>
+        </ol>
+      </div>
+      <div v-else-if="report.speakers.length <= 2" class="share" aria-hidden="true">
         <i
           v-for="(speaker, i) in report.speakers"
           :key="speaker.platformId"
@@ -362,10 +513,18 @@ button {
     opacity 0.28s;
 }
 .atlas b {
+  position: relative;
+  align-self: center;
   padding-left: 0.25em;
   margin-bottom: 0.36em;
 }
-.atlas span {
+.atlas .medal {
+  --medal-size: 1.55em;
+  position: absolute;
+  left: calc(100% + 0.45em);
+  bottom: -0.16em;
+}
+.atlas button > span {
   display: grid;
   grid-template-columns: repeat(7, 1fr);
   grid-template-rows: repeat(6, 1fr);
@@ -384,6 +543,13 @@ button {
 .atlas i[data-lit] {
   background: #ef441f;
 }
+.atlas i.marked {
+  opacity: 1;
+  border-radius: 30%;
+}
+.atlas i.marked:not(.origin) {
+  background: #b83515;
+}
 .atlas i.origin {
   background: #fffaf1;
   opacity: 1;
@@ -401,10 +567,13 @@ button {
   color: var(--muted);
   font-size: max(12px, 0.88 * var(--note));
 }
-.chapter-detail b {
+[data-page='overview'] .chapter-detail b {
+  display: block;
   color: #282024;
   font-size: 1.25em;
-  line-height: 1.8;
+  text-wrap: balance;
+  line-height: 1.4;
+  margin-bottom: 0.25em;
 }
 .clock {
   display: flex;
@@ -421,6 +590,32 @@ button {
 .clock span {
   font-size: 1.46em;
   font-weight: 700;
+}
+.scopes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.65em;
+  margin-top: 2cqh;
+  font-size: var(--note);
+}
+.scopes button {
+  min-height: 44px;
+  border-bottom: 1px solid #d7d9fb55;
+  padding-bottom: 0.35em;
+  color: var(--muted);
+}
+.scopes b {
+  display: block;
+  font-size: 1.14em;
+  font-variant-numeric: tabular-nums;
+}
+.scopes [aria-pressed='true'] {
+  color: var(--accent);
+  border-bottom: 3px solid;
+  font-weight: 680;
+}
+.scopes + .dial {
+  height: 25cqh;
 }
 .dial {
   position: relative;
@@ -617,10 +812,10 @@ button {
 [data-page='words'] {
   padding-block: 3cqh 1cqh;
 }
-[data-page='words'] h2 {
+.keyword {
   font-size: clamp(16px, 4.6 * var(--u), 24px);
 }
-[data-page='words'] strong {
+.keyword strong {
   display: block;
   margin-bottom: 0.12em;
   letter-spacing: -0.04em;
@@ -638,27 +833,48 @@ button {
   position: absolute;
   inset: 0;
 }
-.months {
-  height: 10cqh;
-  display: flex;
-  align-items: end;
-  margin: 0.35em 0 0.8em;
-  font-size: max(10px, 3 * var(--u));
-  color: var(--muted);
+.shared {
+  margin-top: 1.7cqh;
+  font-size: var(--note);
 }
-.months span {
-  display: flex;
-  flex: 1;
-  justify-content: flex-end;
+.shared button {
+  display: inline-flex;
   align-items: center;
-  flex-direction: column;
-  height: 100%;
-  gap: 0.45em;
+  gap: 0.4em;
+  color: var(--accent);
+  min-height: 42px;
+  font-weight: 650;
+  max-width: 100%;
 }
-.months i {
-  background: #5448cf;
-  width: 38%;
-  border-radius: 10px;
+.shared p {
+  color: var(--muted);
+  margin-bottom: 0;
+  text-wrap: balance;
+}
+.duo {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5%;
+}
+.duo > div {
+  display: flex;
+  align-items: center;
+  gap: 0.42em;
+  white-space: nowrap;
+  color: var(--accent);
+  font-weight: 650;
+}
+.duo > div + div {
+  color: #a4351a;
+  justify-content: end;
+}
+.duo > div::before {
+  content: '';
+  width: 0.62em;
+  aspect-ratio: 1;
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
 }
 .tracks {
   display: flex;
@@ -716,6 +932,55 @@ button {
   margin: auto 0 2.4cqh;
   padding-top: 1.2cqh;
 }
+.to-talk {
+  color: #a63314;
+  font-weight: 650;
+  font-size: var(--note);
+  display: flex;
+  text-align: left;
+  align-items: center;
+  gap: 0.4em;
+  min-height: 44px;
+}
+.to-talk time {
+  display: inline-block;
+  font-variant-numeric: tabular-nums;
+}
+.day-words {
+  margin: auto 0 2.4cqh;
+  padding-block: 1cqh;
+}
+.day-words li {
+  display: grid;
+  align-items: center;
+  grid-template-columns: auto 1fr auto;
+  gap: 0.85em;
+  padding-block: 1.5cqh;
+}
+.day-words time {
+  font-size: var(--note);
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.day-words b {
+  position: relative;
+  font-size: var(--headline);
+  padding-left: 0.8em;
+}
+.day-words b::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 50%;
+  translate: 0 -50%;
+  width: 0.38em;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.day-words + .print .roll {
+  margin-bottom: 0;
+}
 .share i,
 .roll > div {
   --color: #f94b24;
@@ -765,6 +1030,7 @@ button {
 }
 .roll {
   gap: 0;
+  grid-template-columns: minmax(0, 1fr);
   margin: 0 auto 1.7em;
 }
 .roll > div {
@@ -788,7 +1054,7 @@ button {
 .print :deep(button) {
   color: #502d20;
 }
-[data-page='words'] strong.long {
+.keyword strong.long {
   font-size: clamp(23px, 8.6 * var(--u), 44px);
 }
 .tracks.list {
@@ -799,7 +1065,7 @@ button {
   border: none;
   padding: 1.3cqh 0;
 }
-[data-page='words']:has(.list) :is(h2, .chapter-label) {
+[data-page='words']:has(.list) :is(h2, .chapter-label, .shared) {
   order: -2;
 }
 .tracks.list button {
@@ -825,10 +1091,25 @@ button {
 .tracks.list [aria-pressed='true'] b {
   text-decoration: none;
 }
-[data-page='words']:has(.list) .months {
-  height: 17cqh;
-}
 @container (height<695px) {
+  .chapter .cloud {
+    min-height: 14cqh;
+    margin-block: 1.5cqh;
+  }
+  .tracks.list button {
+    min-height: 38px;
+    padding-block: 0.4em;
+  }
+  .tracks.list {
+    gap: 0.75cqh;
+  }
+  .day-words li,
+  .day-words + .print .roll > div {
+    padding-block: 0.7cqh;
+  }
+  .day-words {
+    margin-bottom: 0.4cqh;
+  }
   .chapter {
     padding-block: 1.6cqh 1cqh;
   }
@@ -839,7 +1120,7 @@ button {
     margin: 0.7cqh 0;
     gap: 0.3cqh 3%;
   }
-  .atlas span {
+  .atlas button > span {
     height: 7.6cqh;
   }
   .atlas b {
@@ -858,6 +1139,21 @@ button {
     margin-bottom: 0.5em;
   }
 }
+@container (width < 520px) and (height < 630px) {
+  [data-page='words']:has(.list button:nth-child(5)) {
+    padding-block: 0;
+  }
+  .tracks.list {
+    padding-block: 0.7cqh;
+    gap: 0.5cqh;
+  }
+  .tracks.list button {
+    min-height: 34px;
+  }
+  .shared {
+    margin-top: 1cqh;
+  }
+}
 @container (width >= 520px) and (height < 540px) {
   .chapter {
     width: 100%;
@@ -872,7 +1168,7 @@ button {
     grid-column: 1;
     min-width: 0;
   }
-  .chapter :is(.atlas, .dial, .ladder, .cloud, .print, .duet, .week-ring, .tracks.list) {
+  .chapter :is(.atlas, .dial, .ladder, .print, .duet, .week-ring, .tracks.list) {
     grid-area: 1/2/-1/3;
     align-self: center;
     min-height: 0;
@@ -884,19 +1180,50 @@ button {
     grid-template-columns: repeat(4, 1fr);
     gap: 1cqh 3%;
   }
-  .atlas span {
+  .atlas button > span {
     height: 10cqh;
   }
   .atlas button {
     font-size: 10px;
   }
+  .chapter[data-page='words'] {
+    grid-template-rows: auto auto auto auto;
+  }
   .chapter .cloud {
-    height: 55cqh;
+    grid-area: 1/2/4/3;
+    margin: 0;
+    min-height: 32cqh;
+    align-self: stretch;
+  }
+  .chapter .tracks:not(.list) {
+    grid-area: 4/2/5/3;
+  }
+  .chapter .timeline.expanded {
+    grid-area: 1/2/-1/3;
+  }
+  .chapter .keyword strong {
+    font-size: 30px;
+  }
+  .chapter[data-page='words'] .chapter-label {
+    margin-bottom: 0.28em;
+  }
+  .shared {
+    margin-top: 1cqh;
+  }
+  .shared p {
+    margin-top: 0.25em;
   }
   .chapter .print {
     width: 100%;
   }
-  .chapter .dial {
+  .chapter .day-words {
+    grid-column: 2;
+    grid-row: 1/4;
+  }
+  .chapter .day-words + .print {
+    grid-row: 4/-1;
+  }
+  .chapter[data-page='rhythm'] .dial {
     height: 40cqh;
     overflow: visible;
   }
@@ -936,20 +1263,26 @@ button {
   }
 }
 @media (prefers-reduced-motion: no-preference) {
+  .scopes {
+    animation: appear 0.55s 0.6s ease-out backwards;
+  }
+  .scopes + .dial i {
+    transition: height 0.32s ease-out;
+  }
+  [data-page='peak']:has(.day-words, .to-talk) > p,
+  .to-talk,
+  .day-words > small {
+    animation: appear 0.55s 0.58s ease-out backwards;
+  }
   .atlas button {
     animation: appear 0.48s calc(0.65s + var(--month) * 0.042s) ease-out backwards;
   }
   .atlas button:has(.origin) {
     animation-delay: 0.6s;
   }
-  .dial i,
-  .months i {
-    transform-origin: bottom;
-    animation: grow 0.58s calc(0.58s + var(--month, 0) * 0.026s) ease-out backwards;
-  }
   .dial i {
     transform-origin: center;
-    animation-delay: calc(0.52s + var(--hour) * 0.026s);
+    animation: grow 0.58s calc(0.52s + var(--hour) * 0.026s) ease-out backwards;
   }
   .duet > div {
     animation: reply 0.62s 0.64s cubic-bezier(0.2, 0.75, 0.2, 1) backwards;
@@ -958,10 +1291,12 @@ button {
     animation-delay: 0.96s;
   }
   .ladder div,
+  .day-words li,
   .roll > div,
   .share i {
     animation: reply 0.5s calc(0.67s + var(--rank) * 0.075s) ease-out backwards;
   }
+  .shared,
   .cloud,
   .week-ring {
     animation: reply 0.7s 0.52s ease-out backwards;

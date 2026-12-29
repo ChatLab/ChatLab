@@ -5,7 +5,7 @@ import { usePreferredReducedMotion } from '@vueuse/core'
 import dayjs from 'dayjs'
 import type { AnnualReport } from '../useAnnualReport'
 import Excerpt from './Excerpt.vue'
-const emit = defineEmits<{ select: [id: number] }>()
+const emit = defineEmits<{ select: [id: number]; backToDay: [] }>()
 
 const props = defineProps<{
   report: AnnualReport
@@ -33,6 +33,8 @@ const arcs = Array.from({ length: strokes }, (_, i) => {
 })
 const replies = report.nightReply
 function endLabel(first: number, last: number) {
+  if (scene === 'talk' && report.pair.length && dayjs.unix(first).add(1, 'day').isSame(dayjs.unix(last), 'day'))
+    return t('browser.report.highlights.nextDay', { time: time(last) })
   return (
     (dayjs.unix(first).isSame(dayjs.unix(last), 'day') ? '' : shortDate(dayjs.unix(last).toDate()) + ' ') + time(last)
   )
@@ -152,6 +154,10 @@ watch(
     </template>
     <template v-else-if="scene === 'talk' && talk">
       <div class="intro">
+        <button v-if="report.mergeTalk" type="button" class="to-day" @click="emit('backToDay')">
+          <UIcon name="i-lucide-arrow-left" />
+          {{ t('browser.report.highlights.backToDay') }}
+        </button>
         <span class="chapter-label dateline">
           {{ shortDate(dayjs.unix(talk.startTs).toDate()) }} · {{ time(talk.startTs) }} —
           {{ endLabel(talk.startTs, talk.endTs) }}
@@ -181,6 +187,7 @@ watch(
       </svg>
       <div class="caption chapter-detail">
         <Excerpt
+          :segment="report.pair.length === 2"
           :session-id="sessionId"
           :right-speaker-id="rightSpeakerId"
           :range="{ startTs: talk.startTs, endTs: talk.endTs }"
@@ -322,6 +329,15 @@ small {
 .elapsed {
   margin: 3cqh 0 0;
   font-weight: 650;
+}
+.to-day {
+  display: flex;
+  align-items: center;
+  gap: 0.4em;
+  min-height: 44px;
+  margin-bottom: 1cqh;
+  font-size: var(--note);
+  cursor: pointer;
 }
 .elapsed b {
   font: 820 calc(var(--figure) * 1.4)/1 system-ui;

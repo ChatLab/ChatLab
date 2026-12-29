@@ -41,7 +41,7 @@ function words(text: string) {
   return out
 }
 // Match the whole normalized reply. Quoting a catchphrase inside a sentence does not count.
-const replies: [string, number, RegExp][] = [
+export const replyAwards: [string, number, RegExp][] = [
   ['P243', 50, /^好{3,}$/],
   ['P244', 50, /^啊?(?:对{3,}|對{3,})$/],
   ['P245', 30, /^(?:我|真的|我真的)?(?:绷不住了?|繃不住了?|没绷住|沒繃住)$/],
@@ -302,12 +302,24 @@ export class Statistics {
       if (ordinary === 365) win('C143', this.dates.size)
       if (this.anniversaries.has(day)) win('M115')
     }
-    if (m.sec === 0 && month === 0 && j === 1 && book.evidence.seconds && mask('ny')) win('H032')
     if (book.evidence.seconds) {
+      const moments = book.moments
+      if (m.sec === 0 && month === 0 && j === 1 && mask('ny')) {
+        const award = win('H032')
+        if (moments?.startDay === day) moments.newYear = { kind: 'midnight', medal: award.day === day }
+      }
       const id = seconds.get(m.sec)
       if (id) win(id, 1, p)
       if (prev?.t === m.t && prev.p !== p) {
         win('H060')
+        if (moments && day >= moments.startDay && moments.sync?.kind !== 'close' && moments.sync?.time !== m.t) {
+          // Both people sent in this second, so the January window already has both senders.
+          const inNewYear =
+            day === moments.startDay &&
+            minute < 10 &&
+            (moments.newYear ? m.sec === 0 : this.days.get(day - 1)?.end.every(Boolean))
+          if (!inNewYear) moments.sync = { kind: 'same', time: m.t, count: (moments.sync?.count ?? 0) + 1 }
+        }
         if (flags.add('syncHour' + h) === 1 && flags.add('syncHours') >= 3) win('H043', 3)
       }
     }
@@ -427,7 +439,7 @@ export class Statistics {
       }
     if (t && !m.url && !m.reply) {
       if (t.length <= 12 || /^(好+|啊?对+|啊?對+)$/.test(t)) {
-        for (const [id, n, re] of replies) if (re.test(t)) own(id, n)
+        for (const [id, n, re] of replyAwards) if (re.test(t)) own(id, n)
       }
       if (h >= 5 && h < 10 && /^(?:快|该|該)?起床(?:了|啦|啊|吧|咯|了吗|了嗎|了没|了沒)?$/.test(t)) own('P253', 30, day)
       if (/^我有(?:一)?[个個]朋友/.test(t)) own('P255', 20, segment)

@@ -5,6 +5,7 @@
 
 import type { TimeFilter } from '@openchatlab/shared-types'
 import type { DatabaseAdapter } from '../../interfaces'
+import { SYSTEM_MSG_FILTER, TEXT_ONLY_FILTER } from '../message-sql'
 
 export interface RelationshipMonthStats {
   month: string
@@ -43,6 +44,8 @@ export interface MonthlyPerseverance {
 
 export interface RelationshipOptions {
   perseveranceThreshold?: number
+  /** Clip indexed sessions to the report year and leave ambiguous speakers unassigned. */
+  annualReport?: boolean
 }
 
 export interface RelationshipStats {
@@ -59,6 +62,16 @@ export interface RelationshipStats {
 
 const ICE_BREAK_THRESHOLD = 24 * 60 * 60
 const DEFAULT_PERSEVERANCE_THRESHOLD = 300
+
+// Keep a mixed timestamp as a gap, so its neighbors cannot turn into a spurious reply.
+function reportMoments(extra = '') {
+  return `SELECT mc.segment_id, msg.ts, MIN(msg.id) AS id,
+                 CASE WHEN MIN(msg.sender_id) = MAX(msg.sender_id) THEN MIN(msg.sender_id) END AS sender_id
+          FROM message_context mc JOIN message msg ON msg.id = mc.message_id
+          JOIN member m ON msg.sender_id = m.id
+          WHERE msg.ts BETWEEN ? AND ? AND ${SYSTEM_MSG_FILTER} ${extra}
+          GROUP BY mc.segment_id, msg.ts`
+}
 
 export function getRelationshipStats(
   db: DatabaseAdapter,
@@ -95,16 +108,26 @@ export function getRelationshipStats(
 
   const whereClause = timeConditions.length > 0 ? `WHERE ${timeConditions.join(' AND ')}` : ''
 
+  const year =
+    options?.annualReport && filter?.startTs !== undefined && filter.endTs !== undefined
+      ? [filter.startTs, filter.endTs]
+      : undefined
   const segmentRows = db
     .prepare(
-      `SELECT cs.id AS segment_id, cs.start_ts, cs.end_ts,
+      year
+        ? `SELECT DISTINCT segment_id, FIRST_VALUE(ts) OVER w AS start_ts, LAST_VALUE(ts) OVER w AS end_ts,
+              FIRST_VALUE(sender_id) OVER w AS initiator_id, LAST_VALUE(sender_id) OVER w AS closer_id
+       FROM (${reportMoments()})
+       WINDOW w AS (PARTITION BY segment_id ORDER BY ts ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+       ORDER BY start_ts`
+        : `SELECT cs.id AS segment_id, cs.start_ts, cs.end_ts,
               (SELECT m.sender_id FROM message_context mc JOIN message m ON m.id = mc.message_id
                WHERE mc.segment_id = cs.id ORDER BY m.ts ASC, m.id ASC LIMIT 1) AS initiator_id,
               (SELECT m.sender_id FROM message_context mc JOIN message m ON m.id = mc.message_id
                WHERE mc.segment_id = cs.id ORDER BY m.ts DESC, m.id DESC LIMIT 1) AS closer_id
        FROM segment cs ${whereClause} ORDER BY cs.start_ts ASC`
     )
-    .all(...params) as Array<{
+    .all(...(year ?? params)) as Array<{
     segment_id: number
     start_ts: number
     end_ts: number
@@ -178,7 +201,7 @@ export function getRelationshipStats(
   }
 
   const segmentIdList = segmentRows.map((r) => r.segment_id)
-  const msgStats = queryMessageLevelStats(db, segmentIdList, memberNames, perseveranceThreshold)
+  const msgStats = queryMessageLevelStats(db, segmentIdList, memberNames, perseveranceThreshold, year)
 
   return {
     months,
@@ -194,7 +217,8 @@ function queryMessageLevelStats(
   db: DatabaseAdapter,
   segmentIds: number[],
   memberNames: Map<number, string>,
-  perseveranceThreshold: number
+  perseveranceThreshold: number,
+  year?: number[]
 ): {
   responseLatency: ResponseLatencyMember[]
   perseverance: PerseveranceMember[]
@@ -209,31 +233,35 @@ function queryMessageLevelStats(
   }
   if (segmentIds.length === 0) return empty
 
-  const BATCH_SIZE = 500
+  // The report already selects all moments in its date range. Repeating the range per
+  // batch of segment IDs would rescan the full year for each batch.
+  const batchSize = year ? segmentIds.length : 500
   const responseTotals = new Map<number, { sum: number; count: number }>()
   const dtTotals = new Map<number, number>()
   const monthlyRespMap = new Map<string, Map<number, { sum: number; count: number }>>()
   const monthlyDtMap = new Map<string, Map<number, number>>()
 
-  for (let i = 0; i < segmentIds.length; i += BATCH_SIZE) {
-    const batch = segmentIds.slice(i, i + BATCH_SIZE)
-    const placeholders = batch.map(() => '?').join(',')
-
+  for (let i = 0; i < segmentIds.length; i += batchSize) {
+    const values = year ?? segmentIds.slice(i, i + batchSize)
+    const source = year
+      ? reportMoments(`AND ${TEXT_ONLY_FILTER}`)
+      : `SELECT mc.segment_id, m.id, m.sender_id, m.ts
+         FROM message_context mc JOIN message m ON m.id = mc.message_id
+         WHERE mc.segment_id IN (${values.map(() => '?').join(',')}) AND m.type = 0`
+    const lag = `WITH msg_lag AS (
+                   SELECT sender_id, ts, LAG(sender_id) OVER w AS prev_sender_id, LAG(ts) OVER w AS prev_ts
+                   FROM (${source})
+                   WINDOW w AS (PARTITION BY segment_id ORDER BY ts, id)
+                 )`
     const latencyRows = db
       .prepare(
-        `WITH msg_lag AS (
-           SELECT m.sender_id, m.ts,
-                  LAG(m.sender_id) OVER (PARTITION BY mc.segment_id ORDER BY m.ts, m.id) AS prev_sender_id,
-                  LAG(m.ts) OVER (PARTITION BY mc.segment_id ORDER BY m.ts, m.id) AS prev_ts
-           FROM message_context mc JOIN message m ON m.id = mc.message_id
-           WHERE mc.segment_id IN (${placeholders}) AND m.type = 0
-         )
+        `${lag}
          SELECT strftime('%Y-%m', datetime(ts, 'unixepoch', 'localtime')) AS month,
                 sender_id AS responder_id, SUM(ts - prev_ts) AS total_time, COUNT(*) AS response_count
          FROM msg_lag WHERE prev_sender_id IS NOT NULL AND sender_id != prev_sender_id
          GROUP BY month, responder_id`
       )
-      .all(...batch) as Array<{ month: string; responder_id: number; total_time: number; response_count: number }>
+      .all(...values) as Array<{ month: string; responder_id: number; total_time: number; response_count: number }>
 
     for (const row of latencyRows) {
       const existing = responseTotals.get(row.responder_id)
@@ -253,19 +281,13 @@ function queryMessageLevelStats(
 
     const dtRows = db
       .prepare(
-        `WITH msg_lag AS (
-           SELECT m.sender_id, m.ts,
-                  LAG(m.sender_id) OVER (PARTITION BY mc.segment_id ORDER BY m.ts, m.id) AS prev_sender_id,
-                  LAG(m.ts) OVER (PARTITION BY mc.segment_id ORDER BY m.ts, m.id) AS prev_ts
-           FROM message_context mc JOIN message m ON m.id = mc.message_id
-           WHERE mc.segment_id IN (${placeholders}) AND m.type = 0
-         )
+        `${lag}
          SELECT strftime('%Y-%m', datetime(ts, 'unixepoch', 'localtime')) AS month,
                 sender_id, COUNT(*) AS double_text_count
          FROM msg_lag WHERE prev_sender_id IS NOT NULL AND sender_id = prev_sender_id AND (ts - prev_ts) >= ?
          GROUP BY month, sender_id`
       )
-      .all(...batch, perseveranceThreshold) as Array<{ month: string; sender_id: number; double_text_count: number }>
+      .all(...values, perseveranceThreshold) as Array<{ month: string; sender_id: number; double_text_count: number }>
 
     for (const row of dtRows) {
       dtTotals.set(row.sender_id, (dtTotals.get(row.sender_id) ?? 0) + row.double_text_count)

@@ -33,14 +33,17 @@ const drawings = [
   [2024, 9, 25],
   [2024, 11, 25],
 ].map(([y, m, d]) => dateKey(y, m, d))
+// An unsupported civil date is different from a supported day between terms (-1).
+export function solarTerm(date: Date) {
+  const year = date.getUTCFullYear(),
+    month = date.getUTCMonth()
+  if (new Date(year, month, date.getUTCDate(), 12).getTimezoneOffset() !== -480) return
+  return terms[year]?.findIndex((v, i) => v === date.getUTCDate() && Math.floor(i / 2) === month)
+}
 export function localDates(book: Ledger, days: Map<number, Day>) {
   for (const [day, d] of days) {
     if (!d.dual) continue
-    const date = calendar(day),
-      year = date.getUTCFullYear(),
-      month = date.getUTCMonth()
-    if (new Date(year, month, date.getUTCDate(), 12).getTimezoneOffset() !== -480) continue
-    const index = terms[year]?.findIndex((v, i) => v === date.getUTCDate() && Math.floor(i / 2) === month)
+    const index = solarTerm(calendar(day))
     if (index !== undefined && index >= 0) book.collect('C142', day, -1, 24, index)
   }
   for (const date of drawings) {

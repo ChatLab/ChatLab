@@ -85,7 +85,16 @@ export async function getPrivateAchievements(
     db.prepare('SELECT MIN(ts) AS t FROM message WHERE ts >= ? AND ts <= ?').get(cutoff, Math.floor(Date.now() / 1000))
       ?.t
   )
-  const book = new Ledger(evidence, localDay(next ? cutoff : last))
+  const book = new Ledger(
+    evidence,
+    localDay(next ? cutoff : last),
+    year === undefined || evidence.gaps
+      ? undefined
+      : {
+          startDay: dateKey(year, 1, 1),
+          memberIds: members.map((m) => Number(m.id)),
+        }
+  )
   const repeated = await repeatedCandidates(db, cutoff, check)
   const stats = new Statistics(book),
     conversations = new Conversations(book),
@@ -197,6 +206,7 @@ export async function getPrivateAchievements(
   return {
     members: members.map((x, i) => String(x.account_name || x.group_nickname || 'AB'[i])),
     awards: book.awards(),
+    ...(book.moments && !book.incomplete && { moments: book.moments }),
     incomplete: book.incomplete || !!evidence.gaps,
     gaps: evidence.gaps,
   }

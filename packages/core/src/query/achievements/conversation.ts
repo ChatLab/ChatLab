@@ -3,6 +3,7 @@ import { MessageType as MT } from '@openchatlab/shared-types'
 import {
   Counts,
   DAY,
+  localDay,
   people,
   calendar,
   weekday,
@@ -102,6 +103,20 @@ export class Conversations {
       gap = this.lastGap && !book.evidence.gaps ? f.t - this.lastGap : 0,
       dual = s.some((m) => m.p === q)
     const sec = book.evidence.seconds
+    const moments = book.moments
+    if (
+      sec &&
+      moments &&
+      gap > DAY &&
+      dual &&
+      moments.sync?.kind !== 'close' &&
+      localDay(f.t - gap) >= moments.startDay
+    ) {
+      // First send per person, even if one sends multiple messages in the first second.
+      const reply = s.find((m) => m.p !== p)!
+      if (reply.t > f.t && reply.t - f.t <= 2)
+        moments.sync = { kind: 'close', time: f.t, previous: f.t - gap, first: p, reply: reply.t }
+    }
     // Explicit events in ChatLab exports may preserve sub-minute precision on individual rows.
     const timedEvent = (v: Msg) => sec || (book.evidence.events && v.t % 60 !== 0)
     const hit = (id: string, value = 1, who = -1) => book.win(id, end, who, value)
@@ -249,7 +264,7 @@ export class Conversations {
     const event = (id: string, ok: boolean, n: number, m: Msg, person = -1) => {
       const v = ok ? seq.add(id) : 0
       if (!ok) seq.set(id, 0)
-      if (v === n) book.win(id, m.day, person, v, undefined, undefined, m.id)
+      return v === n ? book.win(id, m.day, person, v, undefined, undefined, m.id) : undefined
     }
     for (let i = 0; i < s.length; i++) {
       const m = s[i],
@@ -281,8 +296,11 @@ export class Conversations {
       }
       const own = this.lastByPerson[p]
       if (own && !m.uncertain && !own.uncertain) {
-        if (own.hour < 22 && shower(own.clean) && day === own.day + 1)
-          book.count('P140', day, p, 10, undefined, 1, undefined, own.id)
+        if (own.hour < 22 && shower(own.clean) && day === own.day + 1) {
+          const count = book.count('P140', day, p, 10, undefined, 1, undefined, own.id)
+          if (count === 10 && book.moments && day >= book.moments.startDay)
+            book.moments.shower ??= { person: p, said: own.t, returned: m.t }
+        }
         if (m.t - own.t > DAY && /^(等我一下|等陣|等一等|brb)$/.test(own.clean)) now('H012', 1, p)
         if (m.t - own.t > 7 * DAY && /^(馬上回來|马上回来)$/.test(own.clean)) now('H013', 1, p)
         if (this.nextPresence[p] && m.t - this.nextPresence[p] >= 3600) self('P119', 10)
@@ -623,7 +641,24 @@ export class Conversations {
         fight = 0
         prevFight = false
       }
-      event('M016', other && sticker(m) && sticker(a), 20, m)
+      const relay = event('M016', other && sticker(m) && sticker(a), 20, m)
+      if (relay && book.moments && !book.moments.stickers && s[i - 20].day >= book.moments.startDay) {
+        // The award counts switches. Continue to the actual end before counting stickers.
+        let last = i
+        while (last + 1 < s.length) {
+          const next = s[last + 1]
+          if (next.uncertain || next.p === s[last].p || !sticker(next)) break
+          last++
+        }
+        const start = s[i - 20]
+        book.moments.stickers = {
+          first: start.p,
+          startTs: start.t,
+          endTs: s[last].t,
+          count: last - i + 21,
+          medal: relay.messageId === m.id,
+        }
+      }
       event('M017', other && voice(m) && voice(a), 20, m)
       event('M049', other && a.len >= 2 && m.len >= 2 && linkedHan(a.text, m.text), 4, m)
       event('M050', other && /[?？]$/.test(m.text) && /[?？]$/.test(a.text), 5, m)

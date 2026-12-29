@@ -13,7 +13,23 @@ export interface Achievement {
   missing?: string
   year?: number
 }
+// Evidence for a private recap only. People use the same indices as awards.
+export interface AnnualMoments {
+  startDay: number
+  memberIds: number[]
+  stickers?: { first: number; startTs: number; endTs: number; count: number; medal: boolean }
+  replies?: { kind: 'batch' | 'chain'; person: number; edges: [number, number][]; medal: boolean }
+  link?: { first: number; sent: number; returned: number }
+  shower?: { person: number; said: number; returned: number }
+  newYear?:
+    | { kind: 'midnight'; medal: boolean }
+    | { kind: 'windows'; before: number[]; after: number[]; medal: boolean }
+  sync?:
+    | { kind: 'same'; time: number; count: number }
+    | { kind: 'close'; time: number; previous: number; first: number; reply: number }
+}
 export interface AchievementResult {
+  moments?: AnnualMoments
   members: string[]
   awards: Achievement[]
   incomplete: boolean
@@ -113,7 +129,8 @@ export class Ledger {
   incomplete = false
   constructor(
     readonly evidence: Evidence,
-    readonly until: number
+    readonly until: number,
+    readonly moments?: AnnualMoments
   ) {}
   awards() {
     // A known import loss invalidates absence, ordering and exact rankings.
@@ -163,6 +180,7 @@ export class Ledger {
       const hit = this.win(id, day, person, v, undefined, detail, messageId)
       if (delta === 1) hit.occurrences = v
     }
+    return v
   }
   collect(id: string, day: number, person: number, goal: number, item: string | number) {
     const key = id + '/' + person
@@ -272,6 +290,7 @@ export interface Msg {
   reply: string
 }
 const graphemes = new Intl.Segmenter('en', { granularity: 'grapheme' })
+export const emojiPattern = /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20e3/u
 export function units(t: string) {
   return Array.from(graphemes.segment(t), (x) => x.segment)
 }
@@ -354,7 +373,7 @@ export function normalize(row: Row, p: number, e: Evidence): Msg {
     compact
   )
   const parts = complex ? units(compact) : []
-  const emoji = complex ? parts.filter((c) => /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20e3/u.test(c)) : []
+  const emoji = complex ? parts.filter((c) => emojiPattern.test(c)) : []
   const laugh =
     /^(哈|ha|he|wk|😂|🤣)\1+$/u.exec(clean)?.[1] || (/^xd+$/.test(clean) ? 'xd' : /^[😂🤣]$/u.test(clean) ? clean : '')
   return {

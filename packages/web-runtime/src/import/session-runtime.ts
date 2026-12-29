@@ -34,6 +34,7 @@ import {
   aggregateTimeInvestmentFacts,
   getTimeInvestmentSessionFacts,
   hasSessionIndex,
+  hasTable,
   writeParseResultToDb,
   type AchievementResult,
   type ClusterGraphData,
@@ -46,6 +47,7 @@ import {
   type MessageLengthDistribution,
   type MessageTypeStats,
   type MonthlyActivity,
+  type RelationshipOptions,
   type RelationshipStats,
   type JourneyStats,
   type TextLengthPercentiles,
@@ -402,6 +404,7 @@ export class BrowserSessionRuntime {
             if (
               cached.incomplete === false &&
               Array.isArray(cached.members) &&
+              (year === undefined || !cached.members.length || Array.isArray(cached.moments?.memberIds)) &&
               Array.isArray(cached.awards) &&
               cached.awards.every(
                 (a) =>
@@ -420,7 +423,7 @@ export class BrowserSessionRuntime {
       const computed = await getPrivateAchievements(
         db,
         {
-          gaps: !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='browser_import_gaps'").get(),
+          gaps: hasTable(db, 'browser_import_gaps'),
           seconds: telegram,
           telegram,
           whatsapp: format === PARSER_FORMAT_IDS.WHATSAPP_NATIVE,
@@ -457,7 +460,7 @@ export class BrowserSessionRuntime {
     })
   }
 
-  async getReportMessages(id: string, range: { startTs: number; endTs: number }) {
+  async getReportMessages(id: string, range: Parameters<typeof getReportMessages>[1]) {
     return this.withSessionDatabase(id, (db) => getReportMessages(db, range))
   }
 
@@ -584,7 +587,7 @@ export class BrowserSessionRuntime {
   async getRelationshipStats(
     id: string,
     filter?: BrowserTimeFilter,
-    options?: { perseveranceThreshold?: number }
+    options?: RelationshipOptions
   ): Promise<RelationshipStats> {
     return this.withSessionDatabase(id, (db) => {
       if (!hasSessionIndex(db)) generateSessionIndex(db)
@@ -592,8 +595,11 @@ export class BrowserSessionRuntime {
     })
   }
 
-  async getJourneyStats(id: string, filter?: BrowserTimeFilter): Promise<JourneyStats> {
+  async getJourneyStats(id: string, filter?: BrowserTimeFilter, annualReport?: boolean): Promise<JourneyStats> {
     return this.withSessionDatabase(id, (db) => {
+      if (annualReport) {
+        return queryJourneyStats(db, filter, { gaps: hasTable(db, 'browser_import_gaps') })
+      }
       if (!hasSessionIndex(db)) generateSessionIndex(db)
       return queryJourneyStats(db, filter)
     })

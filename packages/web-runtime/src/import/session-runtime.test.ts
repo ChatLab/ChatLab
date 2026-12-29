@@ -970,6 +970,123 @@ describe('BrowserSessionRuntime', () => {
     const third = await load('private', true)
     assert.equal((await runtime.getPrivateAchievements(third.sessionId)).awards.length, 0)
   })
+  it('keeps only real alternating runs, distinct reply targets and cross-segment links in a private recap', async () => {
+    const db = new MemoryWorkspaceDatabase(await sqlite3InitModule())
+    let n = 0
+    const runtime = new BrowserSessionRuntime(db, { createSessionId: () => 'moment-' + ++n })
+    const start = new Date(2024, 1, 1, 12).getTime() / 1000
+    const line = (i: number, sender: string, type = 0, replyToMessageId?: string, content = 'private') => ({
+      timestamp: start + i,
+      sender,
+      accountName: sender,
+      type,
+      content,
+      platformMessageId: String(i),
+      replyToMessageId,
+    })
+    const run = async (messages: ReturnType<typeof line>[]) => {
+      const { sessionId } = await runtime.importSource(
+        source('moments.json', {
+          chatlab: { version: '1', exportedAt: start + 20000 },
+          meta: { name: 'test', type: 'private', platform: 'wechat' },
+          messages,
+        }),
+        { formatId: 'chatlab' }
+      )
+      return runtime.getPrivateAchievements(sessionId, 2024)
+    }
+    const alternating = Array.from({ length: 24 }, (_, i) => line(i, i % 2 ? 'B' : 'A', 5))
+    const targets = Array.from({ length: 8 }, (_, i) => line(i + 100, 'B'))
+    const url = 'https://example.org/article?id=1'
+    const neg = await run([
+      ...alternating.slice(0, 20),
+      line(20, 'B', 5),
+      line(21, 'A', 5),
+      line(22, 'B', 1),
+      ...targets,
+      ...targets.map((_, i) => line(i + 200, 'A', 0, '100')),
+      line(3000, 'A', 0, undefined, url),
+      line(3010, 'B', 0, undefined, url),
+      line(6000, 'A', 0, undefined, url + '2'),
+    ])
+    assert.equal(neg.moments?.stickers, undefined)
+    assert.equal(neg.moments?.replies, undefined)
+    assert.equal(neg.moments?.link, undefined)
+    const seen = await run([
+      ...alternating,
+      ...targets,
+      ...targets.map((m, i) => line(i + 200, 'A', 0, m.platformMessageId)),
+      line(3000, 'B', 0, undefined, url + '&utm_source=private'),
+      line(6000, 'B', 0, undefined, url),
+      line(9000, 'A', 0, undefined, url),
+    ])
+    const a = seen.members.indexOf('A')
+    assert.deepEqual(seen.moments?.stickers, { first: a, count: 24, startTs: start, endTs: start + 23, medal: true })
+    assert.deepEqual(seen.moments?.link, { first: 1 - a, sent: start + 3000, returned: start + 9000 })
+    assert.deepEqual(seen.moments?.replies, {
+      kind: 'batch',
+      person: a,
+      medal: true,
+      edges: targets.slice(0, 5).map((m) => [m.timestamp, m.timestamp + 100]),
+    })
+    assert.doesNotMatch(JSON.stringify(seen.moments), /example\.org|private/)
+    const chain = await run(
+      Array.from({ length: 9 }, (_, i) => line(i, i % 2 ? 'B' : 'A', 0, i ? String(i - 1) : undefined))
+    )
+    assert.equal(chain.moments?.replies?.kind, 'chain')
+    assert.equal(chain.moments?.replies?.edges.length, 8)
+    assert.equal(chain.moments?.replies?.medal, false)
+    db.dispose()
+  })
+
+  it('dates the tenth shower return by the same sender’s next message, including across New Year', async () => {
+    const db = new MemoryWorkspaceDatabase(await sqlite3InitModule())
+    const runtime = new BrowserSessionRuntime(db)
+    const ts = (day: number, hour: number) => new Date(2023, 11, day, hour).getTime() / 1000
+    const line = (d: number, h: number, sender = 'A', content = 'ok') => ({
+      timestamp: ts(d, h),
+      sender,
+      accountName: sender,
+      type: 0,
+      content,
+    })
+    const bath = (d: number, h = 21) => line(d, h, 'A', '我去洗澡')
+    const { sessionId } = await runtime.importSource(
+      source('days.json', {
+        chatlab: { version: '1', exportedAt: ts(35, 10) },
+        meta: { name: 'test', type: 'private', platform: 'wechat' },
+        messages: [
+          ...Array.from({ length: 9 }, (_, i) => [bath(i + 1), line(i + 2, 8)]).flat(),
+          bath(12),
+          line(12, 23),
+          line(13, 8),
+          bath(14, 22),
+          line(15, 8),
+          bath(16),
+          line(17, 8, 'B'),
+          line(18, 8),
+          bath(31),
+          line(31, 22, 'B'),
+          line(32, 8),
+          bath(33),
+          line(34, 8),
+        ],
+      }),
+      { formatId: 'chatlab' }
+    )
+    const prior = await runtime.getPrivateAchievements(sessionId, 2023)
+    assert.equal(prior.moments?.shower, undefined)
+    const recap = await runtime.getPrivateAchievements(sessionId, 2024)
+    assert.deepEqual(recap.moments?.shower, {
+      person: recap.members.indexOf('A'),
+      said: ts(31, 21),
+      returned: ts(32, 8),
+    })
+    assert.equal(recap.awards.find((a) => a.id === 'P140')?.value, 11)
+    assert.equal((await runtime.getPrivateAchievements(sessionId)).moments, undefined)
+    db.dispose()
+  })
+
   it('reuses separate annual and lifetime achievements after restart and recovers from stale or broken cache entries', async () => {
     const db = new MemoryWorkspaceDatabase(await sqlite3InitModule())
     const runtime = new BrowserSessionRuntime(db)
@@ -1024,6 +1141,7 @@ describe('BrowserSessionRuntime', () => {
     const awards = await runtime.getPrivateAchievements(line.sessionId)
     assert.ok(awards.awards.some((a) => a.id === 'H008'))
     assert.ok(!awards.awards.some((a) => a.id === 'H060'))
+    assert.equal((await runtime.getPrivateAchievements(line.sessionId, 2024)).moments?.sync, undefined)
     const ts = new Date(2024, 0, 2, 11, 11, 20).getTime() / 1000
     const tg = await runtime.importSource(
       source('result.json', {
@@ -1045,6 +1163,69 @@ describe('BrowserSessionRuntime', () => {
     const result = await runtime.getPrivateAchievements(tg.sessionId)
     assert.ok(result.awards.some((a) => a.id === 'H060'))
     assert.ok(result.awards.some((a) => a.id === 'M072'))
+  })
+  it('distinguishes a two-sided year change, midnight and independent seconds without using message order', async () => {
+    const db = new MemoryWorkspaceDatabase(await sqlite3InitModule())
+    let n = 0
+    const runtime = new BrowserSessionRuntime(db, { createSessionId: () => 'seconds-' + ++n })
+    const midnight = new Date(2024, 0, 1).getTime() / 1000
+    const read = async (offsets: number[], telegram = true) => {
+      const messages = offsets.map((s, i) => ({
+        id: i + 1,
+        type: 'message',
+        date: new Date((midnight + s) * 1000).toISOString(),
+        date_unixtime: String(midnight + s),
+        from: i % 2 ? 'B' : 'A',
+        from_id: i % 2 ? 'user10001' : 'user10002',
+        text: 'note ' + i,
+      }))
+      const input = telegram
+        ? { name: 'Sample', type: 'personal_chat', id: 12345, messages }
+        : {
+            chatlab: { version: '1', exportedAt: midnight + 1000 },
+            meta: { name: 'Sample', platform: 'wechat', type: 'private' },
+            messages: messages.map((m) => ({
+              sender: m.from,
+              accountName: m.from,
+              timestamp: Number(m.date_unixtime),
+              type: 0,
+              content: m.text,
+            })),
+          }
+      const { sessionId } = await runtime.importSource(source('result.json', input))
+      return (await runtime.getPrivateAchievements(sessionId, 2024)).moments!
+    }
+    const windows = await read([-600, -60, 0, 0], false)
+    assert.deepEqual(windows.newYear, { kind: 'windows', before: [1, 1], after: [1, 1], medal: true })
+    assert.equal(windows.sync, undefined)
+    assert.equal((await read([-601, -1, 0, 599])).newYear, undefined)
+    assert.equal((await read([-600, -1, 0, 600])).newYear, undefined)
+    for (const start of [[], [-600, -1]]) {
+      const exact = await read([...start, 0, 0, 0, 0])
+      assert.deepEqual(exact.newYear, { kind: 'midnight', medal: true })
+      assert.equal(exact.sync, undefined)
+    }
+    const other = await read([-600, -1, 55, 55, 660, 660, 660, 660, 840, 840])
+    assert.deepEqual(other.sync, { kind: 'same', time: midnight + 840, count: 2 })
+    for (const [gap, delta] of [
+      [86400, 1],
+      [86401, 3],
+      [86401, 1],
+      [86401, 2],
+    ]) {
+      const first = 3 * 86400 + 59
+      const { sync } = await read([first - gap, first, first + delta])
+      if (gap === 86400 || delta > 2) assert.equal(sync, undefined)
+      else
+        assert.deepEqual(sync, {
+          kind: 'close',
+          previous: midnight + first - gap,
+          first: 1,
+          time: midnight + first,
+          reply: midnight + first + delta,
+        })
+    }
+    db.dispose()
   })
   it('keeps the first and last lines and samples intervening months in order without repeating short chats', async () => {
     const database = new MemoryWorkspaceDatabase(await sqlite3InitModule())
@@ -1090,6 +1271,17 @@ describe('BrowserSessionRuntime', () => {
     assert.deepEqual(
       short.map((m) => m.content),
       ['hello', 'reply']
+    )
+    const requested = [short[1].id, recap.at(-1)!.id] as const
+    const lines = await runtime.getReportMessages('recap', { startTs, endTs, messageIds: requested })
+    assert.deepEqual(
+      lines.map((m) => m.content),
+      ['reply', 'bye']
+    )
+    const bounded = await runtime.getReportMessages('recap', { startTs, endTs: june, messageIds: requested })
+    assert.deepEqual(
+      bounded.map((m) => m.content),
+      ['reply']
     )
     const topics = await runtime.getWordFrequency(
       'recap',
@@ -1346,6 +1538,71 @@ describe('BrowserSessionRuntime', () => {
     assert.deepEqual(await database.getDatabaseFilenames(), filenamesBeforeMissingQuery)
     database.dispose()
   })
+})
+
+it('clips annual conversation endpoints and text intervals to the selected year without guessing tied senders', async () => {
+  const db = new MemoryWorkspaceDatabase(await sqlite3InitModule())
+  const runtime = new BrowserSessionRuntime(db, { createSessionId: () => 'annual-turns' })
+  const jan = new Date(2024, 0, 1).getTime() / 1000
+  const feb = new Date(2024, 1, 1).getTime() / 1000
+  const next = new Date(2025, 0, 1).getTime() / 1000
+  const line = (timestamp: number, sender: string, type = 0) => ({
+    timestamp,
+    sender,
+    accountName: sender,
+    type,
+    content: sender + timestamp,
+  })
+  const messages = [
+    line(jan - 10, 'A'),
+    line(jan, 'B', 1),
+    line(jan + 2, 'A'),
+    line(jan + 12, 'B'),
+    line(jan + 3600, 'A'),
+    line(jan + 3600, 'B'),
+    line(jan + 3620, 'A'),
+    line(jan + 7200, 'B'),
+    line(jan + 7205, 'A'),
+    line(jan + 7205, 'B'),
+    ...[0, 3600, 7200].flatMap((offset) => [line(feb + offset, 'A'), line(feb + offset + 30, 'B')]),
+    line(next - 10, 'A'),
+    line(next, 'B'),
+  ]
+  try {
+    const { sessionId } = await runtime.importSource(
+      source('annual.json', {
+        chatlab: { version: '1', exportedAt: next },
+        meta: { name: 'annual', type: 'private', platform: 'wechat' },
+        messages,
+      }),
+      { formatId: 'chatlab' }
+    )
+    const range = { startTs: jan, endTs: next - 1 }
+    const stats = await runtime.getRelationshipStats(sessionId, range, { annualReport: true })
+    assert.equal(stats.totalSessions, 7)
+    assert.deepEqual(
+      stats.members.map((m) => [m.name, m.totalInitiateCount, m.totalCloseCount]),
+      [
+        ['A', 4, 2],
+        ['B', 2, 4],
+      ]
+    )
+    assert.deepEqual(
+      stats.responseLatency.map((m) => [m.name, m.avgResponseTime]),
+      [['B', 25]]
+    )
+    assert.deepEqual(
+      stats.monthlyResponseLatency.map((m) => [m.month, m.members[0].responseCount]),
+      [
+        ['2024-02', 3],
+        ['2024-01', 1],
+      ]
+    )
+    // The regular analysis still selects whole sessions by start time.
+    assert.equal((await runtime.getRelationshipStats(sessionId, range)).totalSessions, 6)
+  } finally {
+    db.dispose()
+  }
 })
 
 it('retains confirmed annual achievements after later years and ignores ambiguous order across a page boundary', async () => {

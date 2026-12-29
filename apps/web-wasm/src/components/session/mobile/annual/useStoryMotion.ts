@@ -4,7 +4,7 @@ export function useStoryMotion(
   scenes: Ref<string[]>,
   opening: Ref<boolean>,
   motion: Ref<string>,
-  onForward: () => void
+  onForward: () => void | Promise<void>
 ) {
   const story = ref<HTMLElement>()
   const page = ref(0)
@@ -33,7 +33,11 @@ export function useStoryMotion(
     const old = page.value
     if (!root || opening.value || outgoing.value !== -1 || !scenes.value[index] || old === index) return
     const forward = index > old
-    if (forward) onForward()
+    const pending = forward && onForward()
+    if (pending) {
+      await pending
+      if (root !== story.value || page.value !== old || outgoing.value !== -1 || opening.value) return
+    }
     const chapterTurn = Math.min(old, index) > 1
     duration.value = motion.value === 'reduce' ? 0 : chapterTurn ? 1050 : 1250
     outgoing.value = old

@@ -1,11 +1,17 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, defineAsyncComponent } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AnnualReport } from '../useAnnualReport'
 import { topicX } from './particles'
 
 const emit = defineEmits<{ select: [index: number] }>()
-const props = defineProps<{ report: AnnualReport; scene: 'night' | 'ticket' | 'topics'; isPrivate: boolean }>()
+const AchievementMedal = defineAsyncComponent(() => import('../../achievements/AchievementMedal.vue'))
+const props = defineProps<{
+  report: AnnualReport
+  scene: 'night' | 'ticket' | 'topics'
+  isPrivate: boolean
+  greetingAward: boolean
+}>()
 const { report, scene, isPrivate } = props
 const { t } = useI18n()
 const { year, language, months, peakMonth: peak, voices } = report
@@ -13,21 +19,50 @@ const format = (n: number) => n.toLocaleString(language)
 const monthNames = months.map(({ month }) => new Date(year, month, 1).toLocaleDateString(language, { month: 'short' }))
 const date = (month: number, day: number) =>
   new Date(year, month, day).toLocaleDateString(language, { month: 'short', day: 'numeric' })
-const mutual = isPrivate && voices.length === 2 && report.mutualNights.some((m) => m.length)
-const nights = mutual ? report.mutualNights : report.lateDays
-const total = nights.reduce((n, m) => n + m.length, 0)
-const brightest = nights.reduce((best, m, i) => (m.length > nights[best].length ? i : best), 0)
+const hasMorning = report.pair.length === 2 && report.mutualMornings.some((m) => m.length)
+const hasNight = report.pair.length === 2 && report.mutualNights.some((m) => m.length)
+const morning = ref(hasMorning)
+const mutual = computed(() => morning.value || hasNight)
+const switchPeriod = hasMorning && (hasNight || report.lateDays.some((m) => m.length))
+const nights = computed(() =>
+  morning.value ? report.mutualMornings : hasNight ? report.mutualNights : report.lateDays
+)
+const total = computed(() => nights.value.reduce((n, m) => n + m.length, 0))
+const firstKey = computed(() => (morning.value ? 'morningFirst' : 'nightFirst'))
+const ties = computed(() => total.value - report.pair.reduce((n, p) => n + p[firstKey.value], 0))
+const both = report.bothGreetings ? new Date(report.bothGreetings + 'T00:00:00') : undefined
 const activeDays = peak.daily.filter(Boolean).length
 const top = Math.max(...peak.daily)
 const busiest = peak.daily.flatMap((n, i) => (n === top ? [date(peak.month, i + 1)] : []))
 const chosen = ref(-1)
-const showRanking = ref(true)
-const nightMonth = computed(() => (chosen.value === -1 ? brightest : chosen.value))
+const { week, showMonth } = report
+const inMonth = week && week.start.month === peak.month && week.end.month === peak.month && showMonth
+const separateWeek = week && !inMonth
+const weekDates = week ? date(week.start.month, week.start.day) + ' – ' + date(week.end.month, week.end.day) : ''
+const weekTop = week ? Math.max(...week.counts) : 0
+const weekDays = week?.counts.filter(Boolean).length ?? 0
+const tiedMonth = isPrivate && months.filter((m) => m.count === peak.count).length > 1
+const ticket = ref<'week' | 'calendar' | 'ranking'>(separateWeek ? 'week' : inMonth ? 'calendar' : 'ranking')
+const nextTicket = computed(() =>
+  ticket.value === 'week' ? 'calendar' : ticket.value === 'calendar' ? 'ranking' : separateWeek ? 'week' : 'calendar'
+)
+function changePeriod(am: boolean) {
+  morning.value = am
+  chosen.value = -1
+  emit('select', am ? 0 : 1)
+}
+const nightMonth = computed(() => {
+  if (chosen.value >= 0) return chosen.value
+  if (morning.value && both) return both.getMonth()
+  return nights.value.reduce((best, m, i) => (m.length > nights.value[best].length ? i : best), 0)
+})
 const firstNight = computed(() => {
   const i = nightMonth.value
-  const entries = nights[i]
-  if (!mutual || chosen.value < 0 || !entries.length) return ''
-  return t('browser.report.firstNight', { date: date(i, entries[0]) })
+  const entries = nights.value[i]
+  if (!mutual.value || chosen.value < 0 || !entries.length) return ''
+  return t(morning.value ? 'browser.report.exchangeStats.firstMorning' : 'browser.report.firstNight', {
+    date: date(i, entries[0]),
+  })
 })
 const topics = months.flatMap((m) => (m.representative ? [m.representative.word] : []))
 const ends = [topics[0], topics.at(-1)]
@@ -45,18 +80,15 @@ const split = computed(() => {
     )
     .join('  ·  ')
 })
-const hint = computed(() =>
-  t(
-    'browser.report.' +
-      (scene === 'night'
-        ? 'selectNight'
-        : scene === 'topics'
-          ? 'selectTopic'
-          : showRanking.value
-            ? 'viewCalendar'
-            : 'viewRanking')
-  )
-)
+const hint = computed(() => {
+  if (scene === 'night')
+    return t(morning.value ? 'browser.report.exchangeStats.selectMorning' : 'browser.report.selectNight')
+  if (scene === 'topics') return t('browser.report.selectTopic')
+  if (!showMonth) return ''
+  if (ticket.value === 'week') return t('browser.report.highlights.viewMonth')
+  if (nextTicket.value === 'week') return t('browser.report.highlights.viewWeek')
+  return t(nextTicket.value === 'ranking' ? 'browser.report.viewRanking' : 'browser.report.viewCalendar')
+})
 const ranking = peak.ranked.length
   ? peak.ranked.slice(0, 3)
   : peak.daily
@@ -80,23 +112,62 @@ function move(e: KeyboardEvent) {
 }
 </script>
 <template>
-  <div class="scene" :data-art="scene">
+  <div class="scene" :data-art="scene" :class="{ dawn: scene === 'night' && morning }">
     <div class="heading chapter-title">
       <template v-if="scene === 'night'">
-        <h2>
+        <div v-if="switchPeriod" class="periods">
+          <button type="button" :aria-pressed="morning" @click="changePeriod(true)">
+            <UIcon name="i-lucide-sunrise" />
+            {{ t('browser.report.exchangeStats.morning') }}
+          </button>
+          <button type="button" :aria-pressed="!morning" @click="changePeriod(false)">
+            <UIcon name="i-lucide-moon" />
+            {{ t(hasNight ? 'browser.report.sleep' : 'browser.report.exchangeStats.late') }}
+          </button>
+        </div>
+        <h2 aria-live="polite">
           <strong>{{ format(total) }}</strong>
-          {{ t(mutual ? 'browser.report.nights' : 'browser.report.lateDates', total) }}
+          {{ t(!morning && hasNight ? 'browser.report.nights' : 'browser.report.lateDates', total) }}
           <br />
-          {{ t(mutual ? 'browser.report.mutual' : 'browser.report.afterDark') }}
+          {{
+            t(
+              morning
+                ? 'browser.report.exchangeStats.mutualMorning'
+                : hasNight
+                  ? 'browser.report.mutual'
+                  : 'browser.report.afterDark'
+            )
+          }}
         </h2>
-        <p v-if="mutual">
-          {{ pair.map((v) => t('browser.report.goodnight', { name: v.name, count: format(v.greetings) })).join(' · ') }}
-        </p>
+        <p v-if="mutual && ties === total">{{ t('browser.report.exchangeStats.sameTime') }}</p>
+        <div v-else-if="mutual" class="starters">
+          <span v-for="p in report.pair" :key="p.memberId">
+            <b class="truncate" :title="p.name">{{ p.name }}</b>
+            {{ t('browser.report.exchangeStats.saidFirst', { count: format(p[firstKey]) }, p[firstKey]) }}
+          </span>
+          <small v-if="ties">{{ t('browser.report.exchangeStats.unclear', { count: format(ties) }, ties) }}</small>
+        </div>
         <p v-else>{{ t('browser.report.lateRange') }}</p>
+      </template>
+      <template v-else-if="scene === 'ticket' && ticket === 'week' && week">
+        <h2>
+          {{ t('browser.report.highlights.busiestWeek') }}
+          <br />
+          <i18n-t keypath="browser.report.ticketTotal" scope="global" :plural="week.total">
+            <template #count>
+              <strong :class="{ many: week.total >= 100000 }">{{ format(week.total) }}</strong>
+            </template>
+          </i18n-t>
+        </h2>
+        <p>{{ weekDates }}</p>
       </template>
       <template v-else-if="scene === 'ticket'">
         <h2>
-          {{ t('browser.report.hotMonth', { month: monthNames[peak.month] }) }}
+          {{
+            t(tiedMonth ? 'browser.report.highlights.tiedMonth' : 'browser.report.hotMonth', {
+              month: monthNames[peak.month],
+            })
+          }}
           <br />
           <i18n-t keypath="browser.report.ticketTotal" scope="global" :plural="peak.count">
             <template #count>
@@ -124,11 +195,19 @@ function move(e: KeyboardEvent) {
       v-if="scene === 'ticket'"
       type="button"
       class="touch"
-      :aria-label="hint"
-      :aria-pressed="showRanking"
-      @click="showRanking = !showRanking"
+      :aria-label="hint || weekDates"
+      :aria-pressed="separateWeek ? undefined : ticket === 'ranking'"
+      :disabled="!showMonth"
+      @click="ticket = nextTicket"
     >
-      <span v-if="!showRanking" class="days">
+      <span v-if="ticket === 'week' && week" class="week">
+        <span v-for="(n, i) in week.counts" :key="i" :style="{ '--rank': i }">
+          <b>{{ format(n) }}</b>
+          <i :style="{ height: (n / weekTop) * 76 + '%' }" :class="{ highest: n === weekTop }" />
+          <small>{{ new Date(year, week.start.month, week.start.day + i).getDate() }}</small>
+        </span>
+      </span>
+      <span v-else-if="ticket === 'calendar'" class="days">
         <i
           v-for="(n, i) in peak.daily"
           :key="i"
@@ -136,7 +215,7 @@ function move(e: KeyboardEvent) {
             gridColumnStart: !i ? weekday + 1 : undefined,
             opacity: n ? 0.65 + 0.35 * Math.sqrt(n / top) : 0.24,
           }"
-          :class="{ hot: n === top }"
+          :class="{ hot: n === top, during: inMonth && week && i + 1 >= week.start.day && i + 1 <= week.end.day }"
         >
           {{ i + 1 }}
         </i>
@@ -187,19 +266,56 @@ function move(e: KeyboardEvent) {
       </button>
     </div>
     <div class="details chapter-detail" aria-live="polite">
-      <span class="hint">
+      <span v-if="hint" class="hint">
         <UIcon name="i-lucide-hand" />
         {{ hint }}
       </span>
       <template v-if="scene === 'night'">
         <b>
           {{ monthNames[nightMonth] }} ·
-          {{ t('browser.report.litNights', { count: nights[nightMonth].length }, nights[nightMonth].length) }}
+          {{
+            t(
+              morning ? 'browser.report.exchangeStats.litMornings' : 'browser.report.litNights',
+              { count: nights[nightMonth].length },
+              nights[nightMonth].length
+            )
+          }}
         </b>
-        <p>{{ firstNight || t(mutual ? 'browser.report.light' : 'browser.report.lateLight') }}</p>
+        <p v-if="morning && both && chosen < 0">
+          <AchievementMedal
+            v-if="greetingAward"
+            id="M022"
+            class="greeting-medal"
+            :title="t('browser.report.badges.M022')"
+          />
+          {{ t('browser.report.exchangeStats.both', { date: date(both.getMonth(), both.getDate()) }) }}
+        </p>
+        <p v-else>
+          {{
+            firstNight ||
+            t(
+              morning
+                ? 'browser.report.exchangeStats.morningRule'
+                : hasNight
+                  ? 'browser.report.exchangeStats.eveningRule'
+                  : 'browser.report.lateLight'
+            )
+          }}
+        </p>
       </template>
-      <template v-else-if="scene === 'ticket' && (!showRanking || !topic)">
-        <b>
+      <template v-else-if="scene === 'ticket' && ticket === 'week' && week">
+        <b>{{ t('browser.report.chattedDays', { days: weekDays }, weekDays) }}</b>
+        <p>{{ t('browser.report.highlights.weekNote') }}</p>
+      </template>
+      <template v-else-if="scene === 'ticket' && ticket === 'calendar' && inMonth && week">
+        <b>{{ weekDates }} · {{ t('browser.sessions.messages', { count: format(week.total) }, week.total) }}</b>
+        <p>{{ t('browser.report.highlights.insideMonth') }}</p>
+      </template>
+      <template v-else-if="scene === 'ticket' && (ticket === 'calendar' || !topic)">
+        <b v-if="isPrivate && busiest.length > 2">
+          {{ t('browser.report.highlights.dayMax', { count: format(top) }, top) }}
+        </b>
+        <b v-else>
           {{
             t(
               'browser.report.monthPeak',
@@ -278,6 +394,11 @@ button {
 .details {
   text-align: right;
 }
+.greeting-medal {
+  --medal-size: 1.6em;
+  vertical-align: middle;
+  margin-right: 0.45em;
+}
 .details b {
   font-size: 1.17em;
   font-weight: 680;
@@ -343,6 +464,50 @@ button {
 }
 .rings [aria-pressed='true'] span {
   font-weight: 800;
+}
+.periods {
+  display: flex;
+  gap: 1.4em;
+  font-size: var(--note);
+  margin-bottom: 1.6cqh;
+}
+.periods button {
+  display: flex;
+  align-items: center;
+  gap: 0.42em;
+  color: var(--muted);
+  min-height: 44px;
+  border-bottom: 2px solid transparent;
+}
+.periods button[aria-pressed='true'] {
+  color: var(--accent);
+  border-color: currentColor;
+  font-weight: 700;
+}
+.starters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.4em 1em;
+  font-size: var(--note);
+  margin-top: 2cqh;
+}
+.starters b {
+  display: block;
+  color: var(--accent);
+  margin-bottom: 0.2em;
+  font-size: 1.12em;
+}
+.starters small {
+  grid-column: 1/-1;
+  color: var(--muted);
+  font-size: 0.92em;
+}
+.dawn .nights button i {
+  background: #ffbe78;
+  box-shadow: 0 0 10px #ffbd758c;
+}
+.dawn .nights [aria-pressed='true'] i {
+  background: #fff1af;
 }
 .nights {
   flex: 1;
@@ -417,6 +582,44 @@ button {
   color: white;
   background: #e3431d;
   font-weight: 700;
+}
+.days .during {
+  border-radius: 28%;
+  background: #ffb674;
+  color: #5c2712;
+  outline: 1px solid #db6d30;
+}
+.days .during.hot {
+  background: #bd3918;
+  color: white;
+}
+.week {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  height: min(36cqh, 340px);
+  font-size: clamp(11px, 3.35 * var(--u), 16px);
+  font-variant-numeric: tabular-nums;
+}
+.week span {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.6em;
+}
+.week i {
+  width: 58%;
+  background: #ff9953;
+  border-radius: 3em 3em 4px 4px;
+}
+.week i.highest {
+  background: #d93916;
+}
+.week small {
+  font-size: 1em;
+}
+.touch:disabled {
+  cursor: default;
 }
 .ranking {
   display: grid;
@@ -507,6 +710,15 @@ button {
     grid-column: 1;
     text-align: left;
   }
+  .periods {
+    margin-bottom: 0;
+  }
+  .starters {
+    margin-top: 1cqh;
+  }
+  [data-art='night'] .heading {
+    min-width: 0;
+  }
   .details .hint {
     justify-content: flex-start;
   }
@@ -543,6 +755,7 @@ button {
     animation: light 0.5s calc(0.49s + var(--day) * 0.021s + var(--month) * 0.025s) ease-out backwards;
   }
   .ranking > span,
+  .week span,
   .days,
   .rings button {
     animation: appear 0.52s ease-out backwards;
@@ -550,7 +763,8 @@ button {
   .rings button {
     animation-delay: calc(0.38s + var(--month) * 0.06s);
   }
-  .ranking > span {
+  .ranking > span,
+  .week span {
     animation-delay: calc(0.12s * var(--rank));
   }
   @keyframes light {

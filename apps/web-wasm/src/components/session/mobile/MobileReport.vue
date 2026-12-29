@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { defineAsyncComponent, computed, ref, toRef, watch } from 'vue'
+import { defineAsyncComponent, computed, ref, shallowRef, toRef, watch } from 'vue'
+import type { AchievementResult } from '@openchatlab/core'
 import { useI18n } from 'vue-i18n'
 import { usePreferredReducedMotion } from '@vueuse/core'
 import dayjs from 'dayjs'
@@ -7,9 +8,14 @@ import type { AnalysisSession } from '@/types/base'
 import { LoadingDots } from '@/components/UI'
 import { useToast } from '@/composables/useToast'
 import { reportError } from '@/services/log-report'
+import { useBrowserRuntimeRpc } from '@/services/browser-runtime/service'
 import logo from '@/assets/images/logo.svg'
 import ReportOpening from './ReportOpening.vue'
 import ReportChapters from './annual/ReportChapters.vue'
+import ExpressionPages from './annual/ExpressionPages.vue'
+import ExchangePages from './annual/ExchangePages.vue'
+import SpeakingHabits from './annual/SpeakingHabits.vue'
+import HistoryPages from './annual/HistoryPages.vue'
 import MemoryScene from './annual/MemoryScene.vue'
 import FirstDay from './annual/FirstDay.vue'
 import Journey from './annual/Journey.vue'
@@ -21,11 +27,7 @@ const props = defineProps<{ session: AnalysisSession; visible: boolean }>()
 const playing = defineModel<boolean>('playing', { required: true })
 const year = defineModel<number>('year')
 const { t, locale } = useI18n()
-const { years, report, loading, failed, stage, retry } = useAnnualReport(
-  props.session.id,
-  year,
-  toRef(props, 'visible')
-)
+const { years, report, loading, failed, stage, retry } = useAnnualReport(props.session, year, toRef(props, 'visible'))
 const closingLine = computed(() => {
   const today = dayjs()
   if (report.value && report.value.year < today.year()) return t('browser.report.yearEnded')
@@ -37,12 +39,53 @@ const opening = computed(() => playing.value && motion.value !== 'reduce')
 const replayId = ref(0)
 const saving = ref(false)
 const AchievementCollection = defineAsyncComponent(() => import('../achievements/AchievementCollection.vue'))
+const MomentPages = defineAsyncComponent(() => import('./annual/MomentPages.vue'))
 const emit = defineEmits<{ start: []; reveal: [] }>()
-const ready = ref(false)
 const isPrivate = computed(() => props.session.type === 'private')
 const pair = computed(() => isPrivate.value && report.value?.voices.length === 2)
 const compareOpenings = computed(() => pair.value && !!report.value?.voices.some((v) => v.openings))
 const mutual = computed(() => pair.value && !!report.value?.mutualNights.some((days) => days.length))
+const mornings = computed(() => pair.value && !!report.value?.mutualMornings.some((days) => days.length))
+const chosenWord = ref('')
+const habitRevealed = ref(false)
+const annualAwards = shallowRef<AchievementResult>()
+let groupAwards: typeof import('../achievements/collection').groupAwards
+const pendingAwards = shallowRef<Promise<void>>()
+const moments = computed(() => {
+  const data = annualAwards.value?.moments
+  return data && pair.value && report.value?.pair.every((p) => data.memberIds.includes(p.memberId)) ? data : undefined
+})
+const highlights = computed(() => {
+  const data = annualAwards.value
+  const recap = report.value
+  if (!data || !recap) return
+  const { stickers, replies, shower, newYear } = moments.value ?? {}
+  const awards = data.awards.filter((a) => {
+    if (a.id === 'C103') return !calendarAward.value
+    if (a.id === 'M022') return !greetingAward.value
+    if (a.id === 'C015') return !thousandDay.value
+    if (a.id === 'C056' || a.id === 'H032') return !newYear
+    if (a.id === 'M016') return !stickers?.medal
+    if (a.id === 'P065') return !replies?.medal || a.person !== replies.person
+    if (a.id === 'P140') return a.person !== shower?.person
+    if (habitRevealed.value && recap.habit?.kind === 'phrases' && a.person >= 0) {
+      const side = recap.pair.findIndex((p) => p.memberId === moments.value?.memberIds[a.person])
+      return recap.habit.items[side]?.award !== a.id
+    }
+    return true
+  })
+  return { ...data, groups: groupAwards(awards, recap.year) }
+})
+const badgePage = computed(() => (highlights.value?.groups.length ?? 0) >= 3)
+const besidePoster = computed(
+  () =>
+    pair.value &&
+    !badgePage.value &&
+    (!highlights.value ||
+      highlights.value.incomplete ||
+      highlights.value.members.length !== 2 ||
+      highlights.value.groups.length > 0)
+)
 const scenes = computed(() => {
   const data = report.value
   if (!data) return []
@@ -51,35 +94,126 @@ const scenes = computed(() => {
   if (data.months.some((month) => month.representative)) chapters.push('topics')
   if (data.words.length) chapters.push('words')
   else if (data.activeDays > 1) chapters.push('weekend')
+  const trail = data.trail?.term.word
+  if (trail && trail !== (data.dictionary ?? data.words[0]).word && trail !== chosenWord.value)
+    chapters.push('wordTrail')
+  if (data.habit) chapters.push('habits')
   if (data.voices.length > 1) chapters.push('voices')
+  if (data.compareReplies) chapters.push('replies')
+  if (data.longMessages) chapters.push('letters')
+  if (data.media) chapters.push('media')
+  if (data.pair.length === 2 && data.pair.every((p) => p.emoji && p.emoji.count >= 2)) chapters.push('emoji')
   const talk = data.conversation
-  if (talk && talk.endTs - talk.startTs >= 60) chapters.push('talk')
+  const showTalk = talk && talk.endTs - talk.startTs >= 60 && !data.mergeTalk
+  if (!isPrivate.value && showTalk) chapters.push('talk')
   chapters.push('rhythm')
   if (pair.value && data.nightReply) chapters.push('hush')
-  if (mutual.value || data.lateDays.some((days) => days.length)) chapters.push('night')
-  if (data.activeDays > 1) chapters.push('ticket')
-  chapters.push('peak')
-  if (pair.value) chapters.push('achievements')
+  if (mutual.value || mornings.value || data.lateDays.some((days) => days.length)) chapters.push('night')
+  if (data.activeDays > 1 && (data.showMonth || data.week)) chapters.push('ticket')
+  if (!isPrivate.value || data.activeDays > 1) chapters.push('peak')
+  if (isPrivate.value && showTalk) chapters.push('talk')
+  if (moments.value?.stickers) chapters.push('stickers')
+  if (moments.value?.replies) chapters.push('quotes')
+  if (moments.value?.link) chapters.push('sharedLink')
+  if (moments.value?.shower) chapters.push('shower')
+  if (moments.value?.sync) chapters.push('sync')
+  if (moments.value?.newYear) chapters.push('newYear')
+  if (data.history) {
+    chapters.push('history')
+    if (data.history.reply) chapters.push('oldReply')
+    else if (data.history.dates.length) chapters.push('almanac')
+  }
+  if (badgePage.value) chapters.push('achievements')
   return [...chapters, 'summary']
 })
+const beforeMoments = (index: number) => pendingAwards.value && ['history', 'summary'].includes(scenes.value[index + 1])
 const { story, page, outgoing, duration, reset, goTo, onWheel, onKey, onTouchStart, onTouchEnd } = useStoryMotion(
   scenes,
   opening,
   motion,
   () => {
     if (page.value === 0) emit('start')
-    if (ready.value && props.visible && !document.hidden && scenes.value[page.value] === 'achievements') emit('reveal')
+    return beforeMoments(page.value) ? pendingAwards.value : undefined
   }
 )
 watch([year, () => props.visible, locale, opening], () => {
-  ready.value = false
   reset()
 })
 const focus = ref(-1)
-watch(page, () => {
-  focus.value = -1
-  ready.value = false
+const peakDetail = ref(false)
+const displayScene = (scene: string) => (scene === 'peak' && peakDetail.value ? 'talk' : scene)
+function switchPeak(detail: boolean) {
+  story.value?.querySelector<HTMLElement>('section.active')?.focus({ preventScroll: true })
+  peakDetail.value = detail
+}
+// A late result must not remove a medal from highlights if the calendar has already passed.
+const calendarAward = ref(false)
+const greetingAward = ref(false)
+watch([page, annualAwards], ([index, result]) => {
+  if (!index || !result) {
+    calendarAward.value = greetingAward.value = false
+    return
+  }
+  const scene = scenes.value[index]
+  const both = report.value?.bothGreetings
+  if (scene === 'night' && both)
+    greetingAward.value = result.awards.some((a) => a.id === 'M022' && a.day === Date.parse(both) / 86400000)
+  const highlight = report.value?.highlight
+  if (scene !== 'overview' || highlight?.kind !== 'month') return
+  const end = Date.parse(highlight.end) / 86400000
+  calendarAward.value = result.awards.some((a) => a.id === 'C103' && a.day === end)
 })
+const thousandDay = computed(() => {
+  const data = report.value
+  if (!data?.history?.verifyThousand || annualAwards.value?.incomplete) return ''
+  const hit = annualAwards.value?.awards.find((a) => a.id === 'C015')
+  const date = hit && new Date(hit.day * 86400000).toISOString().slice(0, 10)
+  return date?.startsWith(data.year + '-') ? date : ''
+})
+// Start after the opening. The calendar, moments and highlights share one cancellable replay.
+const reading = computed(() => props.visible && page.value > 0)
+watch([report, reading], ([data, active], [previous], cleanup) => {
+  if (previous !== data) annualAwards.value = undefined
+  if (!active || !data || !pair.value || annualAwards.value) return
+  const controller = new AbortController()
+  cleanup(() => {
+    controller.abort()
+    pendingAwards.value = undefined
+  })
+  pendingAwards.value = Promise.all([
+    useBrowserRuntimeRpc().request(
+      'analysis.privateAchievements',
+      { sessionId: props.session.id, year: data.year },
+      { signal: controller.signal }
+    ),
+    import('../achievements/collection'),
+  ])
+    .then(([result, collection]) => {
+      if (controller.signal.aborted) return
+      groupAwards = collection.groupAwards
+      annualAwards.value = result
+    })
+    .catch((error) => {
+      if (!controller.signal.aborted)
+        reportError('Failed to load annual achievements', error instanceof Error ? error.stack : undefined)
+    })
+    .finally(() => {
+      if (!controller.signal.aborted) pendingAwards.value = undefined
+    })
+})
+watch(page, () => {
+  if (page.value === 0) {
+    chosenWord.value = ''
+    habitRevealed.value = false
+  }
+  const result = annualAwards.value
+  if (!besidePoster.value && result?.members.length === 2 && (!result.incomplete || result.gaps)) revealCollection()
+  if (scenes.value[page.value] === 'peak') peakDetail.value = false
+  focus.value = -1
+})
+function revealCollection() {
+  if (props.visible && !document.hidden && scenes.value[page.value] === 'summary') emit('reveal')
+}
 const rightSpeakerId = computed(() => props.session.ownerId || report.value?.mostActiveMemberId)
 const format = (value: number) => value.toLocaleString(locale.value)
 const hour = (value: number) => String(value % 24).padStart(2, '0') + ':00'
@@ -113,14 +247,15 @@ const posterMonths = computed(() => {
 const summary = computed<[string, number][]>(() => {
   const data = report.value
   if (!data) return []
-  return [
-    [t('analysis.overview.identity.activeDays'), data.activeDays],
-    [t('analysis.overview.identity.totalMessages'), data.total],
+  const days: [string, number] = [t('analysis.overview.identity.activeDays'), data.activeDays]
+  const total: [string, number] = [t('analysis.overview.identity.totalMessages'), data.total]
+  const details: [string, number][] = [
     [t('analysis.overview.identity.totalCharacters'), data.characters],
     data.images
       ? [t('analysis.overview.statCards.imageMessages'), data.images]
       : [t('analysis.overview.identity.dailyAvgMessages'), Math.round(data.total / data.activeDays)],
   ]
+  return isPrivate.value ? [days, ...details, total] : [days, total, ...details]
 })
 
 function replay() {
@@ -139,6 +274,7 @@ async function savePoster() {
   if (!poster || saving.value) return
   saving.value = true
   try {
+    for (const animation of poster.getAnimations({ subtree: true })) animation.finish()
     const { captureAsImageData } = await import('@/utils/snapCapture')
     const link = document.createElement('a')
     link.download = 'ChatLab-' + year.value + '.png'
@@ -172,7 +308,7 @@ async function savePoster() {
         v-show="scene === 'cover' || page === index || outgoing === index"
         :key="scene"
         :inert="page !== index"
-        :class="[scene, { active: page === index, leaving: outgoing === index }]"
+        :class="[displayScene(scene), { active: page === index, leaving: outgoing === index }]"
         tabindex="-1"
       >
         <ReportOpening
@@ -225,14 +361,15 @@ async function savePoster() {
             :folding="outgoing === index && scenes[page] === 'overview'"
           />
         </template>
-        <template v-else-if="['seasons', 'hush', 'talk'].includes(scene)">
+        <template v-else-if="['seasons', 'hush', 'talk'].includes(displayScene(scene))">
           <Journey
             v-if="page === index || outgoing === index"
             :report="report"
-            :scene="scene"
+            :scene="displayScene(scene)"
             :session-id="session.id"
             :right-speaker-id="rightSpeakerId"
             :active="page === index"
+            @back-to-day="switchPeak(false)"
             @select="focus = $event"
           />
         </template>
@@ -241,6 +378,7 @@ async function savePoster() {
             v-if="page === index || outgoing === index"
             :report="report"
             :is-private="isPrivate"
+            :greeting-award="greetingAward"
             :scene="scene"
             @select="focus = $event"
           />
@@ -252,28 +390,72 @@ async function savePoster() {
               :key="report.year"
               :session-id="session.id"
               :year="report.year"
-              @ready="ready = page === index"
+              :annual-data="highlights"
             />
+          </template>
+          <template
+            v-else-if="['stickers', 'quotes', 'sharedLink', 'shower', 'sync', 'newYear'].includes(scene) && moments"
+          >
+            <MomentPages
+              v-if="page === index || outgoing === index"
+              :scene="scene"
+              :report="report"
+              :moments="moments"
+            />
+          </template>
+          <template v-else-if="['history', 'oldReply', 'almanac'].includes(scene) && report.history">
+            <HistoryPages
+              v-if="page === index || outgoing === index"
+              :report="report"
+              :history="report.history"
+              :scene="scene"
+              :session-id="session.id"
+              :right-speaker-id="rightSpeakerId"
+              :thousand-day="thousandDay"
+            />
+          </template>
+          <template v-else-if="scene === 'habits' && report.habit">
+            <SpeakingHabits
+              v-if="page === index || outgoing === index"
+              :habit="report.habit"
+              :report="report"
+              :session-id="session.id"
+              :active="page === index"
+              @reveal="habitRevealed = true"
+            />
+          </template>
+          <template v-else-if="(scene === 'voices' && report.segments) || scene === 'replies'">
+            <ExchangePages v-if="page === index || outgoing === index" :report="report" :scene="scene" />
+          </template>
+          <template v-else-if="['letters', 'media', 'emoji'].includes(scene)">
+            <ExpressionPages v-if="page === index || outgoing === index" :report="report" :scene="scene" />
           </template>
           <ReportChapters
             v-else-if="page === index || outgoing === index"
+            v-model:chosen-word="chosenWord"
             :report="report"
             :session-id="session.id"
             :name="session.name"
             :right-speaker-id="rightSpeakerId"
             :is-private="isPrivate"
             :compare-openings="compareOpenings"
+            :calendar-award="calendarAward"
             :scene="scene"
+            @show-talk="switchPeak(true)"
           />
         </div>
         <template v-else>
-          <div v-if="page === index || outgoing === index" class="poster">
+          <div
+            v-if="page === index || outgoing === index"
+            class="poster"
+            :class="{ receipt: isPrivate, short: besidePoster }"
+          >
             <div class="brand">
               <img :src="logo" alt="" />
               ChatLab
               <span>{{ report.year }} · {{ t('browser.report.cover') }}</span>
             </div>
-            <h2 class="line-clamp-2">{{ session.name }}</h2>
+            <h2 :class="isPrivate ? 'truncate' : 'line-clamp-2'">{{ session.name }}</h2>
             <p>{{ dates }}</p>
             <svg class="artwork" viewBox="-25 -20 450 260" aria-hidden="true">
               <g v-for="item in posterMonths" :key="item.month" :transform="item.pose">
@@ -286,13 +468,23 @@ async function savePoster() {
                 <ellipse v-for="x in [-19, 19]" :key="x" :cx="x" rx="9" ry="14" fill="#fff9ed" />
               </g>
             </svg>
-            <small>{{ t('browser.report.monthBubbles') }}</small>
+            <small>{{ t(isPrivate ? 'browser.report.receipt.legend' : 'browser.report.monthBubbles') }}</small>
             <dl>
               <div v-for="[label, value] in summary" :key="label">
                 <dt>{{ label }}</dt>
                 <dd>{{ format(value) }}</dd>
               </div>
             </dl>
+            <p v-if="report.tenThousand" class="stamp">
+              {{
+                t('browser.report.receipt.stamp', {
+                  date: dayjs(report.tenThousand)
+                    .toDate()
+                    .toLocaleDateString(report.language, { month: 'short', day: 'numeric' }),
+                  count: format(10000),
+                })
+              }}
+            </p>
             <div class="signature">
               <b v-if="report.voices.length > 1">{{ title }}</b>
               <small>
@@ -305,6 +497,14 @@ async function savePoster() {
               </small>
             </div>
           </div>
+          <AchievementCollection
+            v-if="(page === index || outgoing === index) && besidePoster"
+            compact
+            :session-id="session.id"
+            :year="report.year"
+            :annual-data="highlights"
+            @ready="revealCollection"
+          />
           <div class="actions">
             <button type="button" class="primary" :disabled="saving" @click="savePoster">
               <UIcon name="i-heroicons-arrow-down-tray" class="size-5" />
@@ -327,10 +527,25 @@ async function savePoster() {
             <UIcon name="i-heroicons-chevron-up" class="size-4" />
           </button>
           <button type="button" class="next" @click="goTo(index + 1)">
-            <small>{{ index }} / {{ scenes.length - 1 }}</small>
-            <span v-if="scene === 'achievements' && ready">{{ t('browser.achievements.done') }}</span>
+            <small>{{ index }} / {{ pendingAwards ? '…' : scenes.length - 1 }}</small>
+            <span v-if="beforeMoments(index)">{{ t('common.loading') }}</span>
+            <span v-else-if="scenes[index + 1] === 'words' && report.dictionary" class="truncate">
+              {{ t('browser.report.vocabulary.sharedLink') }}
+            </span>
+            <span v-else-if="scenes[index + 1] === 'voices' && report.segments" class="truncate">
+              {{ t('browser.report.exchangeStats.ends') }}
+            </span>
             <span v-else-if="scenes[index + 1] === 'voices' && !compareOpenings" class="truncate">
               {{ t('browser.report.talkers') }}
+            </span>
+            <span v-else-if="scenes[index + 1] === 'night' && (mornings || mutual)" class="truncate">
+              {{ t('browser.report.exchangeStats.greetingLink') }}
+            </span>
+            <span v-else-if="scenes[index + 1] === 'ticket' && report.week" class="truncate">
+              {{ t('browser.report.highlights.weekLink') }}
+            </span>
+            <span v-else-if="scenes[index + 1] === 'peak' && isPrivate && report.peakDays.length > 1" class="truncate">
+              {{ t('browser.report.highlights.tiedLink') }}
             </span>
             <span v-else class="truncate">{{ t('browser.report.links.' + scenes[index + 1]) }}</span>
             <UIcon name="i-heroicons-arrow-down" class="size-4 shrink-0" />
@@ -339,7 +554,7 @@ async function savePoster() {
       </section>
       <StorySky
         v-if="!opening && (page > 0 || outgoing > 0)"
-        :scene="scenes[page]"
+        :scene="displayScene(scenes[page])"
         :focus="focus"
         :duration="duration"
         :report="report"
@@ -715,16 +930,45 @@ section.meeting {
   --muted: #57544c;
   --accent: #393831;
 }
-section:is(.overview, .seasons, .words, .voices, .weekend, .ticket, .peak, .achievements, .summary) {
+section:is(
+  .overview,
+  .seasons,
+  .words,
+  .voices,
+  .weekend,
+  .ticket,
+  .peak,
+  .stickers,
+  .sharedLink,
+  .history,
+  .oldReply,
+  .achievements,
+  .summary
+) {
   color: #201e23;
   --muted: #595350;
   --accent: var(--red);
 }
-section:is(.voices, .words, .weekend) {
+section:is(
+  .voices,
+  .replies,
+  .words,
+  .wordTrail,
+  .habits,
+  .weekend,
+  .letters,
+  .media,
+  .emoji,
+  .almanac,
+  .quotes,
+  .sync,
+  .shower
+) {
+  color: #201e23;
   --accent: #4435c4;
   --muted: #494962;
 }
-section:is(.night, .hush, .rhythm, .talk, .topics) {
+section:is(.night, .hush, .rhythm, .talk, .topics, .newYear) {
   --accent: #ffda83;
   --muted: #d7d9fb;
 }
@@ -831,6 +1075,9 @@ section:is(.meeting, .seasons, .talk, .hush, .topics, .night, .ticket) {
   letter-spacing: -0.04em;
   text-wrap: pretty;
 }
+.receipt h2 {
+  white-space: nowrap;
+}
 .poster p,
 .poster small {
   color: #544e52;
@@ -868,13 +1115,77 @@ dd {
     sans-serif;
   letter-spacing: -0.045em;
 }
-dl div:nth-child(-n + 2) dd {
+.poster:not(.receipt) dl div:nth-child(-n + 2) dd {
   color: var(--red);
 }
 .signature b {
   flex: none;
   color: #493acd;
   font-weight: 750;
+}
+.receipt {
+  border-radius: 14px 14px 5px 5px;
+  font-variant-numeric: tabular-nums;
+  background: radial-gradient(ellipse 87% 33% at 91% 9%, #e6e4ff, transparent), #fffaf1;
+}
+.receipt .brand {
+  white-space: nowrap;
+}
+.receipt dl {
+  display: flex;
+  flex-direction: column;
+  border-block: 1.5px dashed #544e5259;
+  gap: 0.3em;
+  padding-block: 0.8em;
+}
+.receipt dl div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5em;
+}
+.receipt dt {
+  font-size: 1em;
+}
+.receipt dl dd {
+  white-space: nowrap;
+  font-size: 1.15em;
+  letter-spacing: -0.025em;
+  font-weight: 680;
+  color: #211f29;
+}
+.receipt dl div:last-child {
+  margin-top: 0.15em;
+  font-weight: 750;
+}
+.receipt dl div:last-child dd {
+  font-size: 2.18em;
+  color: #c73319;
+  font-weight: 830;
+  line-height: 1.07;
+}
+.receipt p.stamp {
+  width: fit-content;
+  max-width: 100%;
+  color: #bb321d;
+  border: 2px solid;
+  padding: 0.32em 0.72em;
+  border-radius: 0.35em;
+  margin: 0 auto 1em;
+  grid-column: 1/-1;
+  text-align: center;
+  font-weight: 730;
+  transform: rotate(-2deg);
+}
+.receipt.short .artwork {
+  height: min(10cqh, 31cqw);
+}
+.receipt.short dl {
+  margin-block: 0.55em;
+  padding-block: 0.5em;
+}
+.receipt.short {
+  padding-block: 0.9em;
 }
 .summary .actions {
   margin-top: 2.5cqh;
@@ -898,7 +1209,28 @@ dl div:nth-child(-n + 2) dd {
   font-size: 14px;
   cursor: pointer;
 }
+@container (height < 900px) {
+  .receipt:not(.short) .artwork {
+    height: min(18cqh, 40cqw);
+  }
+  .receipt h2 {
+    margin-top: 0.48em;
+  }
+}
 @container (height < 740px) {
+  .receipt h2 {
+    font-size: 1.5em;
+  }
+  .receipt dl {
+    padding-block: 0.4em;
+    gap: 0.15em;
+  }
+  .receipt p.stamp {
+    margin-bottom: 0.6em;
+  }
+  .receipt.short .artwork {
+    height: 9cqh;
+  }
   .poster {
     padding: 14px 18px;
   }
@@ -927,7 +1259,70 @@ dl div:nth-child(-n + 2) dd {
     padding-block: 6px;
   }
 }
+@container (height < 660px) {
+  .achievements :deep(.highlights .award:nth-child(n + 4)) {
+    display: none;
+  }
+}
+@container (height < 740px) and (width < 520px) {
+  .summary:has(.receipt) .actions {
+    flex-direction: row;
+    gap: 1em;
+    font-size: 13px;
+    margin-top: 0.4em;
+  }
+  .summary:has(.receipt) .primary {
+    min-width: 0;
+    padding-inline: 1em;
+  }
+  .summary:has(.receipt) .replay-actions {
+    gap: 1em;
+  }
+  .summary:has(.receipt) .replay {
+    font-size: 13px;
+    gap: 0.28em;
+  }
+}
 @container (height < 610px) {
+  .receipt .signature {
+    font-size: 0.94em;
+  }
+  .receipt:not(.short) .artwork {
+    height: 14cqh;
+  }
+  .receipt .signature small {
+    line-height: 1.2;
+  }
+  .summary:has(.short) {
+    padding-block: calc(var(--top) - 6px) calc(env(safe-area-inset-bottom) + 3px);
+  }
+  .summary :deep(.compact) {
+    margin-top: 0;
+  }
+  .summary :deep(.compact .cards) {
+    gap: 0;
+  }
+  .summary :deep(.compact .award) {
+    padding: 0.28em 0;
+  }
+  .summary :deep(.compact .fact) {
+    line-height: 1.25;
+  }
+  .summary :deep(.compact .fact span) {
+    max-width: 4em;
+  }
+  .receipt.short h2 {
+    margin-top: 0.2em;
+  }
+  .receipt.short {
+    padding-block: 9px;
+  }
+  .receipt.short .artwork {
+    height: 7cqh;
+  }
+  .receipt.short dl {
+    margin-block: 0.35em;
+  }
   .poster {
     padding: 12px 16px;
   }
@@ -943,6 +1338,83 @@ dl div:nth-child(-n + 2) dd {
   }
 }
 @container (height < 540px) and (width >= 520px) {
+  .receipt dl {
+    justify-content: center;
+    gap: 0.3em;
+  }
+  .receipt dt {
+    font-size: 0.92em;
+    line-height: 1.2;
+  }
+  .receipt dl div {
+    gap: 0.25em;
+  }
+  .receipt dl div:last-child dt {
+    font-size: 0.9em;
+  }
+  .receipt dl div:last-child dd {
+    font-size: 1.65em;
+  }
+  .receipt.short .artwork {
+    height: 14cqh;
+  }
+  .receipt p.stamp {
+    margin-top: 0.45em;
+    margin-bottom: 0;
+    padding-block: 0.18em;
+    transform: rotate(-1deg);
+  }
+  .summary:has(.receipt) {
+    display: grid;
+    grid-template-columns: minmax(0, 510px) minmax(150px, 31cqw);
+    column-gap: 2cqw;
+    padding: calc(var(--top) - 5px) 3cqw calc(env(safe-area-inset-bottom) + 4px);
+    align-content: safe center;
+  }
+  .summary .poster.receipt {
+    grid-row: 1/3;
+    width: 100%;
+    padding: 0.65em 0.9em;
+  }
+  .summary .receipt .artwork {
+    height: 14cqh;
+  }
+  .summary .receipt .signature {
+    padding-top: 0.35em;
+  }
+  .summary:has(.receipt:not(.short)) .actions {
+    grid-row: 1/3;
+    grid-column: 2;
+  }
+  .summary:has(.receipt) .primary {
+    min-width: 0;
+    padding-inline: 10px;
+  }
+  .summary:has(.receipt) .replay-actions {
+    gap: 8px;
+  }
+  .summary :deep(.compact .award) {
+    gap: 0.4em;
+  }
+  .summary :deep(.compact .award .medal) {
+    --medal-size: 24px;
+  }
+  .summary :deep(.compact .award > .shrink-0) {
+    display: none;
+  }
+  .achievements :deep(.highlights .cards .award) {
+    padding-block: 4px;
+    gap: 6px;
+  }
+  .achievements :deep(.fact) {
+    line-height: 1.24;
+  }
+  .achievements :deep(.fact span) {
+    max-width: 4em;
+  }
+  .achievements :deep(.highlights .award:last-child:nth-child(3)) {
+    grid-column: 1/-1;
+  }
   .achievements :deep(.highlights) {
     width: 100%;
   }
@@ -1026,6 +1498,18 @@ dl div:nth-child(-n + 2) dd {
   }
 }
 @media (prefers-reduced-motion: no-preference) {
+  .receipt .stamp {
+    animation: stamp 0.42s 1.14s ease-out backwards;
+  }
+  @keyframes stamp {
+    from {
+      opacity: 0;
+      scale: 1.24;
+    }
+    75% {
+      scale: 0.96;
+    }
+  }
   .joined .primary::before {
     animation: button-glint ease-in-out var(--trail-cycle);
     animation-play-state: var(--drift-state, running);

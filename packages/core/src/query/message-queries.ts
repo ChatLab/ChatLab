@@ -7,7 +7,7 @@
 
 import type { TimeFilter } from '@openchatlab/shared-types'
 import type { DatabaseAdapter } from '../interfaces'
-import { isMediaPlaceholderContent, isSystemMessageContent } from '../nlp/text-utils'
+import { isMediaPlaceholderContent, isSystemMessageContent, stripVoiceTranscriptionPrefix } from '../nlp/text-utils'
 import { buildTimeFilter, hasTable, hasColumn } from './filters'
 import {
   FULL_MSG_SELECT,
@@ -31,8 +31,19 @@ export interface MessageResult {
   type: number
 }
 
-/** Bounded, chronological samples for the year-in-review scroll. Counts come from the full daily aggregates. */
-export function getReportMessages(db: DatabaseAdapter, { startTs, endTs }: { startTs: number; endTs: number }) {
+/** Fetch the two requested lines of a quiz or a chronological sample for the report. */
+export function getReportMessages(
+  db: DatabaseAdapter,
+  {
+    startTs,
+    endTs,
+    messageIds,
+  }: {
+    startTs: number
+    endTs: number
+    messageIds?: readonly [number, number]
+  }
+) {
   type Excerpt = Pick<MessageResult, 'id' | 'timestamp' | 'senderPlatformId' | 'senderName' | 'content'>
   const samples = new Map<number, Excerpt>()
   function collect(from: number, to: number, limit: number, order: 'ASC' | 'DESC') {
@@ -43,15 +54,21 @@ export function getReportMessages(db: DatabaseAdapter, { startTs, endTs }: { sta
               substr(trim(msg.content), 1, 80) AS content
        ${MSG_COUNT_FROM}
        WHERE msg.ts BETWEEN ? AND ? AND ${SYSTEM_MSG_FILTER} AND ${TEXT_ONLY_FILTER}
+       ${messageIds ? 'AND msg.id IN (?, ?)' : ''}
        ORDER BY msg.ts ${order}, msg.id ${order} LIMIT ?`
       )
-      .all(from, to, limit) as Excerpt[]
+      .all(from, to, ...(messageIds ?? []), limit) as Excerpt[]
     for (const row of rows) {
+      if (messageIds) row.content = stripVoiceTranscriptionPrefix(row.content)
       const text = row.content.trim()
       if (text && !isMediaPlaceholderContent(text) && !isSystemMessageContent(text)) samples.set(row.id, row)
     }
   }
 
+  if (messageIds) {
+    collect(startTs, endTs, 2, 'ASC')
+    return [...samples.values()]
+  }
   // Use indexed time ranges, with extra room for the acceleration and deceleration at the ends.
   const date = new Date(startTs * 1000)
   let from = startTs

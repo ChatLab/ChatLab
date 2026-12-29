@@ -72,7 +72,9 @@ describe('private chat journey analysis', () => {
         sender_id INTEGER NOT NULL,
         ts INTEGER NOT NULL,
         type INTEGER NOT NULL,
-        content TEXT
+        content TEXT,
+        platform_message_id TEXT,
+        reply_to_message_id TEXT
       );
       CREATE TABLE segment (
         id INTEGER PRIMARY KEY,
@@ -94,6 +96,78 @@ describe('private chat journey analysis', () => {
   })
 
   afterEach(() => raw.close())
+
+  const local = (year: number, month: number, day: number, hour = 12) =>
+    new Date(year, month - 1, day, hour).getTime() / 1000
+  const report = (year: number, gaps = false) => getJourneyStats(db, { endTs: local(year + 1, 1, 1, 0) - 1 }, { gaps })
+
+  it('counts recorded days through the report year and folds only dates shared in the same year', () => {
+    let id = 0
+    const send = (p: number, y: number, m: number, d: number) => insertMessage(raw, ++id, p, local(y, m, d), 'hello')
+    send(1, 2019, 4, 1)
+    send(2, 2021, 4, 1)
+    for (const p of [1, 2]) {
+      send(p, 2021, 3, 1)
+      send(p, 2024, 2, 29)
+      send(p, 2024, 3, 1)
+      send(p, 2026, 8, 9)
+    }
+    const result = report(2024)
+    assert.deepEqual(result.years, getJourneyStats(db, { endTs: local(2024, 12, 31) }).years)
+    assert.deepEqual(
+      result.years.filter((y) => y.activeDays).map((y) => y.year),
+      [2019, 2021, 2024]
+    )
+    assert.equal(result.range?.activeDays, 5)
+    assert.deepEqual(result.history?.dates, ['2021-03-01', '2024-02-29'])
+    assert.deepEqual(report(2021).history?.dates, [])
+    // A third speaker makes a two-person calendar ambiguous, even on a shared day.
+    raw.exec("INSERT INTO member (id,platform_id,account_name) VALUES (3,'carol','Carol')")
+    insertMessage(raw, ++id, 3, local(2024, 2, 29), 'third speaker')
+    assert.deepEqual(report(2024).history?.dates, [])
+  })
+
+  it('links only unambiguous historic targets and measures midnight in local calendar days', () => {
+    const midnight = local(2024, 1, 1, 0)
+    const add = raw.prepare(
+      'INSERT INTO message (sender_id,ts,type,content,platform_message_id,reply_to_message_id) VALUES (?,?,0,?,?,?)'
+    )
+    add.run(1, local(2020, 1, 1), 'same message', 'ambiguous', null)
+    add.run(2, local(2021, 1, 1), 'same message', 'ambiguous', null)
+    add.run(1, local(2022, 1, 1), 'same message', 'old', null)
+    add.run(1, midnight - 1, 'same message', 'source', null)
+    add.run(2, midnight, 'same message', 'r1', 'missing')
+    add.run(2, midnight + 1, 'same message', 'r2', 'ambiguous')
+    add.run(2, local(2025, 12, 31), 'same message', 'future', 'old')
+    assert.equal(report(2024).history?.reply, undefined)
+    add.run(2, midnight + 2, 'reply', 'r3', 'source')
+    assert.deepEqual(report(2024).history?.reply, {
+      days: 1,
+      messageIds: [4, 8],
+      original: { ts: midnight - 1, name: 'Alice' },
+      reply: { ts: midnight + 2, name: 'Bob' },
+    })
+    add.run(2, midnight + 3, 'reply', 'r4', 'old')
+    assert.equal(report(2024).history?.reply?.days, 730)
+  })
+
+  it('requires both boundaries, consecutive years and no known import loss for a six-year comparison', () => {
+    let id = 0
+    for (const year of [2019, 2020, 2021, 2022, 2023, 2024]) {
+      for (const p of [1, 2]) insertMessage(raw, ++id, p, local(year, 1, 2), 'hello')
+    }
+    assert.equal(report(2024).history?.covered, false)
+    insertMessage(raw, ++id, 1, local(2019, 1, 1), 'start')
+    assert.equal(report(2024).history?.covered, false)
+    insertMessage(raw, ++id, 1, local(2024, 12, 31), 'end')
+    assert.equal(report(2024).history?.covered, false)
+    insertMessage(raw, ++id, 2, local(2025, 1, 1, 0), 'next')
+    assert.equal(report(2024).history?.covered, true)
+    assert.equal(report(2024).years.at(-1)?.messageCount, 3)
+    assert.equal(report(2024, true).history?.covered, false)
+    raw.prepare('DELETE FROM message WHERE ts=?').run(local(2022, 1, 2))
+    assert.equal(report(2024).history?.covered, false)
+  })
 
   it('returns an empty result when no effective messages exist', () => {
     assert.deepEqual(getJourneyStats(db), {

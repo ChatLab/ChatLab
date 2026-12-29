@@ -14,20 +14,34 @@ it('shows the highest level once and preserves both recipients and earlier years
   )
   assert.deepEqual(new Set(all[1].map((a) => a.person)), new Set([0, 1]))
   assert.equal(all.flat().length, 13)
-  const recap = groupAwards([...awards, older], 2024)
-  assert.equal(recap.length, 5)
-  assert.ok(!recap.flat().includes(older))
+  assert.deepEqual(
+    groupAwards([...awards, older], 2024)
+      .flat()
+      .map((a) => a.id),
+    ['P029']
+  )
 })
 
-it('does not fill empty annual slots with the same recipient and same day again', () => {
-  const awards = ['H015', 'M012', 'P007', 'P008'].map((id) => ({
-    id,
-    person: id.startsWith('P') ? 0 : -1,
-    day: 20000,
-    value: 1,
-  }))
-  assert.equal(groupAwards(awards, 2024).length, 2)
-  assert.equal(groupAwards(awards).length, 4)
+it('keeps same-day stories and both recipients, but only one expression and one kind of praise', () => {
+  const hit = (id: string, value: number, person = 0) => ({ id, day: 20000, person, value })
+  const awards = [
+    hit('P058', 53),
+    hit('P058', 51, 1),
+    hit('P037', 100),
+    hit('P038', 115),
+    hit('P243', 50),
+    hit('P252', 67),
+    hit('P144', 105),
+    { ...hit('P150', 11), day: 19000 },
+    { ...hit('P029', 100), missing: '?' },
+  ]
+  const recap = groupAwards(awards, 2024)
+  assert.deepEqual(
+    recap.map((g) => g.map((a) => a.id)),
+    [['P058', 'P058'], ['P038'], ['P144'], ['P252']]
+  )
+  assert.equal(groupAwards([...awards, hit('P150', 12), hit('P029', 125)], 2024).length, 5)
+  assert.equal(groupAwards(awards).flat().length, awards.length)
 })
 
 it('excludes rejected groups from both the collection and annual highlights before selecting awards', () => {
@@ -37,14 +51,18 @@ it('excludes rejected groups from both the collection and annual highlights befo
     person: id.startsWith('P') ? i % 2 : -1,
     value: 1,
   }))
-  for (const year of [undefined, 2024]) {
-    assert.deepEqual(
-      groupAwards(awards, year)
-        .flat()
-        .map((a) => a.id),
-      ['P029', 'P035']
-    )
-  }
+  assert.deepEqual(
+    groupAwards(awards)
+      .flat()
+      .map((a) => a.id),
+    ['P029', 'P035']
+  )
+  assert.deepEqual(
+    groupAwards(awards, 2024)
+      .flat()
+      .map((a) => a.id),
+    ['P029']
+  )
 })
 
 it('places each earned group in one section and keeps variants and levels together', () => {

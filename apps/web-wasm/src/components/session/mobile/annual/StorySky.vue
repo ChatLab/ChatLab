@@ -9,7 +9,17 @@ import type { AnnualReport } from '../useAnnualReport'
 const props = defineProps<{ scene: string; focus: number; duration: number; report: AnnualReport }>()
 const motion = usePreferredReducedMotion()
 const { t } = useI18n()
-const color = computed(() => (props.scene === 'seasons' ? 'season' + Math.max(0, props.focus) : props.scene))
+const color = computed(() => {
+  if (props.scene === 'seasons') return 'season' + Math.max(0, props.focus)
+  if (
+    props.scene === 'night' &&
+    props.focus !== 1 &&
+    props.report.pair.length &&
+    props.report.mutualMornings.some((m) => m.length)
+  )
+    return 'dawn'
+  return props.scene
+})
 const artwork = computed(() => (['topics', 'hush'].includes(props.scene) ? props.scene : 'scatter'))
 const gl = ref<HTMLCanvasElement>()
 const flat = ref<HTMLCanvasElement>()
@@ -142,6 +152,10 @@ canvas {
 .fade-leave-to {
   opacity: 0;
 }
+.sky:has(.peak):has(.talk) .fade-leave-active {
+  opacity: 0;
+  transition: none;
+}
 canvas {
   z-index: 2;
   mix-blend-mode: screen;
@@ -193,10 +207,40 @@ canvas {
     radial-gradient(ellipse 95% 58% at 90% 8%, #d2d5fd, transparent),
     linear-gradient(140deg, #f5f2ff, #dcf7f1 72%, #e2e5ff);
 }
+.wordTrail {
+  background:
+    radial-gradient(ellipse 92% 58% at 8% 74%, #d8fbef, transparent),
+    linear-gradient(156deg, #efeeff, #fbf9ff 56%, #c8c8fa);
+}
+.habits {
+  background:
+    radial-gradient(ellipse 86% 54% at 100% 84%, #ffceac, transparent),
+    linear-gradient(157deg, #e3e2ff, #fffcf1 62%, #ffefe1);
+}
 .voices,
 .weekend {
   background:
     radial-gradient(ellipse at 0 39%, #fffaf0, transparent 62%), linear-gradient(156deg, #ece6ff, #fff6e9 58%, #ffd0a6);
+}
+.replies {
+  background:
+    radial-gradient(ellipse 84% 57% at 4% 65%, #dcd7ff, transparent),
+    linear-gradient(151deg, #fff6dc, #fff9ef 53%, #ffcbb2);
+}
+.letters {
+  background:
+    radial-gradient(ellipse 92% 62% at 100% 100%, #e2dafe, transparent),
+    linear-gradient(158deg, #ffe5ca, #fffbf2 46%, #f6f2ff);
+}
+.media {
+  background:
+    radial-gradient(ellipse 90% 62% at 0 92%, #cdd4ff, transparent),
+    linear-gradient(150deg, #f0ebff, #fff9eb 59%, #ffe2cf);
+}
+.emoji {
+  background:
+    radial-gradient(ellipse 92% 55% at 100% 75%, #ffbda4, transparent),
+    linear-gradient(145deg, #ede7ff, #fff6e3 55%, #ffd6cf);
 }
 .talk {
   background:
@@ -212,6 +256,11 @@ canvas {
   background:
     radial-gradient(ellipse 65% 45% at 54% 48%, #393d94, transparent), linear-gradient(#1a164b, #10102e 68%, #1d2654);
 }
+.dawn {
+  background:
+    radial-gradient(ellipse 84% 44% at 5% 78%, #ab4c3f, transparent),
+    linear-gradient(165deg, #12204d 8%, #503b76 49%, #7a3a51 75%, #392341);
+}
 .night {
   background:
     radial-gradient(ellipse 96% 56% at 65% 96%, #672751, transparent),
@@ -226,6 +275,47 @@ canvas {
   background:
     radial-gradient(ellipse at 100% 42%, #ffce91, transparent 50%),
     linear-gradient(148deg, #fff1cc, #fff6ea 65%, #eee6ff);
+}
+.stickers {
+  background:
+    radial-gradient(ellipse 90% 54% at 95% 70%, #ffc9a1, transparent),
+    linear-gradient(155deg, #fff0d9, #fffdf1 46%, #e1d7ff);
+}
+.quotes {
+  background:
+    radial-gradient(ellipse 95% 50% at 12% 72%, #d6d9ff, transparent),
+    linear-gradient(150deg, #eee9ff, #fffaf0 60%, #ffe1c6);
+}
+.sharedLink {
+  background:
+    radial-gradient(ellipse 100% 45% at 90% 60%, #ffdab6, transparent),
+    linear-gradient(150deg, #ffebd2, #fff9ee 46%, #eae4ff);
+}
+.shower {
+  background:
+    radial-gradient(ellipse 85% 50% at 100% 80%, #ffdab1, transparent),
+    linear-gradient(145deg, #e4e1ff, #e8f9f5 52%, #fff1d8);
+}
+.sync {
+  background:
+    radial-gradient(ellipse 80% 45% at 100% 60%, #ffdcc0, transparent),
+    linear-gradient(158deg, #d9d7ff, #fffaf1 58%, #eee7ff);
+}
+.newYear {
+  background:
+    radial-gradient(ellipse 95% 60% at 60% 100%, #803f55, transparent),
+    linear-gradient(165deg, #161933, #312959 62%, #3d2b4b);
+}
+.history {
+  background:
+    radial-gradient(ellipse 92% 58% at 10% 92%, #ffc6a1, transparent),
+    linear-gradient(145deg, #fff2d9, #fff9ee 56%, #e6deff);
+}
+.almanac,
+.oldReply {
+  background:
+    radial-gradient(ellipse 84% 55% at 100% 69%, #ffd9ab, transparent),
+    linear-gradient(150deg, #e6e2ff, #fffbf2 54%, #ffe6c9);
 }
 .achievements {
   background:

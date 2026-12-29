@@ -506,7 +506,11 @@ export class WebRuntimeWorkerController {
       }
       case 'analysis.journey': {
         const startedAt = this.startAnalysisQuery()
-        const result = await this.sessionRuntime.getJourneyStats(request.payload.sessionId, request.payload.filter)
+        const result = await this.sessionRuntime.getJourneyStats(
+          request.payload.sessionId,
+          request.payload.filter,
+          request.payload.annualReport
+        )
         this.emitAnalysisQueryCompleted(request, startedAt)
         return result
       }
@@ -522,11 +526,14 @@ export class WebRuntimeWorkerController {
       }
       case 'analysis.wordFrequency': {
         const startedAt = this.startAnalysisQuery()
-        const { sessionId, params, includeMonthlyTopics } = request.payload
+        const { sessionId, params, includeMonthlyTopics, includeEmoji } = request.payload
         this.emitProgress(request, 'counting-words', 0)
         const result = await this.sessionRuntime.getWordFrequency(sessionId, params, {
           jieba: params.locale.startsWith('zh') ? this.jieba : undefined,
           includeMonthlyTopics,
+          includeEmoji,
+          reportPair: request.payload.reportPair,
+          peakDate: request.payload.peakDate,
         })
         this.emitAnalysisQueryCompleted(request, startedAt)
         return result

@@ -74,7 +74,16 @@ export function calendarRules(book: Ledger, years: Year[], days: Day[], first: n
     if (yesterday) {
       if (d.firstMinute >= 0 && yesterday.lastMinute === 1 - d.firstMinute) win('M039')
       if (m === 1 && j === 1) {
-        if (d.start.every(Boolean) && yesterday.end.every(Boolean)) win('C056')
+        if (d.start.every(Boolean) && yesterday.end.every(Boolean)) {
+          const award = win('C056')
+          if (book.moments?.startDay === day)
+            book.moments.newYear ??= {
+              kind: 'windows',
+              before: yesterday.end,
+              after: d.start,
+              medal: award.day === day,
+            }
+        }
         for (const p of people) if (d.flags.n('zero' + p) && yesterday.flags.n('last' + p)) win('H031', 1, p)
       }
       if (j === 1 && d.earlyFirst >= 0 && yesterday.last >= 0 && d.earlyFirst !== yesterday.last)

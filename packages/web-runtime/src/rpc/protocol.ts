@@ -13,6 +13,7 @@ import type {
   ClusterGraphData,
   ClusterGraphOptions,
   JourneyStats,
+  RelationshipOptions,
   RelationshipStats,
   TextLengthPercentiles,
   TextStats,
@@ -117,7 +118,7 @@ export interface WebRuntimeTaskMap {
     result: Awaited<ReturnType<import('../import/session-runtime').BrowserSessionRuntime['getAchievementContext']>>
   }
   'analysis.reportMessages': {
-    payload: { sessionId: string; range: { startTs: number; endTs: number } }
+    payload: { sessionId: string; range: Parameters<typeof getReportMessages>[1] }
     result: ReturnType<typeof getReportMessages>
   }
   'analysis.weekday': {
@@ -193,11 +194,11 @@ export interface WebRuntimeTaskMap {
     result: ClusterGraphData
   }
   'analysis.relationship': {
-    payload: { sessionId: string; filter?: BrowserTimeFilter; options?: { perseveranceThreshold?: number } }
+    payload: { sessionId: string; filter?: BrowserTimeFilter; options?: RelationshipOptions }
     result: RelationshipStats
   }
   'analysis.journey': {
-    payload: { sessionId: string; filter?: BrowserTimeFilter }
+    payload: { sessionId: string; filter?: BrowserTimeFilter; annualReport?: boolean }
     result: JourneyStats
   }
   'analysis.languagePreference': {
@@ -205,7 +206,14 @@ export interface WebRuntimeTaskMap {
     result: unknown
   }
   'analysis.wordFrequency': {
-    payload: { sessionId: string; params: Omit<WordFrequencyParams, 'sessionId'>; includeMonthlyTopics?: boolean }
+    payload: {
+      sessionId: string
+      params: Omit<WordFrequencyParams, 'sessionId'>
+      includeMonthlyTopics?: boolean
+      includeEmoji?: boolean
+      reportPair?: number[]
+      peakDate?: string
+    }
     result: ReturnType<typeof getBrowserWordFrequency>
   }
   'globalInsight.timeInvestment': {
