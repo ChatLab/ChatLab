@@ -436,10 +436,10 @@
       "sameTime": "双方的问候记在同一时间，分不出先后。",
       "unclear": "先后不明 {count} 次",
       "edgeNote": "按每段在这一年里的第一条和最后一条消息统计，图片也算。",
-      "interval": "一句接一句，\n平均隔了多久？",
+      "interval": "两条文字之间，平均隔了多久？",
       "samples": "接话 {count} 次",
       "seconds": "{count} 秒",
-      "intervalNote": "只算同一段聊天里，两人接连发出文字的时间差。先后不明的跳过。",
+      "intervalNote": "只算同一段聊天里，两人接连发出的文字。先后不明的跳过。",
       "year": "全年",
       "monFri": "周一至周五",
       "weekday": "一周里，{day}的消息最多，共 {count} 条。",
@@ -458,7 +458,10 @@
       "inYear": "这一年，{count} 段聊天",
       "noTextFirst": "未分出先后或没有文字 {count} 天",
       "dailyFirst": "每天第一条文字 · 天",
-      "messageTotal": "全部消息 · 条"
+      "messageTotal": "全部消息 · 条",
+      "oneByOne": "一句，接着一句。",
+      "between": "两句话之间",
+      "lap": "一圈 {n} 秒"
     },
     "expression": {
       "letters": "那些长消息",

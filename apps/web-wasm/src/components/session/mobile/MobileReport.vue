@@ -1112,7 +1112,6 @@ section:is(
 }
 section:is(
   .voices,
-  .replies,
   .words,
   .wordTrail,
   .habits,

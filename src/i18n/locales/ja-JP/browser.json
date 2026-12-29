@@ -981,10 +981,10 @@
       "sameTime": "ふたりのあいさつはすべて同じ時刻に記録され、順番はわかりません。",
       "unclear": "順番不明 {count} 回",
       "edgeNote": "画像も含め、会話ごとに最初と最後の一通を集計。年をまたぐ場合は今年の記録だけを使います。",
-      "interval": "相手のひとことから\n次のひとことまで",
+      "interval": "次のひと言まで、平均で何秒？",
       "samples": "返した回数 {count} 回",
-      "seconds": "平均 {count} 秒",
-      "intervalNote": "同じ会話で送り手が変わったとき、前後のテキストの記録時刻から平均間隔を計算。順番が不明な分は除きます。",
+      "seconds": "{count} 秒",
+      "intervalNote": "同じ会話で送り手が変わった前後のテキストが対象です。順番が不明なものは除きます。",
       "year": "年間",
       "monFri": "月〜金",
       "weekday": "曜日別では{day}が最多で、合計 {count} 件。",
@@ -1003,7 +1003,10 @@
       "inYear": "この一年で {count} 回の会話",
       "noTextFirst": "同時または文章なし {count} 日",
       "dailyFirst": "最初の文章・日数",
-      "messageTotal": "メッセージ数"
+      "messageTotal": "メッセージ数",
+      "oneByOne": "ひと言、またひと言。",
+      "between": "言葉の合間",
+      "lap": "一周 {n} 秒"
     },
     "expression": {
       "letters": "長いメッセージ",

@@ -6,209 +6,327 @@ const { report } = defineProps<{ report: AnnualReport }>()
 const { pair, language } = report
 const { t } = useI18n()
 const format = (n: number) => n.toLocaleString(language)
-const scale = Math.max(...pair.map((p) => p.average))
+const longest = Math.max(...pair.map((p) => p.average))
+const step = 10 ** Math.floor(Math.log10(longest))
+const lap = Math.ceil(longest / 0.9 / step) * step
+const rings = pair.map((person, i) => ({
+  ...person,
+  radius: i ? 100 : 134,
+  ink: i ? '#ffb480' : '#a7b7ff',
+  glow: i ? '#ff864b' : '#5a73ff',
+  style: { '--part': person.average / lap, '--span': (person.average / longest) * 1.24 + 's' },
+}))
+const digits = Math.max(...pair.map((p) => format(p.average).length))
 </script>
 <template>
-  <div class="exchange">
+  <div class="exchange" :class="{ foreign: !language.startsWith('zh') }">
     <header>
-      <div class="chapter-label">{{ report.year }} · {{ t('browser.report.voices') }}</div>
-      <h2 class="chapter-title">{{ t('browser.report.exchangeStats.interval') }}</h2>
+      <div class="label">{{ t('browser.report.exchangeStats.between') }}</div>
+      <h2>{{ t('browser.report.exchangeStats.oneByOne') }}</h2>
+      <p>{{ t('browser.report.exchangeStats.interval') }}</p>
     </header>
-
-    <div class="graphic gaps">
-      <div v-for="p in pair" :key="p.memberId" class="gap">
-        <div class="person">
-          <b class="truncate" :title="p.name">{{ p.name }}</b>
-          <span>{{ t('browser.report.exchangeStats.samples', { count: format(p.samples) }, p.samples) }}</span>
-        </div>
+    <div class="dial">
+      <svg viewBox="-176 -176 352 352" aria-hidden="true" fill="none">
+        <defs>
+          <linearGradient id="afterglow" x1="0" y1="0" x2="1" y2="0">
+            <stop stop-color="#92a6ff" stop-opacity="0" />
+            <stop offset=".18" stop-color="#a1b4ff" stop-opacity=".48" />
+            <stop offset=".55" stop-color="#7181ff" stop-opacity=".11" />
+            <stop offset=".84" stop-color="#ffd6d3" stop-opacity=".55" />
+            <stop offset="1" stop-color="#8686ee" stop-opacity="0" />
+          </linearGradient>
+          <template v-for="(ring, i) in rings" :key="ring.memberId">
+            <radialGradient :id="'halo' + i" gradientUnits="userSpaceOnUse" cx="0" cy="0" :r="ring.radius + 32">
+              <stop
+                v-for="s in [0, 0.6, 0.94, 1, 1.06, 1.4, 2]"
+                :key="s"
+                :offset="(ring.radius + 32 * (s - 1)) / (ring.radius + 32)"
+                :stop-color="ring.glow"
+                :stop-opacity="(1 - Math.abs(1 - s)) ** 2"
+              />
+            </radialGradient>
+            <radialGradient :id="'tines' + i" gradientUnits="userSpaceOnUse" cx="0" cy="0" :r="ring.radius + 27">
+              <stop :offset="(ring.radius - 9) / (ring.radius + 27)" :stop-color="ring.glow" stop-opacity="0" />
+              <stop :offset="ring.radius / (ring.radius + 27)" stop-color="#fff" />
+              <stop offset=".96" :stop-color="ring.ink" stop-opacity=".8" />
+              <stop offset="1" :stop-color="ring.glow" stop-opacity="0" />
+            </radialGradient>
+            <mask :id="'elapsed' + i" x="-176" y="-176" width="352" height="352" maskUnits="userSpaceOnUse">
+              <circle
+                :r="ring.radius"
+                transform="rotate(-90)"
+                class="sweep"
+                :style="ring.style"
+                pathLength="1"
+                stroke="white"
+                stroke-width="66"
+              />
+            </mask>
+          </template>
+        </defs>
+        <g class="veil" stroke="url(#afterglow)">
+          <path
+            v-for="i in 28"
+            :key="i"
+            :opacity="0.24 / i ** 0.48"
+            :d="`M -194 ${16 - i * 0.9} Q-165 ${-103 + i * 0.92} -86 -135 T 66 -173`"
+          />
+          <path
+            v-for="i in 42"
+            :key="'v' + i"
+            :opacity="0.38 / i ** 0.6"
+            :d="`M -192 ${-49 + i} C -65 ${-12 + i * 0.58} -65 -20 16 46 S ${107 + i * 0.66} ${169 - i} 184 74`"
+          />
+        </g>
+        <circle
+          v-for="i in 12"
+          :key="i"
+          :r="64 + i * 5.7"
+          stroke="#858fff"
+          stroke-width=".42"
+          :opacity="0.02 + 0.015 * i"
+        />
+        <g v-for="(ring, i) in rings" :key="ring.memberId">
+          <circle
+            :r="ring.radius + 10"
+            stroke-width="25"
+            stroke="#8d98e0"
+            opacity=".24"
+            pathLength="180"
+            stroke-dasharray=".09 .91"
+          />
+          <g :mask="'url(#elapsed' + i + ')'">
+            <circle :r="ring.radius" stroke-width="64" :stroke="'url(#halo' + i + ')'" opacity=".84" />
+            <circle
+              :r="ring.radius + 9"
+              stroke-width="36"
+              :stroke="'url(#tines' + i + ')'"
+              pathLength="180"
+              stroke-dasharray=".19 .81"
+            />
+            <circle :r="ring.radius" :stroke="ring.ink" stroke-width="6" opacity=".32" />
+            <circle :r="ring.radius" stroke="#fff9ee" stroke-width="1.25" />
+          </g>
+          <g class="tip" :style="{ ...ring.style, color: ring.ink }">
+            <path :d="`M0 -${ring.radius - 6}v-29`" stroke="currentColor" />
+            <circle :cy="-ring.radius" r="2.15" fill="#fff" />
+          </g>
+        </g>
+        <path class="comma" fill="#d4d7ff" d="M-8 12Q1 6 1-3A9 9 0 1 1 10-13Q11 3-7 13Z" />
+      </svg>
+      <small>{{ t('browser.report.exchangeStats.lap', { n: format(lap) }) }}</small>
+    </div>
+    <div class="figures" :style="{ '--size': Math.min(17.8, 49 / (digits + 0.65)) }">
+      <div v-for="ring in rings" :key="ring.memberId" class="gap" :style="{ ...ring.style, color: ring.ink }">
+        <b class="truncate" :title="ring.name">{{ ring.name }}</b>
         <div class="elapsed">
-          <i18n-t keypath="browser.report.exchangeStats.seconds" scope="global" :plural="p.average">
+          <i18n-t keypath="browser.report.exchangeStats.seconds" scope="global" :plural="ring.average">
             <template #count>
-              <strong>{{ format(p.average) }}</strong>
+              <strong>{{ format(ring.average) }}</strong>
             </template>
           </i18n-t>
         </div>
-        <div class="track" aria-hidden="true">
-          <i :style="{ width: (p.average / scale) * 100 + '%' }" />
-        </div>
+        <p>{{ t('browser.report.exchangeStats.samples', { count: format(ring.samples) }, ring.samples) }}</p>
       </div>
     </div>
-    <p class="chapter-detail">
-      {{ t('browser.report.exchangeStats.intervalNote') }}
-    </p>
+    <p class="note">{{ t('browser.report.exchangeStats.intervalNote') }}</p>
   </div>
 </template>
-
 <style scoped>
 .exchange {
-  --other: #b0391e;
   width: var(--measure);
   height: 100%;
   min-width: 0;
-  padding-block: 4.4cqh 2.4cqh;
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  padding: 3cqh 0 2cqh;
   text-align: left;
   font-size: var(--note);
   line-height: 1.4;
 }
-.chapter-label {
-  color: var(--accent);
-  font-weight: 650;
-  margin-bottom: 0.58em;
+header {
+  color: #efedff;
+}
+.label {
+  width: fit-content;
+  font: 600 1.05em/1.05 var(--serif);
+  padding-left: 0.55em;
+  color: #b5c1ff;
+  border-left: 2px solid currentColor;
+  letter-spacing: 0.08em;
 }
 h2 {
-  font-size: var(--headline);
-  line-height: 1.32;
-  font-weight: 750;
-  text-wrap: balance;
-  letter-spacing: -0.035em;
-  white-space: pre-line;
+  margin: 0.35em 0 0.12em;
+  font: 700 calc(10.5 * var(--u))/1.25 var(--serif);
+  letter-spacing: 0.01em;
+  color: #fff;
+}
+header p {
+  font-size: 1.12em;
+}
+.foreign h2 {
+  font-size: calc(8.2 * var(--u));
+  letter-spacing: -0.03em;
+}
+.dial {
+  position: relative;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  min-width: 0;
+}
+svg {
+  position: absolute;
+  width: 108%;
+  height: 100%;
+  overflow: visible;
+}
+small {
+  color: #d2d7ff;
+  font-size: max(12px, 0.83em);
+  position: absolute;
+  top: 57%;
+  font-variant-numeric: tabular-nums;
+}
+.veil {
+  filter: blur(0.9px);
+}
+.sweep {
+  stroke-dasharray: 1;
+  stroke-dashoffset: calc(1 - var(--part));
+}
+.tip {
+  transform: rotate(calc(var(--part) * 1turn));
+  filter: drop-shadow(0 0 3px currentColor);
+}
+.comma {
+  filter: drop-shadow(0 0 6px #a6a4ff) drop-shadow(0 0 13px #5a68ff);
+}
+.figures {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8%;
+}
+.gap b {
+  display: block;
+  font: 700 1.6em/1.25 var(--serif);
+}
+.elapsed {
+  font: 600 1.55em/1.2 var(--serif);
+  white-space: nowrap;
+  margin-block: 0.1em;
 }
 strong {
   font:
-    820 var(--figure)/1.12 system-ui,
-    sans-serif;
-  color: var(--accent);
-  letter-spacing: -0.05em;
-  font-variant-numeric: tabular-nums;
+    600 calc(var(--size) * var(--u))/0.95 'Iowan Old Style',
+    'Times New Roman',
+    serif;
+  letter-spacing: -0.06em;
 }
-.graphic {
-  margin: auto 0;
-  padding-block: 2.4cqh;
+.gap p {
+  font-size: 1.16em;
+  font-weight: 550;
 }
-.person b {
-  font-size: 1.14em;
-  font-weight: 700;
-}
-.person b::before {
-  content: '';
-  display: inline-block;
-  width: 0.62em;
-  height: 0.62em;
-  border-radius: 50%;
-  margin-right: 0.46em;
-  background: #4e43cb;
-}
-.gap:last-child b::before {
-  background: #eb542d;
-}
-.gap:last-child strong {
-  color: var(--other);
-}
-.person {
-  display: flex;
-  align-items: baseline;
-  gap: 0.58em;
-}
-.person span {
-  white-space: nowrap;
-  color: var(--muted);
-}
-.gap:last-child {
-  margin-top: 7cqh;
-  text-align: right;
-}
-.gap:last-child .person {
-  justify-content: flex-end;
-}
-.elapsed {
-  font-weight: 650;
-  margin: 0.5em 0 0.9em;
-}
-.track {
-  background: #31245426;
-  height: 2px;
-  margin-inline: 0.48em;
-}
-.track i {
-  position: relative;
-  display: block;
-  height: 100%;
-  background: currentColor;
-  color: #4e43cb;
-  margin-left: auto;
-  transform-origin: right;
-}
-.track i::before,
-.track i::after {
-  position: absolute;
-  content: '';
-  top: 50%;
-  left: 0;
-  width: 0.48em;
-  height: 0.48em;
-  border-radius: 50%;
-  translate: -50% -50%;
-  background: currentColor;
-}
-.track i::after {
-  left: 100%;
-  width: 1em;
-  height: 1em;
-  border-radius: 50% 50% 50% 2px;
-}
-.gap:last-child i {
-  margin: 0;
-  color: #eb542d;
-  transform-origin: left;
-}
-.gap:first-child i::before {
-  left: 100%;
-}
-.gap:first-child i::after {
-  left: 0;
-  border-radius: 50% 50% 2px 50%;
-}
-.chapter-detail {
-  color: var(--muted);
+.note {
+  font-size: max(12px, 0.92em);
+  color: #c5c6df;
   text-wrap: pretty;
+  margin-top: 2.7cqh;
 }
-@container (height < 695px) {
+.foreign .elapsed {
+  font-size: 1.22em;
+}
+@container (height < 685px) {
   .exchange {
-    padding-block: 1.6cqh 1cqh;
+    padding: 1cqh 0 0;
   }
-  .gap:last-child {
-    margin-top: 5cqh;
+  .gap b {
+    font-size: 1.35em;
+  }
+  .note {
+    margin-top: 1.6cqh;
   }
 }
-@container (width >= 520px) and (height < 540px) {
+@container (width >= 520px) and (height < 580px) {
   .exchange {
-    display: grid;
-    grid-template-columns: 44% 50%;
-    column-gap: 6%;
-    row-gap: 3cqh;
-    align-content: center;
     width: 100%;
+    grid-template-columns: 46% 51%;
+    grid-template-rows: auto auto auto;
+    align-content: center;
+    gap: 2cqh 3%;
     padding: 0;
   }
-  .graphic {
-    grid-area: 1/2/3/3;
-    min-width: 0;
-    padding: 0;
+  .dial {
+    grid-area: 1/1/4/2;
+    max-height: 65cqh;
+    align-self: center;
+  }
+  .note {
+    margin: 0;
+  }
+  .label {
+    display: none;
+  }
+  h2 {
+    margin: 0;
+    font-size: var(--headline);
+  }
+  .foreign h2 {
+    font-size: var(--headline);
+  }
+  .gap b,
+  .gap p,
+  header p {
+    font-size: 1em;
   }
   .elapsed {
-    margin: 0.15em 0 0.54em;
+    font-size: 1.1em;
   }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .graphic {
-    animation: reveal 0.5s 0.65s ease-out backwards;
+  .comma {
+    animation: punctuate 0.7s 0.32s cubic-bezier(0.15, 0.7, 0.2, 1) backwards;
   }
-  .graphic i {
-    animation: span 0.64s 0.74s ease-out backwards;
+  .sweep {
+    animation: sweep var(--span) 0.68s linear backwards;
   }
-  .gap:last-child i {
-    animation-delay: 0.95s;
+  .tip {
+    animation: progress var(--span) 0.68s linear backwards;
   }
-  @keyframes span {
+  .veil {
+    animation: glide 8s ease-in-out alternate infinite;
+  }
+  .gap {
+    animation: lit 0.54s calc(0.45s + var(--span)) ease-out backwards;
+  }
+  .note {
+    animation: lit 0.6s 1.67s ease-out backwards;
+  }
+  @keyframes sweep {
     from {
-      transform: scaleX(0);
+      stroke-dashoffset: 1;
     }
   }
-  @keyframes reveal {
+  @keyframes progress {
+    from {
+      transform: rotate(0turn);
+    }
+  }
+  @keyframes punctuate {
     from {
       opacity: 0;
+      transform: translateY(-20px) scale(1.85);
+    }
+  }
+  @keyframes glide {
+    to {
+      transform: rotate(-13deg);
+    }
+  }
+  @keyframes lit {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
     }
   }
 }

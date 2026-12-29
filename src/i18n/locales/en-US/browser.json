@@ -981,10 +981,10 @@
       "sameTime": "Both greetings have the same timestamp each time. We can’t tell who went first.",
       "unclear": "{count} unclear",
       "edgeNote": "First and last messages in each conversation, including photos. Only messages from this year count.",
-      "interval": "Average time between turns",
+      "interval": "How long between turns, on average?",
       "samples": "{count} reply | {count} replies",
       "seconds": "{count} sec",
-      "intervalNote": "Only consecutive texts from different people in the same conversation count. We skip ambiguous timestamps.",
+      "intervalNote": "Only consecutive texts from different people in one conversation count. Ambiguous times are skipped.",
       "year": "All year",
       "monFri": "Mon–Fri",
       "weekday": "{day} led the week with {count} message. | {day} led the week with {count} messages.",
@@ -1003,7 +1003,10 @@
       "inYear": "{count} conversations this year",
       "noTextFirst": "Tied or no texts on {count} days",
       "dailyFirst": "First texts · days",
-      "messageTotal": "Messages"
+      "messageTotal": "Messages",
+      "oneByOne": "One line after another.",
+      "between": "Between the lines",
+      "lap": "{n} s per turn"
     },
     "expression": {
       "letters": "Long messages",

@@ -238,8 +238,50 @@ canvas {
 }
 .replies {
   background:
-    radial-gradient(ellipse 84% 57% at 4% 65%, #dcd7ff, transparent),
-    linear-gradient(151deg, #fff6dc, #fff9ef 53%, #ffcbb2);
+    radial-gradient(ellipse 62% 45% at 20% 87%, #43449b35, transparent),
+    radial-gradient(ellipse at 85% 39%, #2c316e6b, transparent 57%),
+    linear-gradient(146deg, #070b23, #161738 66%, #0d102a);
+}
+.replies::before,
+.replies::after {
+  content: '';
+  position: absolute;
+  inset: -8%;
+  background:
+    radial-gradient(
+      ellipse 58% 29% at 17% 24%,
+      transparent 82%,
+      #777cfa22 95%,
+      #8b91ff73 97%,
+      #aeb7ff4f 97.25%,
+      #696be838 98%,
+      transparent
+    ),
+    radial-gradient(
+      ellipse 69% 32% at 102% 102%,
+      transparent 84%,
+      #7374fa17 94%,
+      #ffc4b252 97%,
+      #feb1ac24 97.3%,
+      #736aff23 98%,
+      transparent
+    );
+  transform: rotate(17deg);
+  mask-image: linear-gradient(#000, transparent 42%, transparent 69%, #000);
+}
+.replies::after {
+  transform: rotate(24deg);
+  filter: blur(5px);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .replies::after {
+    animation: fold 8s ease-in-out infinite alternate;
+  }
+  @keyframes fold {
+    to {
+      transform: rotate(10deg) scale(1.08);
+    }
+  }
 }
 .letters {
   background:
