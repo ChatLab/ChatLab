@@ -215,6 +215,9 @@ canvas {
     radial-gradient(ellipse 95% 58% at 90% 8%, #d2d5fd, transparent),
     linear-gradient(140deg, #f5f2ff, #dcf7f1 72%, #e2e5ff);
 }
+.private .words {
+  background: linear-gradient(132deg, #fff1d8, #ffe6c5 43%, #fff2d7);
+}
 .wordTrail {
   background:
     radial-gradient(ellipse 92% 58% at 8% 74%, #d8fbef, transparent),

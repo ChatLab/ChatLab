@@ -969,7 +969,9 @@
       "last": "句読点を除いた、ふたりがよく使う語尾です。",
       "peek": "二つのメッセージを見る",
       "reveal": "答えを見る",
-      "hide": "もう一度隠す"
+      "hide": "もう一度隠す",
+      "nextSet": "ほかの言葉",
+      "allYear": "この一年で {count} 回登場"
     },
     "exchangeStats": {
       "segments": "今年の会話は {count} 回",

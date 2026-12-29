@@ -969,7 +969,9 @@
       "last": "One favorite ending each, ignoring punctuation.",
       "peek": "Show both lines",
       "reveal": "Reveal the speakers",
-      "hide": "Hide the answers"
+      "hide": "Hide the answers",
+      "nextSet": "More words",
+      "allYear": "{count} mention this year | {count} mentions this year"
     },
     "exchangeStats": {
       "segments": "{count} conversation | {count} conversations",

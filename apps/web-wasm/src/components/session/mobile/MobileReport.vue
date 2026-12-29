@@ -16,6 +16,7 @@ import ExpressionPages from './annual/ExpressionPages.vue'
 import ExchangePages from './annual/ExchangePages.vue'
 import SpeakingHabits from './annual/SpeakingHabits.vue'
 import HistoryPages from './annual/HistoryPages.vue'
+import WordPrint from './annual/WordPrint.vue'
 import TopicTides from './annual/TopicTides.vue'
 import MemoryScene from './annual/MemoryScene.vue'
 import FirstDay from './annual/FirstDay.vue'
@@ -405,7 +406,10 @@ async function savePoster() {
           />
         </template>
         <div v-else-if="scene !== 'summary'" class="chapter-body">
-          <template v-if="scene === 'achievements'">
+          <template v-if="isPrivate && scene === 'words'">
+            <WordPrint v-if="inView(index)" v-model:chosen-word="chosenWord" :report="report" />
+          </template>
+          <template v-else-if="scene === 'achievements'">
             <AchievementCollection
               v-if="inView(index)"
               :key="report.year"
@@ -1060,6 +1064,11 @@ section:not(.cover) {
   --muted: #d6d5e8;
   --accent: #ffdc9e;
   font-size: clamp(13px, 4 * var(--u), 19px);
+}
+section.words.private {
+  color: #23153d;
+  --muted: #4d3445;
+  --accent: #bc230e;
 }
 section.topics.private {
   color: #062d29;

@@ -424,7 +424,9 @@
       "last": "一人一個常用的句尾字，句尾標點不算。",
       "peek": "看看這兩句話",
       "reveal": "揭曉是誰",
-      "hide": "再藏起來"
+      "hide": "再藏起來",
+      "nextSet": "換一組詞",
+      "allYear": "這一年，出現了 {count} 次"
     },
     "exchangeStats": {
       "segments": "{count} 段聊天",
