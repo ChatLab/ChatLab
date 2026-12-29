@@ -1033,7 +1033,7 @@
       "messageTotal": "Messages",
       "oneByOne": "One line after another.",
       "between": "Between the lines",
-      "lap": "{n} s per turn",
+      "lap": "Full circle = {n} s",
       "day": "The year in 24 hours",
       "most": "The busiest hour.",
       "joint": "Tied for busiest hour.",

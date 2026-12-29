@@ -1,5 +1,33 @@
 import { nextTick, onBeforeUnmount, ref, type Ref } from 'vue'
 
+// Lock the first deliberate movement so paging through the plot never changes the hour.
+export function useHourDrag(selected: Ref<number>) {
+  let anchor: { id: number; x: number; y: number; horizontal: boolean } | undefined
+  function start(e: PointerEvent) {
+    anchor =
+      e.isPrimary && e.button === 0 ? { id: e.pointerId, x: e.clientX, y: e.clientY, horizontal: false } : undefined
+  }
+  function follow(e: PointerEvent) {
+    if (!anchor || anchor.id !== e.pointerId || !(e.buttons & 1)) return
+    if (!anchor.horizontal) {
+      const dx = Math.abs(e.clientX - anchor.x),
+        dy = Math.abs(e.clientY - anchor.y)
+      if (Math.max(dx, dy) < 6) return
+      if (dx <= dy) {
+        anchor = undefined
+        return
+      }
+      anchor.horizontal = true
+    }
+    const { left, width } = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    selected.value = Math.max(0, Math.min(23, Math.floor(((e.clientX - left) * 24) / width)))
+  }
+  function end() {
+    anchor = undefined
+  }
+  return { start, follow, end }
+}
+
 export function useStoryMotion(
   scenes: Ref<string[]>,
   paused: Ref<boolean>,

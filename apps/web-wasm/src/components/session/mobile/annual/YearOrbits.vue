@@ -189,7 +189,7 @@ const tracks = computed(() => {
     </div>
     <footer>
       <p>{{ t('browser.report.history.dot') }} · {{ t('browser.report.history.pick') }}</p>
-      <div class="selected" :class="{ expand: years.length > rows }">
+      <div class="selected">
         <button
           type="button"
           :aria-disabled="chosen === first"
@@ -450,11 +450,6 @@ footer p:last-child {
 }
 .foreign footer p:last-child {
   font-size: 1.05em;
-}
-@container (height>=720px) {
-  .selected:not(.expand) button {
-    display: none;
-  }
 }
 @container (height<690px) {
   .earth {

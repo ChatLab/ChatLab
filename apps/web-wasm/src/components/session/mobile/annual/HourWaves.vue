@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useHourDrag } from './useStoryMotion'
 import type { AnnualReport } from '../useAnnualReport'
 
 const { report } = defineProps<{ report: AnnualReport }>()
@@ -52,12 +53,7 @@ function changeScope(i: number) {
   scope.value = i
   selected.value = groups[i].peak.hour
 }
-function follow(e: PointerEvent) {
-  if (!(e.buttons & 1)) return
-  const target = e.currentTarget as HTMLElement
-  const { left, width } = target.getBoundingClientRect()
-  selected.value = Math.max(0, Math.min(23, Math.floor(((e.clientX - left) * 24) / width)))
-}
+const { start, follow, end } = useHourDrag(selected)
 function step(e: KeyboardEvent, i: number) {
   selected.value = (i + 24) % 24
   const row = (e.currentTarget as HTMLElement).parentElement
@@ -88,7 +84,15 @@ function step(e: KeyboardEvent, i: number) {
     </header>
     <div class="landscape">
       <span>{{ t('browser.report.exchangeStats.explore') }}</span>
-      <div class="dial" :class="{ rising: selected < 0 }" @pointermove="follow">
+      <div
+        class="dial"
+        :class="{ rising: selected < 0 }"
+        @pointerdown="start"
+        @pointermove="follow"
+        @pointerup="end"
+        @pointercancel="end"
+        @pointerleave="end"
+      >
         <button
           v-for="h in waves"
           :key="h.hour"
