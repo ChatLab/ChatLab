@@ -6,7 +6,13 @@ import { field } from './particles'
 import { createStage, raster } from './stage'
 import type { AnnualReport } from '../useAnnualReport'
 
-const props = defineProps<{ scene: string; focus: number; duration: number; report: AnnualReport }>()
+const props = defineProps<{
+  scene: string
+  isPrivate: boolean
+  focus: number
+  duration: number
+  report: AnnualReport
+}>()
 const motion = usePreferredReducedMotion()
 const { t } = useI18n()
 const color = computed(() => {
@@ -21,7 +27,9 @@ const color = computed(() => {
     return 'dawn'
   return props.scene
 })
-const artwork = computed(() => (['topics', 'hush'].includes(props.scene) ? props.scene : 'scatter'))
+const artwork = computed(() =>
+  props.scene === 'hush' || (props.scene === 'topics' && !props.isPrivate) ? props.scene : 'scatter'
+)
 const gl = ref<HTMLCanvasElement>()
 const flat = ref<HTMLCanvasElement>()
 let stage: ReturnType<typeof createStage> | undefined
@@ -114,7 +122,7 @@ onBeforeUnmount(() => {
 })
 </script>
 <template>
-  <div class="sky" :class="{ quiet: artwork === 'scatter' }" aria-hidden="true">
+  <div class="sky" :class="{ private: isPrivate, quiet: artwork === 'scatter' }" aria-hidden="true">
     <Transition name="fade" :css="duration > 0">
       <div :key="color" class="wash" :class="color" />
     </Transition>
@@ -198,6 +206,9 @@ canvas {
   background:
     radial-gradient(ellipse 52% 55% at 78% 43%, #423587, transparent),
     linear-gradient(156deg, #171236, #100f35 45%, #273c71);
+}
+.private .topics {
+  background: linear-gradient(#effbf8, #fff2dc);
 }
 .words {
   background:

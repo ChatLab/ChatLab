@@ -1064,6 +1064,7 @@
       "peak": "Which day was busiest?",
       "achievements": "What we unlocked",
       "summary": "Keep this memory"
-    }
+    },
+    "monthlyMentions": "{count} mention | {count} mentions"
   }
 }

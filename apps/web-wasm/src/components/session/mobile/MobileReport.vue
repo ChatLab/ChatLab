@@ -16,6 +16,7 @@ import ExpressionPages from './annual/ExpressionPages.vue'
 import ExchangePages from './annual/ExchangePages.vue'
 import SpeakingHabits from './annual/SpeakingHabits.vue'
 import HistoryPages from './annual/HistoryPages.vue'
+import TopicTides from './annual/TopicTides.vue'
 import MemoryScene from './annual/MemoryScene.vue'
 import FirstDay from './annual/FirstDay.vue'
 import Journey from './annual/Journey.vue'
@@ -321,6 +322,7 @@ async function savePoster() {
         :class="[
           scene,
           {
+            private: isPrivate,
             active: active === scene,
             leaving: outgoing === index,
             folded: scene === 'almanacA' || (scene === 'almanac' && !report.history?.terms),
@@ -388,6 +390,9 @@ async function savePoster() {
             :active="active === scene"
             @select="focus = $event"
           />
+        </template>
+        <template v-else-if="isPrivate && scene === 'topics'">
+          <TopicTides v-if="inView(index)" :report="report" />
         </template>
         <template v-else-if="scene === 'night' || scene === 'ticket' || scene === 'topics'">
           <MemoryScene
@@ -575,6 +580,7 @@ async function savePoster() {
       <StorySky
         v-if="!opening && (page > 0 || outgoing > 0)"
         :scene="active"
+        :is-private="isPrivate"
         :focus="focus"
         :duration="duration"
         :report="report"
@@ -1054,6 +1060,10 @@ section:not(.cover) {
   --muted: #d6d5e8;
   --accent: #ffdc9e;
   font-size: clamp(13px, 4 * var(--u), 19px);
+}
+section.topics.private {
+  color: #062d29;
+  --muted: #244343;
 }
 section.meeting {
   color: #1f1f22;

@@ -519,6 +519,7 @@
       "peak": "最热闹的是哪一天？",
       "achievements": "看看一起解锁的成就",
       "summary": "收下这一年的回忆"
-    }
+    },
+    "monthlyMentions": "提起了 {count} 次"
   }
 }

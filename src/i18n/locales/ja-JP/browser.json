@@ -1064,6 +1064,7 @@
       "peak": "一番にぎやかだった日は？",
       "achievements": "一緒に手にした称号",
       "summary": "思い出を持ち帰る"
-    }
+    },
+    "monthlyMentions": "話題にしたのは {count} 回"
   }
 }
