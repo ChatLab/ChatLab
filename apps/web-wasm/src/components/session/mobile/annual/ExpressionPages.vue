@@ -1,110 +1,39 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import { getMessageTypeName, MessageType } from '@/types/base'
 import type { AnnualReport } from '../useAnnualReport'
 
-const { scene, report } = defineProps<{ scene: string; report: AnnualReport }>()
+const { report } = defineProps<{ report: AnnualReport }>()
 const { t } = useI18n()
-const { media, language, pair } = report
+const { language, pair } = report
 const format = (value: number) => value.toLocaleString(language)
-const messages = (count: number) => t('browser.sessions.messages', { count: format(count) }, count)
-const rows =
-  media?.kind === 'split'
-    ? [
-        { label: t('common.messageType.text'), left: media.written, total: report.characters },
-        { label: t('common.messageType.image'), left: media.pictures, total: report.images },
-      ]
-    : []
-const items = media && media.kind !== 'split' ? media.items : []
-const visible = (items.length > 5 ? items.slice(0, 4) : items).map(({ type, count }) => ({
-  label: type === MessageType.EMOJI ? t('analysis.overview.dailyTrend.stickers') : getMessageTypeName(type, t),
-  count,
-}))
-if (items.length > visible.length) {
-  const rest = items.slice(visible.length)
-  visible.push({
-    label: t('browser.report.expression.remaining', { count: format(rest.length) }),
-    count: rest.reduce((sum, item) => sum + item.count, 0),
-  })
-}
 </script>
 
 <template>
   <div class="expression">
     <header>
-      <div class="chapter-label">{{ report.year }} · {{ t('browser.report.expression.' + scene) }}</div>
+      <div class="chapter-label">{{ report.year }} · {{ t('browser.report.expression.emoji') }}</div>
       <h2 class="chapter-title">
-        <i18n-t v-if="scene === 'emoji'" keypath="browser.report.expression.distinct" scope="global">
+        <i18n-t keypath="browser.report.expression.distinct" scope="global">
           <template #n>
             <strong>{{ format(report.distinctEmoji) }}</strong>
-          </template>
-        </i18n-t>
-        <template v-else-if="media?.kind === 'split'">{{ t('browser.report.expression.split') }}</template>
-        <i18n-t v-else-if="media" :keypath="'browser.report.expression.' + media.kind" scope="global">
-          <template #n>
-            <strong>{{ format(media.kind === 'shares' ? media.count : items.length) }}</strong>
           </template>
         </i18n-t>
       </h2>
     </header>
 
-    <template v-if="scene === 'emoji'">
-      <div class="illustration symbols">
-        <div v-for="person in pair" :key="person.memberId">
-          <template v-if="person.emoji">
-            <span class="bubble">{{ person.emoji.symbol }}</span>
-            <div class="speaker">
-              <b class="truncate" :title="person.name">{{ person.name }}</b>
-              {{ t('browser.report.expression.uses', { count: format(person.emoji.count) }) }}
-              <span v-if="person.emoji.tied">{{ t('browser.report.expression.tie') }}</span>
-            </div>
-          </template>
-        </div>
-      </div>
-      <p class="chapter-detail">{{ t('browser.report.expression.emojiRule') }}</p>
-    </template>
-
-    <template v-else-if="media?.kind === 'split'">
-      <div class="illustration split">
-        <div class="ends names">
-          <b v-for="p in pair" :key="p.memberId" :title="p.name">
-            <span class="truncate">{{ p.name }}</span>
-          </b>
-        </div>
-        <div v-for="row in rows" :key="row.label" class="comparison">
-          <div class="ends">
-            <strong>{{ format(row.left) }}</strong>
-            <span>{{ row.label }}</span>
-            <strong>{{ format(row.total - row.left) }}</strong>
+    <div class="illustration symbols">
+      <div v-for="person in pair" :key="person.memberId">
+        <template v-if="person.emoji">
+          <span class="bubble">{{ person.emoji.symbol }}</span>
+          <div class="speaker">
+            <b class="truncate" :title="person.name">{{ person.name }}</b>
+            {{ t('browser.report.expression.uses', { count: format(person.emoji.count) }) }}
+            <span v-if="person.emoji.tied">{{ t('browser.report.expression.tie') }}</span>
           </div>
-          <div class="ribbon" aria-hidden="true" :class="{ right: row.left * 2 < row.total }">
-            <i :style="{ width: (row.left / row.total) * 100 + '%' }" />
-            <b>
-              {{
-                (Math.max(row.left, row.total - row.left) / row.total).toLocaleString(language, {
-                  style: 'percent',
-                  maximumFractionDigits: 1,
-                })
-              }}
-            </b>
-          </div>
-        </div>
+        </template>
       </div>
-      <p class="chapter-detail">{{ t('browser.report.expression.units') }}</p>
-    </template>
-
-    <template v-else-if="media">
-      <div class="illustration breakdown">
-        <div v-for="(item, i) in visible" :key="i" :style="{ '--i': i }">
-          <div class="ends">
-            <b>{{ item.label }}</b>
-            {{ messages(item.count) }}
-          </div>
-          <div class="rule"><i :style="{ width: (item.count / media.count) * 100 + '%' }" /></div>
-        </div>
-      </div>
-      <p class="chapter-detail">{{ t('analysis.overview.identity.totalMessages') }} · {{ format(report.total) }}</p>
-    </template>
+    </div>
+    <p class="chapter-detail">{{ t('browser.report.expression.emojiRule') }}</p>
   </div>
 </template>
 <style scoped>
@@ -156,93 +85,6 @@ h2 strong {
   align-content: center;
   margin: auto 0;
   padding: 3cqh 0;
-}
-.rule {
-  display: flex;
-  align-items: center;
-  background: linear-gradient(#4e43542b, #4e43542b) center / 100% 1px no-repeat;
-}
-.rule i {
-  height: max(6px, 2.5 * var(--u));
-  border-radius: 2px 1em 1em 2px;
-  background: var(--left);
-}
-.breakdown,
-.split {
-  gap: 4.5cqh;
-}
-.breakdown .rule i {
-  height: 1em;
-}
-.breakdown .rule {
-  margin-top: 0.5em;
-}
-.ends {
-  display: flex;
-  justify-content: space-between;
-  gap: 0.5em;
-  align-items: baseline;
-}
-.names {
-  font-size: 1.25em;
-}
-.names b {
-  display: flex;
-  align-items: center;
-  max-width: 48%;
-}
-.names b::before,
-.names b:last-child::after {
-  content: '';
-  flex: none;
-  width: 0.68em;
-  height: 0.68em;
-  border-radius: 50%;
-  margin-right: 0.34em;
-  background: var(--left);
-}
-.names b:last-child::before {
-  display: none;
-}
-.names b:last-child::after {
-  margin: 0 0 0 0.34em;
-  background: var(--right);
-}
-.comparison .ends {
-  display: grid;
-  grid-template-columns: 1fr auto 1fr;
-}
-.comparison strong {
-  font:
-    760 min(7.8 * var(--u), 8cqw)/1.2 system-ui,
-    sans-serif;
-  letter-spacing: -0.05em;
-}
-.comparison strong:last-child {
-  text-align: right;
-}
-.ribbon {
-  position: relative;
-  display: flex;
-  align-items: center;
-  height: calc(10 * var(--u));
-  background: var(--right);
-  border-radius: 2em;
-  overflow: hidden;
-  margin-top: 0.55em;
-}
-.ribbon i {
-  height: 100%;
-  background: var(--left);
-}
-.ribbon b {
-  position: absolute;
-  padding: 0 1em;
-  color: white;
-}
-.ribbon.right b {
-  right: 0;
-  color: #2d1523;
 }
 .symbols {
   gap: 3.5cqh;
@@ -333,26 +175,14 @@ h2 strong {
   .bubble {
     flex-basis: min(44%, 30cqh);
   }
-  .ribbon {
-    height: 1.85em;
-  }
 }
 @media (prefers-reduced-motion: no-preference) {
   .illustration {
     animation: arrive 0.64s 0.74s ease-out backwards;
   }
-  .rule i {
-    transform-origin: left;
-    animation: write 0.54s calc(0.74s + var(--i) * 0.035s) ease-out backwards;
-  }
-  .symbols > div:last-child,
-  .comparison:last-child {
+
+  .symbols > div:last-child {
     animation: arrive 0.56s 0.96s ease-out backwards;
-  }
-  @keyframes write {
-    from {
-      transform: scaleX(0);
-    }
   }
   @keyframes arrive {
     from {

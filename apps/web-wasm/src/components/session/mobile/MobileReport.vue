@@ -13,6 +13,7 @@ import logo from '@/assets/images/logo.svg'
 import ReportOpening from './ReportOpening.vue'
 import ReportChapters from './annual/ReportChapters.vue'
 import WrittenLines from './annual/WrittenLines.vue'
+import MessageForms from './annual/MessageForms.vue'
 import ExpressionPages from './annual/ExpressionPages.vue'
 import ConversationEdges from './annual/ConversationEdges.vue'
 import ExchangePages from './annual/ExchangePages.vue'
@@ -451,8 +452,11 @@ async function savePoster() {
             <ExchangePages v-if="inView(index)" :report="report" />
           </template>
           <template v-else-if="scene === 'letters'"><WrittenLines v-if="inView(index)" :report="report" /></template>
-          <template v-else-if="['media', 'emoji'].includes(scene)">
-            <ExpressionPages v-if="inView(index)" :report="report" :scene="scene" />
+          <template v-else-if="scene === 'media' && report.media">
+            <MessageForms v-if="inView(index)" :report="report" :media="report.media" />
+          </template>
+          <template v-else-if="scene === 'emoji'">
+            <ExpressionPages v-if="inView(index)" :report="report" />
           </template>
           <ReportChapters
             v-else-if="inView(index)"
@@ -1112,7 +1116,7 @@ section:is(
   --muted: #595350;
   --accent: var(--red);
 }
-section:is(.voices, .words, .wordTrail, .habits, .weekend, .media, .emoji, .almanac:not(.folded), .sync, .shower) {
+section:is(.voices, .words, .wordTrail, .habits, .weekend, .emoji, .almanac:not(.folded), .sync, .shower) {
   color: #201e23;
   --accent: #4435c4;
   --muted: #494962;
@@ -1133,6 +1137,10 @@ section:is(.meeting, .seasons, .talk, .hush, .topics, .night, .ticket) {
   align-items: safe center;
   overflow: auto;
   scrollbar-width: none;
+}
+.media .chapter-body {
+  inset: 0;
+  padding-block: calc(var(--top) - 10px) calc(var(--bottom) - 10px);
 }
 .folded .chapter-body {
   inset: 0;

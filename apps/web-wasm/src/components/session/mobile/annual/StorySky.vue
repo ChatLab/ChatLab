@@ -291,8 +291,37 @@ canvas {
 }
 .media {
   background:
-    radial-gradient(ellipse 90% 62% at 0 92%, #cdd4ff, transparent),
-    linear-gradient(150deg, #f0ebff, #fff9eb 59%, #ffe2cf);
+    radial-gradient(ellipse 50% 24% at 78% 73%, #d7513736, transparent),
+    radial-gradient(ellipse 70% 54% at 91% 34%, #104fab5e, transparent),
+    linear-gradient(142deg, #020921, #061439 55%, #242957 85%, #08163c);
+}
+.media::before {
+  content: '';
+  position: absolute;
+  inset: 69% -7% -20%;
+  transform: rotate(-10deg);
+  background:
+    radial-gradient(ellipse 50% 7% at 29% 38%, #fff8b2, #ffab67 15%, #d47e76ad 40%, transparent),
+    radial-gradient(ellipse 94% 34% at 20% 46%, #ff8b7ea3, transparent 83%);
+}
+.media::after {
+  content: '';
+  position: absolute;
+  inset: 92% -5% -10%;
+  transform: rotate(-6deg);
+  border-radius: 48% 38% 0 0;
+  background: linear-gradient(#11224baf, #091635 24%, #02102a 43%);
+  box-shadow:
+    12cqw -1.8cqh 0 #26295657,
+    -9cqw -1.3cqh 0 #131e4270;
+}
+@container (height<620px) {
+  .media::before {
+    opacity: 0.56;
+  }
+  .media::after {
+    background: linear-gradient(#11224ba3, #061132 36%);
+  }
 }
 .emoji {
   background:

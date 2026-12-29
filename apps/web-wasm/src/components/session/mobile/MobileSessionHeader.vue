@@ -181,7 +181,8 @@ function manage() {
   color: #29223f;
 }
 .report-header:has(
-  + .annual :is(.hush, .talk, .night, .rhythm, .replies, .letters, .topics:not(.private), .newYear, .folded).active
+  + .annual
+    :is(.hush, .talk, .night, .rhythm, .replies, .letters, .media, .topics:not(.private), .newYear, .folded).active
 ) {
   color: #fff8ec;
 }
