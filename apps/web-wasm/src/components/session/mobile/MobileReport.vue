@@ -1065,6 +1065,11 @@ section:not(.cover) {
   --accent: #ffdc9e;
   font-size: clamp(13px, 4 * var(--u), 19px);
 }
+section.habits {
+  color: #0e2176;
+  --muted: #242666;
+  --accent: #09279b;
+}
 section.words.private {
   color: #23153d;
   --muted: #4d3445;

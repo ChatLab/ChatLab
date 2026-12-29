@@ -224,9 +224,7 @@ canvas {
     linear-gradient(156deg, #efeeff, #fbf9ff 56%, #c8c8fa);
 }
 .habits {
-  background:
-    radial-gradient(ellipse 86% 54% at 100% 84%, #ffceac, transparent),
-    linear-gradient(157deg, #e3e2ff, #fffcf1 62%, #ffefe1);
+  background: radial-gradient(ellipse at 18% 8%, #fffeeb, transparent 59%), linear-gradient(140deg, #ffe6c5, #fff0d9);
 }
 .voices,
 .weekend {

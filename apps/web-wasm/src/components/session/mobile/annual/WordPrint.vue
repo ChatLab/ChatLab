@@ -221,7 +221,7 @@ button:focus-visible {
 .overprint::after {
   content: '';
   pointer-events: none;
-  background: url("data:image/svg+xml,%3Csvg width='170' height='170' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.65' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Cpath fill='%23fff' d='M0 0H170V170H0z' filter='url(%23n)'/%3E%3C/svg%3E");
+  background: url('./paper-grain.svg');
   mix-blend-mode: overlay;
   opacity: 0.95;
   filter: contrast(1.75);
