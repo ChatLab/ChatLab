@@ -10,12 +10,13 @@ const mobileSessions = new Map<string, MobileSessionState>()
 </script>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, provide, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, provide, reactive, ref, watch } from 'vue'
 import { useMediaQuery, useEventListener } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { LoadingDots, LoadingState } from '@/components/UI'
 import soundtrackUrl from '../components/session/mobile/annual/soundtrack.m4a?url'
+import { useReportMusic } from '../components/session/mobile/annual/useReportMusic'
 import MobileSessionHeader from '../components/session/mobile/MobileSessionHeader.vue'
 import MobileAnalysisTools from '../components/session/mobile/MobileAnalysisTools.vue'
 import TimeSelect from '@/components/common/TimeSelect.vue'
@@ -37,33 +38,8 @@ const sessionId = String(route.params.id)
 const saved = mobileSessions.get(sessionId)
 const mobile = reactive<MobileSessionState>(saved ?? { tab: 'overview', memberId: null })
 const playing = ref(false)
-// Keep one player across the opening, chapters and viewport changes. Only assign
-// a source during a user action, so analysis and restored URLs stay silent.
 const soundtrack = ref<HTMLAudioElement>()
-const music = ref<boolean>()
-function syncMusic() {
-  const audio = soundtrack.value
-  if (!audio) return
-  if (!music.value || document.hidden) {
-    audio.pause()
-    return
-  }
-  if (!audio.src) {
-    audio.volume = 0.35
-    audio.src = soundtrackUrl
-  }
-  void audio.play().catch(() => {
-    // Playback may be interrupted by a pause or blocked until the next tap.
-    if (audio.paused && music.value && !document.hidden) music.value = undefined
-  })
-}
-function startMusic() {
-  // A manual pause takes precedence over tapping "Start" or replaying.
-  music.value ??= true
-}
-watch(music, syncMusic, { flush: 'sync' })
-useEventListener(document, 'visibilitychange', syncMusic)
-onBeforeUnmount(() => soundtrack.value?.pause())
+const { music, startMusic, stopMusic } = useReportMusic(soundtrack, soundtrackUrl)
 
 const analysis = computed({
   get: () => route.query.view !== 'report',
@@ -84,8 +60,7 @@ watch(
     if (!show) {
       analysisMounted.value = true
       playing.value = false
-      music.value = undefined
-      if (soundtrack.value?.src) soundtrack.value.currentTime = 0
+      stopMusic()
     }
   },
   { immediate: true }

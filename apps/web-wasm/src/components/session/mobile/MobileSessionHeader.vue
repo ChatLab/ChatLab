@@ -180,7 +180,7 @@ function manage() {
 .report-header:has(+ .annual .active:not(.cover)) {
   color: #29223f;
 }
-.report-header:has(+ .annual :is(.hush, .talk, .night, .rhythm, .topics, .newYear).active) {
+.report-header:has(+ .annual :is(.hush, .talk, .night, .rhythm, .topics, .newYear, .folded).active) {
   color: #fff8ec;
 }
 .mobile-header button {

@@ -4,6 +4,25 @@ import type { DailyActivity } from '@/types/analysis'
 
 type Activity = Pick<DailyActivity, 'date' | 'messageCount'>
 
+// Twelve rows keep the same date aligned even across leap years.
+export function calendarTimeline(dates: string[], days: Activity[]) {
+  const slot = (date: string) => (Number(date.slice(5, 7)) - 1) * 31 + Number(date.slice(8)) - 1
+  const byYear = new Map<number, number[]>()
+  for (const { date, messageCount } of days) {
+    const year = Number(date.slice(0, 4))
+    if (!byYear.has(year)) byYear.set(year, Array<number>(12 * 31).fill(0))
+    byYear.get(year)![slot(date)] = messageCount
+  }
+  // Journey supplies only first mutual dates, in chronological order.
+  const leap = dates.find((d) => d.endsWith('-02-29'))
+  const ordinary = dates.filter((d) => d !== leap)
+  const latest = ordinary.at(-1) ?? dates[0]
+  const layers = Array.from(byYear, ([year, counts]) => ({ year, counts }))
+  const target = layers.findIndex(({ year }) => year === Number(latest.slice(0, 4)))
+  const added = ordinary.filter((d) => Number(d.slice(0, 4)) === layers.at(-1)!.year).length
+  return { layers, latest, target, focus: slot(latest), count: ordinary.length, added, leap }
+}
+
 export function compareHours(days: Activity[], heatmap: TimeDistribution['heatmap']) {
   const weeks = [new Set<number>(), new Set<number>()]
   for (const day of days) {

@@ -1,7 +1,47 @@
 import assert from 'node:assert/strict'
 import { it } from 'node:test'
 import dayjs from 'dayjs'
-import { calendarHighlight, busiestWeek, compareHours } from './calendar'
+import { calendarHighlight, calendarTimeline, busiestWeek, compareHours } from './calendar'
+
+it('keeps the featured volume in the first mutual year even when later years have no new dates', () => {
+  const activity = [
+    { date: '2022-03-01', messageCount: 7 },
+    { date: '2024-02-29', messageCount: 18 },
+    { date: '2025-03-01', messageCount: 126 },
+  ]
+  const prior = calendarTimeline(['2022-03-01', '2024-02-29'], activity)
+  assert.equal(prior.latest, '2022-03-01')
+  assert.equal(prior.leap, '2024-02-29')
+  assert.deepEqual(
+    prior.layers.map((l) => l.year),
+    [2022, 2024, 2025]
+  )
+  assert.equal(prior.layers[prior.target].counts[prior.focus], 7)
+  assert.equal(prior.layers[2].counts[prior.focus], 126)
+  assert.equal(prior.count, 1)
+  assert.equal(prior.added, 0)
+  const now = calendarTimeline(
+    ['2022-03-01', '2024-02-29', '2025-12-31'],
+    [...activity, { date: '2025-12-31', messageCount: 42 }]
+  )
+  assert.equal(now.latest, '2025-12-31')
+  assert.equal(now.layers[now.target].counts[now.focus], 42)
+  assert.equal(now.count, 2)
+  assert.equal(now.added, 1)
+})
+
+it('can feature February 29 without counting it as an ordinary day', () => {
+  const only = calendarTimeline(
+    ['2020-02-29'],
+    [
+      { date: '2020-02-29', messageCount: 5 },
+      { date: '2024-02-29', messageCount: 17 },
+    ]
+  )
+  assert.equal(only.latest, '2020-02-29')
+  assert.equal(only.count, 0)
+  assert.equal(only.layers[only.target].counts[only.focus], 5)
+})
 
 function days(first: string, counts: number[]) {
   return counts.map((messageCount, i) => ({ date: dayjs(first).add(i, 'day').format('YYYY-MM-DD'), messageCount }))

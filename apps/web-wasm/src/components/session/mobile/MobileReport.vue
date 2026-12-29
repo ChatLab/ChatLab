@@ -20,6 +20,7 @@ import MemoryScene from './annual/MemoryScene.vue'
 import FirstDay from './annual/FirstDay.vue'
 import Journey from './annual/Journey.vue'
 import StorySky from './annual/StorySky.vue'
+import { storyPlan } from './annual/storyPlan'
 import { useStoryMotion } from './annual/useStoryMotion'
 import { useAnnualReport } from './useAnnualReport'
 
@@ -59,14 +60,14 @@ const highlights = computed(() => {
   const data = annualAwards.value
   const recap = report.value
   if (!data || !recap) return
-  const { stickers, replies, shower, newYear } = moments.value ?? {}
+  const { stickers, shower, newYear } = moments.value ?? {}
   const awards = data.awards.filter((a) => {
     if (a.id === 'C103') return !calendarAward.value
     if (a.id === 'M022') return !greetingAward.value
     if (a.id === 'C015') return !thousandDay.value
     if (a.id === 'C056' || a.id === 'H032') return !newYear
     if (a.id === 'M016') return !stickers?.medal
-    if (a.id === 'P065') return !replies?.medal || a.person !== replies.person
+    if (a.id === 'P065') return false
     if (a.id === 'P140') return a.person !== shower?.person
     if (habitRevealed.value && recap.habit?.kind === 'phrases' && a.person >= 0) {
       const side = recap.pair.findIndex((p) => p.memberId === moments.value?.memberIds[a.person])
@@ -86,50 +87,24 @@ const besidePoster = computed(
       highlights.value.members.length !== 2 ||
       highlights.value.groups.length > 0)
 )
+const readThrough = ref('')
+const compareCalendars = import.meta.env.DEV && new URLSearchParams(location.search).has('compareCalendars')
 const scenes = computed(() => {
   const data = report.value
   if (!data) return []
-  const chapters = ['cover', 'meeting', 'overview']
-  if (data.months.filter((m) => m.count).length > 1) chapters.push('seasons')
-  if (data.months.some((month) => month.representative)) chapters.push('topics')
-  if (data.words.length) chapters.push('words')
-  else if (data.activeDays > 1) chapters.push('weekend')
-  const trail = data.trail?.term.word
-  if (trail && trail !== (data.dictionary ?? data.words[0]).word && trail !== chosenWord.value)
-    chapters.push('wordTrail')
-  if (data.habit) chapters.push('habits')
-  if (data.voices.length > 1) chapters.push('voices')
-  if (data.compareReplies) chapters.push('replies')
-  if (data.longMessages) chapters.push('letters')
-  if (data.media) chapters.push('media')
-  if (data.pair.length === 2 && data.pair.every((p) => p.emoji && p.emoji.count >= 2)) chapters.push('emoji')
-  const talk = data.conversation
-  const showTalk = talk && talk.endTs - talk.startTs >= 60 && !data.mergeTalk
-  if (!isPrivate.value && showTalk) chapters.push('talk')
-  chapters.push('rhythm')
-  if (pair.value && data.nightReply) chapters.push('hush')
-  if (mutual.value || mornings.value || data.lateDays.some((days) => days.length)) chapters.push('night')
-  if (data.activeDays > 1 && (data.showMonth || data.week)) chapters.push('ticket')
-  if (!isPrivate.value || data.activeDays > 1) chapters.push('peak')
-  if (isPrivate.value && showTalk) chapters.push('talk')
-  if (moments.value?.stickers) chapters.push('stickers')
-  if (moments.value?.replies) chapters.push('quotes')
-  if (moments.value?.link) chapters.push('sharedLink')
-  if (moments.value?.shower) chapters.push('shower')
-  if (moments.value?.sync) chapters.push('sync')
-  if (moments.value?.newYear) chapters.push('newYear')
-  if (data.history) {
-    chapters.push('history')
-    if (data.history.reply) chapters.push('oldReply')
-    else if (data.history.dates.length) chapters.push('almanac')
-  }
-  if (badgePage.value) chapters.push('achievements')
-  return [...chapters, 'summary']
+  const pages = storyPlan(data, isPrivate.value, chosenWord.value, moments.value, readThrough.value)
+  if (compareCalendars && pages.at(-1) === 'almanac' && !data.history?.terms) pages.splice(-1, 0, 'almanacA')
+  if (badgePage.value) pages.push('achievements')
+  pages.push('summary')
+  return pages
 })
+const contentsOpen = ref(false)
+const contentsList = ref<HTMLElement>()
+const paused = computed(() => opening.value || contentsOpen.value)
 const beforeMoments = (index: number) => pendingAwards.value && ['history', 'summary'].includes(scenes.value[index + 1])
 const { story, page, outgoing, duration, reset, goTo, onWheel, onKey, onTouchStart, onTouchEnd } = useStoryMotion(
   scenes,
-  opening,
+  paused,
   motion,
   () => {
     if (page.value === 0) emit('start')
@@ -137,24 +112,58 @@ const { story, page, outgoing, duration, reset, goTo, onWheel, onKey, onTouchSta
   }
 )
 watch([year, () => props.visible, locale, opening], () => {
+  contentsOpen.value = false
   reset()
 })
-const focus = ref(-1)
-const peakDetail = ref(false)
-const displayScene = (scene: string) => (scene === 'peak' && peakDetail.value ? 'talk' : scene)
-function switchPeak(detail: boolean) {
-  story.value?.querySelector<HTMLElement>('section.active')?.focus({ preventScroll: true })
-  peakDetail.value = detail
+const chapterTitles: Record<string, string> = {
+  overview: 'calendar',
+  habits: 'vocabulary.habits',
+  stickers: 'moments.relay',
+  sync: 'moments.timing',
+  shower: 'moments.tomorrow',
+  newYear: 'moments.turn',
+  history: 'history.title',
+  oldReply: 'history.reply',
 }
+function sceneLabel(scene: string) {
+  if (scene === 'achievements') return t('browser.achievements.title')
+  if (scene === 'summary' && !isPrivate.value) return t('browser.report.chapters.poster')
+  if (scene === 'almanac' && report.value?.history?.terms) return t('browser.report.history.terms')
+  if (compareCalendars && (scene === 'almanac' || scene === 'almanacA'))
+    return t('browser.report.chapters.almanac') + (scene === 'almanacA' ? ' A' : ' B')
+  if (scene === 'night' && !mutual.value && !mornings.value) return t('browser.report.chapters.late')
+  if (scene === 'voices' && !report.value?.segments && !compareOpenings.value)
+    return t('browser.report.chapters.speakers')
+  if (scene === 'ticket' && report.value?.week) return t('browser.report.chapters.week')
+  return t('browser.report.' + (chapterTitles[scene] ?? 'chapters.' + scene))
+}
+function jumpTo(scene: string) {
+  const index = scenes.value.indexOf(scene)
+  if (index < 1 || pendingAwards.value) return
+  contentsOpen.value = false
+  void goTo(index)
+}
+watch(
+  contentsList,
+  (list) => {
+    const current = list?.querySelector<HTMLElement>('[aria-current="page"]') ?? list?.querySelector('button')
+    current?.focus({ preventScroll: true })
+    current?.scrollIntoView({ block: 'nearest' })
+  },
+  { flush: 'post' }
+)
+const displayed = computed(() => (opening.value ? ['cover'] : scenes.value))
+const active = computed(() => scenes.value[page.value])
+const inView = (index: number) => index === page.value || index === outgoing.value
+const focus = ref(-1)
 // A late result must not remove a medal from highlights if the calendar has already passed.
 const calendarAward = ref(false)
 const greetingAward = ref(false)
-watch([page, annualAwards], ([index, result]) => {
-  if (!index || !result) {
+watch([active, annualAwards], ([scene, result]) => {
+  if (scene === 'cover' || !result) {
     calendarAward.value = greetingAward.value = false
     return
   }
-  const scene = scenes.value[index]
   const both = report.value?.bothGreetings
   if (scene === 'night' && both)
     greetingAward.value = result.awards.some((a) => a.id === 'M022' && a.day === Date.parse(both) / 86400000)
@@ -170,8 +179,8 @@ const thousandDay = computed(() => {
   const date = hit && new Date(hit.day * 86400000).toISOString().slice(0, 10)
   return date?.startsWith(data.year + '-') ? date : ''
 })
-// Start after the opening. The calendar, moments and highlights share one cancellable replay.
-const reading = computed(() => props.visible && page.value > 0)
+// The contents on the cover needs the same final page order as the report.
+const reading = computed(() => props.visible && (page.value > 0 || contentsOpen.value))
 watch([report, reading], ([data, active], [previous], cleanup) => {
   if (previous !== data) annualAwards.value = undefined
   if (!active || !data || !pair.value || annualAwards.value) return
@@ -191,6 +200,7 @@ watch([report, reading], ([data, active], [previous], cleanup) => {
     .then(([result, collection]) => {
       if (controller.signal.aborted) return
       groupAwards = collection.groupAwards
+      readThrough.value = scenes.value[Math.max(page.value, outgoing.value)]
       annualAwards.value = result
     })
     .catch((error) => {
@@ -203,12 +213,12 @@ watch([report, reading], ([data, active], [previous], cleanup) => {
 })
 watch(page, () => {
   if (page.value === 0) {
+    readThrough.value = ''
     chosenWord.value = ''
     habitRevealed.value = false
   }
   const result = annualAwards.value
   if (!besidePoster.value && result?.members.length === 2 && (!result.incomplete || result.gaps)) revealCollection()
-  if (scenes.value[page.value] === 'peak') peakDetail.value = false
   focus.value = -1
 })
 function revealCollection() {
@@ -304,11 +314,18 @@ async function savePoster() {
       @keydown="onKey"
     >
       <section
-        v-for="(scene, index) in opening ? ['cover'] : scenes"
-        v-show="scene === 'cover' || page === index || outgoing === index"
+        v-for="(scene, index) in displayed"
+        v-show="scene === 'cover' || inView(index)"
         :key="scene"
-        :inert="page !== index"
-        :class="[displayScene(scene), { active: page === index, leaving: outgoing === index }]"
+        :inert="active !== scene"
+        :class="[
+          scene,
+          {
+            active: active === scene,
+            leaving: outgoing === index,
+            folded: scene === 'almanacA' || (scene === 'almanac' && !report.history?.terms),
+          },
+        ]"
         tabindex="-1"
       >
         <ReportOpening
@@ -354,28 +371,27 @@ async function savePoster() {
 
         <template v-else-if="scene === 'meeting'">
           <FirstDay
-            v-if="page === index || outgoing === index"
+            v-if="inView(index)"
             :report="report"
             :session-id="session.id"
             :right-speaker-id="rightSpeakerId"
             :folding="outgoing === index && scenes[page] === 'overview'"
           />
         </template>
-        <template v-else-if="['seasons', 'hush', 'talk'].includes(displayScene(scene))">
+        <template v-else-if="['seasons', 'hush', 'talk'].includes(scene)">
           <Journey
-            v-if="page === index || outgoing === index"
+            v-if="inView(index)"
             :report="report"
-            :scene="displayScene(scene)"
+            :scene="scene"
             :session-id="session.id"
             :right-speaker-id="rightSpeakerId"
-            :active="page === index"
-            @back-to-day="switchPeak(false)"
+            :active="active === scene"
             @select="focus = $event"
           />
         </template>
         <template v-else-if="scene === 'night' || scene === 'ticket' || scene === 'topics'">
           <MemoryScene
-            v-if="page === index || outgoing === index"
+            v-if="inView(index)"
             :report="report"
             :is-private="isPrivate"
             :greeting-award="greetingAward"
@@ -386,26 +402,19 @@ async function savePoster() {
         <div v-else-if="scene !== 'summary'" class="chapter-body">
           <template v-if="scene === 'achievements'">
             <AchievementCollection
-              v-if="page === index || outgoing === index"
+              v-if="inView(index)"
               :key="report.year"
               :session-id="session.id"
               :year="report.year"
               :annual-data="highlights"
             />
           </template>
-          <template
-            v-else-if="['stickers', 'quotes', 'sharedLink', 'shower', 'sync', 'newYear'].includes(scene) && moments"
-          >
-            <MomentPages
-              v-if="page === index || outgoing === index"
-              :scene="scene"
-              :report="report"
-              :moments="moments"
-            />
+          <template v-else-if="['stickers', 'shower', 'sync', 'newYear'].includes(scene) && moments">
+            <MomentPages v-if="inView(index)" :scene="scene" :report="report" :moments="moments" />
           </template>
-          <template v-else-if="['history', 'oldReply', 'almanac'].includes(scene) && report.history">
+          <template v-else-if="['history', 'oldReply', 'almanac', 'almanacA'].includes(scene) && report.history">
             <HistoryPages
-              v-if="page === index || outgoing === index"
+              v-if="inView(index)"
               :report="report"
               :history="report.history"
               :scene="scene"
@@ -416,22 +425,22 @@ async function savePoster() {
           </template>
           <template v-else-if="scene === 'habits' && report.habit">
             <SpeakingHabits
-              v-if="page === index || outgoing === index"
+              v-if="inView(index)"
               :habit="report.habit"
               :report="report"
               :session-id="session.id"
-              :active="page === index"
+              :active="active === scene"
               @reveal="habitRevealed = true"
             />
           </template>
           <template v-else-if="(scene === 'voices' && report.segments) || scene === 'replies'">
-            <ExchangePages v-if="page === index || outgoing === index" :report="report" :scene="scene" />
+            <ExchangePages v-if="inView(index)" :report="report" :scene="scene" />
           </template>
           <template v-else-if="['letters', 'media', 'emoji'].includes(scene)">
-            <ExpressionPages v-if="page === index || outgoing === index" :report="report" :scene="scene" />
+            <ExpressionPages v-if="inView(index)" :report="report" :scene="scene" />
           </template>
           <ReportChapters
-            v-else-if="page === index || outgoing === index"
+            v-else-if="inView(index)"
             v-model:chosen-word="chosenWord"
             :report="report"
             :session-id="session.id"
@@ -441,15 +450,10 @@ async function savePoster() {
             :compare-openings="compareOpenings"
             :calendar-award="calendarAward"
             :scene="scene"
-            @show-talk="switchPeak(true)"
           />
         </div>
         <template v-else>
-          <div
-            v-if="page === index || outgoing === index"
-            class="poster"
-            :class="{ receipt: isPrivate, short: besidePoster }"
-          >
+          <div v-if="inView(index)" class="poster" :class="{ receipt: isPrivate, short: besidePoster }">
             <div class="brand">
               <img :src="logo" alt="" />
               ChatLab
@@ -498,7 +502,7 @@ async function savePoster() {
             </div>
           </div>
           <AchievementCollection
-            v-if="(page === index || outgoing === index) && besidePoster"
+            v-if="inView(index) && besidePoster"
             compact
             :session-id="session.id"
             :year="report.year"
@@ -522,12 +526,25 @@ async function savePoster() {
             </div>
           </div>
         </template>
+        <button
+          v-if="!opening && active === scene"
+          class="contents-trigger"
+          type="button"
+          aria-haspopup="dialog"
+          :title="t('browser.report.contents')"
+          @click="contentsOpen = true"
+        >
+          <span>
+            <UIcon name="i-heroicons-list-bullet" class="size-4" />
+            {{ t('browser.report.contents') }}
+          </span>
+          <small v-if="page > 0">{{ page }} / {{ pendingAwards ? '…' : scenes.length - 1 }}</small>
+        </button>
         <nav v-if="index > 0 && index < scenes.length - 1">
           <button class="prev" type="button" :aria-label="t('common.back')" @click="goTo(index - 1)">
             <UIcon name="i-heroicons-chevron-up" class="size-4" />
           </button>
           <button type="button" class="next" @click="goTo(index + 1)">
-            <small>{{ index }} / {{ pendingAwards ? '…' : scenes.length - 1 }}</small>
             <span v-if="beforeMoments(index)">{{ t('common.loading') }}</span>
             <span v-else-if="scenes[index + 1] === 'words' && report.dictionary" class="truncate">
               {{ t('browser.report.vocabulary.sharedLink') }}
@@ -547,6 +564,9 @@ async function savePoster() {
             <span v-else-if="scenes[index + 1] === 'peak' && isPrivate && report.peakDays.length > 1" class="truncate">
               {{ t('browser.report.highlights.tiedLink') }}
             </span>
+            <span v-else-if="scene === 'almanacA' || scenes[index + 1] === 'almanacA'" class="truncate">
+              {{ sceneLabel(scenes[index + 1]) }}
+            </span>
             <span v-else class="truncate">{{ t('browser.report.links.' + scenes[index + 1]) }}</span>
             <UIcon name="i-heroicons-arrow-down" class="size-4 shrink-0" />
           </button>
@@ -554,7 +574,7 @@ async function savePoster() {
       </section>
       <StorySky
         v-if="!opening && (page > 0 || outgoing > 0)"
-        :scene="displayScene(scenes[page])"
+        :scene="active"
         :focus="focus"
         :duration="duration"
         :report="report"
@@ -574,6 +594,37 @@ async function savePoster() {
       </template>
       <p v-else>{{ t('browser.analysis.noData') }}</p>
     </div>
+    <UModal
+      v-if="report && !opening"
+      v-model:open="contentsOpen"
+      :title="report.year + ' · ' + t('browser.report.contents')"
+      :ui="{
+        header: 'min-h-12 px-5 py-3 sm:py-3',
+        body: 'min-h-0 overflow-y-auto overscroll-contain px-3 py-2 sm:px-3 sm:py-2',
+        overlay: 'z-50 light',
+        content: 'z-50 light scheme-only-light max-w-sm max-h-[80dvh] rounded-3xl text-[#201e23] bg-[#fffbf6]',
+        title: 'text-[#594d49] text-sm font-semibold',
+      }"
+    >
+      <template #body>
+        <div v-if="pendingAwards" class="pending py-6 text-sm" role="status">
+          <LoadingDots />
+          {{ t('browser.report.preparing') }}
+        </div>
+        <div v-else ref="contentsList" class="chapter-list">
+          <button
+            v-for="(name, i) in scenes.slice(1)"
+            :key="name"
+            type="button"
+            :aria-current="page === i + 1 ? 'page' : undefined"
+            @click="jumpTo(name)"
+          >
+            <span>{{ String(i + 1).padStart(2, '0') }}</span>
+            {{ sceneLabel(name) }}
+          </button>
+        </div>
+      </template>
+    </UModal>
   </div>
 </template>
 
@@ -612,6 +663,7 @@ async function savePoster() {
   color: var(--muted);
 }
 .story {
+  --index-width: 64px;
   --serif: 'Iowan Old Style', 'Songti SC', 'STSong', 'Noto Serif CJK SC', serif;
   --u: min(1cqw, 0.54cqh, 5px);
   --headline: clamp(20px, 6.65 * var(--u), 34px);
@@ -662,7 +714,7 @@ h2 {
   line-height: 1.35;
   text-wrap: balance;
 }
-.cover:not(.active, .leaving) {
+section:not(.active, .leaving) {
   visibility: hidden;
 }
 .cover:not(.active) {
@@ -861,21 +913,88 @@ p {
 small {
   font-size: 13px;
 }
+.contents-trigger,
 nav {
   position: absolute;
   bottom: calc(8px + env(safe-area-inset-bottom));
   display: flex;
   align-items: center;
-  max-width: min(96%, 460px);
-  gap: 4px;
   z-index: 1;
   font:
     600 14px/1.4 system-ui,
     sans-serif;
   transition: opacity 0.25s;
 }
+.contents-trigger {
+  left: max(2cqw, env(safe-area-inset-left));
+  width: var(--index-width);
+  min-height: 44px;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  border-radius: 12px;
+  color: inherit;
+  cursor: pointer;
+  font-size: 13px;
+}
+.contents-trigger span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.contents-trigger:hover {
+  background: color-mix(in srgb, currentColor 7%, transparent);
+}
+nav {
+  gap: 4px;
+  max-width: min(460px, 94cqw - var(--index-width));
+  left: calc(max(2cqw, env(safe-area-inset-left)) + var(--index-width));
+  right: calc(max(2cqw, env(safe-area-inset-right)) + var(--index-width));
+  width: fit-content;
+  margin-inline: auto;
+}
+.moving .contents-trigger,
 .moving nav {
   opacity: 0;
+}
+.chapter-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding-block: 4px;
+}
+.chapter-list button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 46px;
+  padding: 7px 10px;
+  border-radius: 12px;
+  text-align: left;
+  font-size: 14px;
+  line-height: 1.35;
+  font-weight: 580;
+  cursor: pointer;
+}
+.chapter-list button span {
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #896758;
+}
+.chapter-list button:hover {
+  background: #f3ebe4;
+}
+.chapter-list button[aria-current='page'] {
+  color: white;
+  background: #282535;
+}
+.chapter-list button[aria-current='page'] span {
+  color: #ffb89c;
+}
+.chapter-list button:focus-visible {
+  outline: 2px solid #bd4220;
+  outline-offset: -1px;
 }
 .moving section {
   pointer-events: none;
@@ -887,7 +1006,13 @@ nav {
   min-height: 44px;
   padding: 0 10px;
 }
+.next .truncate {
+  white-space: normal;
+  text-wrap: balance;
+  line-height: 1.25;
+}
 .prev {
+  flex: none;
   display: grid;
   place-items: center;
   width: 44px;
@@ -896,6 +1021,12 @@ nav {
   min-width: 0;
 }
 @container (width < 370px) {
+  .story {
+    --index-width: 56px;
+  }
+  .contents-trigger {
+    font-size: 12px;
+  }
   nav {
     font-size: 12px;
     gap: 0;
@@ -907,14 +1038,13 @@ nav {
     width: 36px;
   }
 }
-.next small {
+.contents-trigger small {
   font-size: 11px;
   letter-spacing: 0.07em;
   color: inherit;
   opacity: 0.72;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
-  margin-right: 3px;
 }
 section {
   z-index: 1;
@@ -939,7 +1069,6 @@ section:is(
   .ticket,
   .peak,
   .stickers,
-  .sharedLink,
   .history,
   .oldReply,
   .achievements,
@@ -959,8 +1088,7 @@ section:is(
   .letters,
   .media,
   .emoji,
-  .almanac,
-  .quotes,
+  .almanac:not(.folded),
   .sync,
   .shower
 ) {
@@ -968,7 +1096,7 @@ section:is(
   --accent: #4435c4;
   --muted: #494962;
 }
-section:is(.night, .hush, .rhythm, .talk, .topics, .newYear) {
+section:is(.night, .hush, .rhythm, .talk, .topics, .newYear, .folded) {
   --accent: #ffda83;
   --muted: #d7d9fb;
 }
@@ -984,6 +1112,10 @@ section:is(.meeting, .seasons, .talk, .hush, .topics, .night, .ticket) {
   align-items: safe center;
   overflow: auto;
   scrollbar-width: none;
+}
+.folded .chapter-body {
+  inset: 0;
+  padding: 0;
 }
 .achievements :deep(.highlights) {
   --paper: #fffdf5;
@@ -1267,20 +1399,33 @@ dd {
 @container (height < 740px) and (width < 520px) {
   .summary:has(.receipt) .actions {
     flex-direction: row;
-    gap: 1em;
+    align-self: stretch;
+    justify-content: center;
+    padding-left: var(--index-width);
+    gap: 0.7em;
     font-size: 13px;
     margin-top: 0.4em;
   }
+  .summary:has(.receipt) .contents-trigger {
+    position: static;
+    align-self: flex-start;
+    flex: none;
+    margin-top: -44px;
+  }
   .summary:has(.receipt) .primary {
     min-width: 0;
-    padding-inline: 1em;
+    gap: 4px;
+    padding-inline: 0.6em;
+    white-space: nowrap;
   }
   .summary:has(.receipt) .replay-actions {
-    gap: 1em;
+    gap: 0.6em;
   }
   .summary:has(.receipt) .replay {
-    font-size: 13px;
-    gap: 0.28em;
+    flex-direction: column;
+    font-size: 12px;
+    gap: 2px;
+    white-space: nowrap;
   }
 }
 @container (height < 610px) {
@@ -1465,14 +1610,14 @@ dd {
     padding-top: 0.6em;
   }
 }
-@container (height < 500px) and (width >= 690px) {
+@container (height < 500px) and (width >= 520px) {
   .summary {
     flex-direction: row;
     align-items: safe center;
     gap: 3cqw;
   }
   .poster {
-    width: min(63cqw, 510px);
+    width: min(63cqw, 510px, 100% - 164px);
   }
   .summary .primary {
     min-width: 0;
@@ -1480,6 +1625,15 @@ dd {
   }
   .replay-actions {
     gap: 8px;
+  }
+}
+@container (height < 410px) and (width >= 520px) {
+  .summary,
+  .summary:has(.receipt) {
+    padding-left: calc(2cqw + var(--index-width));
+  }
+  .summary .poster {
+    max-width: 100%;
   }
 }
 @container (width < 360px) {

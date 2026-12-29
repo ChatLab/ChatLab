@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref } from 'vue'
+import { defineAsyncComponent, ref } from 'vue'
 import dayjs from 'dayjs'
 import { useI18n } from 'vue-i18n'
 import type { AnnualReport } from '../useAnnualReport'
 import Excerpt from './Excerpt.vue'
+import FoldedCalendar from './FoldedCalendar.vue'
 
 const AchievementMedal = defineAsyncComponent(() => import('../../achievements/AchievementMedal.vue'))
 const props = defineProps<{
@@ -35,28 +36,19 @@ function detail(index: number) {
   )
 }
 const scale = Math.max(...years.map((y) => y.activeDays))
-const light = new Map(history.dates.map((date) => [date.slice(5), Number(date.slice(0, 4))]))
-const leap = light.get('02-29')
-light.delete('02-29')
-const count = computed(() => Array.from(light.values()).filter((y) => y <= selected.value).length)
-const months =
-  props.scene === 'almanac' && !terms
-    ? Array.from({ length: 12 }, (_, i) => {
-        const name = String(i + 1).padStart(2, '0')
-        return {
-          name,
-          days: Array.from({ length: new Date(2023, i + 1, 0).getDate() }, (_, j) =>
-            light.get(name + '-' + String(j + 1).padStart(2, '0'))
-          ),
-        }
-      })
-    : []
 const lastTerm = terms?.reduce((last, date, i) => (date > terms[last] ? i : last), 0) ?? 0
 const termNames = terms ? (tm('browser.report.history.termNames') as string[]).map((name) => rt(name)) : []
 </script>
 
 <template>
-  <div class="retrospect">
+  <FoldedCalendar
+    v-if="(scene === 'almanac' || scene === 'almanacA') && !terms"
+    :history="history"
+    :year="year"
+    :language="language"
+    :rise="scene === 'almanacA'"
+  />
+  <div v-else class="retrospect">
     <template v-if="scene === 'history'">
       <header>
         <div class="chapter-label">{{ first }} – {{ year }} · {{ t('browser.report.history.title') }}</div>
@@ -166,52 +158,6 @@ const termNames = terms ? (tm('browser.report.history.termNames') as string[]).m
         </div>
       </div>
       <p class="chapter-detail">{{ t('browser.report.history.termNote') }}</p>
-    </template>
-
-    <template v-else>
-      <header>
-        <div class="chapter-label">{{ first }} – {{ year }} · {{ t('browser.report.history.calendar') }}</div>
-        <h2 class="chapter-title" aria-live="polite">
-          <i18n-t keypath="browser.report.history.lit" scope="global" :plural="count">
-            <template #count>
-              <strong>{{ count }}</strong>
-            </template>
-          </i18n-t>
-        </h2>
-      </header>
-      <div class="graphic fold">
-        <div class="sheet" aria-hidden="true">
-          <div v-for="month in months" :key="month.name">
-            <b>{{ month.name }}</b>
-            <i v-for="(y, i) in month.days" :key="i" :class="{ lit: y && y <= selected, fresh: y === selected }" />
-          </div>
-        </div>
-        <div class="step">
-          <button
-            type="button"
-            :disabled="selected === first"
-            :aria-label="t('browser.report.history.through', { year: selected - 1 })"
-            @click="selected--"
-          >
-            <UIcon name="i-heroicons-chevron-left" />
-          </button>
-          <b>{{ t('browser.report.history.through', { year: selected }) }}</b>
-          <button
-            type="button"
-            :disabled="selected === year"
-            :aria-label="t('browser.report.history.through', { year: selected + 1 })"
-            @click="selected++"
-          >
-            <UIcon name="i-heroicons-chevron-right" />
-          </button>
-        </div>
-      </div>
-      <p class="chapter-detail">
-        {{ t('browser.report.history.rule') }}
-        <span v-if="leap && leap <= selected" class="leap" :class="{ fresh: leap === selected }">
-          {{ t('browser.report.history.leap') }}
-        </span>
-      </p>
     </template>
   </div>
 </template>
@@ -409,70 +355,6 @@ button {
   font-weight: 720;
   white-space: nowrap;
 }
-.sheet {
-  display: grid;
-  gap: min(1.1cqh, 0.56em);
-}
-.sheet > div {
-  display: grid;
-  grid-template-columns: 2em repeat(31, minmax(0, 1fr));
-  align-items: center;
-}
-.sheet b {
-  font-size: 0.86em;
-  font-weight: 600;
-  color: var(--muted);
-}
-.sheet i {
-  width: 69%;
-  aspect-ratio: 1;
-  border-radius: 50%;
-  background: #45357526;
-  justify-self: center;
-}
-.sheet .lit {
-  background: #594bcb;
-}
-.sheet .fresh {
-  width: 84%;
-  border-radius: 50% 50% 50% 1px;
-  background: #dc401d;
-}
-.leap {
-  display: block;
-  margin-top: 0.25em;
-}
-.leap::before {
-  content: '';
-  display: inline-block;
-  width: 0.54em;
-  height: 0.54em;
-  margin-right: 0.5em;
-  border-radius: 50%;
-  background: var(--accent);
-}
-.leap.fresh::before {
-  border-bottom-left-radius: 1px;
-  background: #dc401d;
-}
-.step {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-top: 2.4cqh;
-}
-.step button {
-  display: grid;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  font-size: 1.25em;
-  color: var(--accent);
-}
-.step button:disabled {
-  opacity: 0.28;
-  cursor: auto;
-}
 .terms {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -506,14 +388,8 @@ button {
   .graphic:not(.columns) {
     padding-block: 1cqh;
   }
-  .sheet {
-    gap: 0.22em;
-  }
   .terms {
     gap: 0.5em 0.3em;
-  }
-  .step {
-    margin-top: 0.4em;
   }
   .connection {
     margin-block: 0;
@@ -539,12 +415,6 @@ button {
   .connection {
     --distance: 6cqh;
   }
-  .sheet {
-    gap: 0.55cqh;
-  }
-  .sheet b {
-    line-height: 1;
-  }
   .retrospect:has(.terms) {
     grid-template-columns: 36% 60%;
     column-gap: 4%;
@@ -560,9 +430,6 @@ button {
   .terms > div {
     gap: 0;
   }
-  .step {
-    margin-top: 0;
-  }
 }
 @media (prefers-reduced-motion: no-preference) {
   .graphic {
@@ -570,12 +437,6 @@ button {
   }
   .columns span {
     animation: grow 0.54s calc(0.62s + 0.5 * var(--delay)) ease-out backwards;
-  }
-  .sheet .lit {
-    animation: appear 0.42s 0.66s ease-out backwards;
-  }
-  .sheet .fresh {
-    animation-delay: 0.93s;
   }
   .connection::before {
     animation: grow 0.6s 0.88s ease-out backwards;

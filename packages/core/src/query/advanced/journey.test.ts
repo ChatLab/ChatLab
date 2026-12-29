@@ -112,6 +112,7 @@ describe('private chat journey analysis', () => {
       send(p, 2024, 3, 1)
       send(p, 2026, 8, 9)
     }
+    send(1, 2024, 3, 1)
     const result = report(2024)
     assert.deepEqual(result.years, getJourneyStats(db, { endTs: local(2024, 12, 31) }).years)
     assert.deepEqual(
@@ -120,7 +121,15 @@ describe('private chat journey analysis', () => {
     )
     assert.equal(result.range?.activeDays, 5)
     assert.deepEqual(result.history?.dates, ['2021-03-01', '2024-02-29'])
+    assert.deepEqual(result.history?.calendarDays, [
+      { date: '2019-04-01', messageCount: 1 },
+      { date: '2021-03-01', messageCount: 2 },
+      { date: '2021-04-01', messageCount: 1 },
+      { date: '2024-02-29', messageCount: 2 },
+      { date: '2024-03-01', messageCount: 3 },
+    ])
     assert.deepEqual(report(2021).history?.dates, [])
+    assert.deepEqual(report(2021).history?.calendarDays, [])
     // A third speaker makes a two-person calendar ambiguous, even on a shared day.
     raw.exec("INSERT INTO member (id,platform_id,account_name) VALUES (3,'carol','Carol')")
     insertMessage(raw, ++id, 3, local(2024, 2, 29), 'third speaker')

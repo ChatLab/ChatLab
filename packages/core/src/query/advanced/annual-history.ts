@@ -101,6 +101,7 @@ export function queryAnnualHistory(db: DatabaseAdapter, end: number, gaps: boole
   const reply = pair ? previousReply(db, new Date(year, 0, 1).getTime() / 1000, end) : undefined
   const fold = !reply && pair && dualYears.size > 1 && dualYears.has(year)
   const completed = Array.from(terms.entries()).at(-1)
+  const showTerms = fold && supported && terms.size === 24 && completed?.[1].startsWith(year + '-')
   // A later record may establish the end boundary, but never contributes to the counts.
   const covered =
     !gaps &&
@@ -113,10 +114,9 @@ export function queryAnnualHistory(db: DatabaseAdapter, end: number, gaps: boole
     history: {
       reply,
       dates: fold ? Array.from(dates.values()) : [],
-      terms:
-        fold && supported && terms.size === 24 && completed?.[1].startsWith(year + '-')
-          ? Array.from({ length: 24 }, (_, i) => terms.get(i)!)
-          : undefined,
+      // Keep each year's actual daily volume separate from the first mutual dates.
+      calendarDays: fold && !showTerms ? days.map(({ date, messageCount }) => ({ date, messageCount })) : [],
+      terms: showTerms ? Array.from({ length: 24 }, (_, i) => terms.get(i)!) : undefined,
       verifyThousand: pair && !gaps && mutualDays >= 1000,
       covered: pair && covered,
     },

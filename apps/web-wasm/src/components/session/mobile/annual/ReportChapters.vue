@@ -8,7 +8,6 @@ import type { AnnualReport } from '../useAnnualReport'
 
 const EChartWordcloud = defineAsyncComponent(() => import('@/components/charts/EChartWordcloud.vue'))
 const AchievementMedal = defineAsyncComponent(() => import('../../achievements/AchievementMedal.vue'))
-const emit = defineEmits<{ showTalk: [] }>()
 const chosenWord = defineModel<string>('chosenWord', { required: true })
 const props = defineProps<{
   scene: string
@@ -100,14 +99,6 @@ function returnToShared(event: MouseEvent) {
 }
 const date = dayjs(report.peakDay.date)
 const peakDate = date.toDate().toLocaleDateString(report.language, { month: 'long', day: 'numeric' })
-const talkRange = computed(() => {
-  if (!report.conversation) return ''
-  const { startTs, endTs } = report.conversation
-  const from = dayjs.unix(startTs),
-    to = dayjs.unix(endTs)
-  const label = (d: dayjs.Dayjs) => (d.isSame(date, 'day') ? '' : stamp(d) + ' ') + d.format('HH:mm')
-  return label(from) + ' – ' + label(to)
-})
 const leadingShare = computed(() => Math.round((report.speakers[0].messageCount / report.peakDay.messageCount) * 100))
 </script>
 <template>
@@ -374,18 +365,11 @@ const leadingShare = computed(() => Math.round((report.speakers[0].messageCount 
                 count: format(report.peakDay.messageCount),
               })
         }}
-        <small v-if="peakStats && !report.mergeTalk">{{ peakStats }}</small>
+        <small v-if="peakStats">{{ peakStats }}</small>
         <small v-if="!isPrivate && report.peakDays.length > 1">
           {{ t('browser.report.tiedDays', { days: report.peakDays.length }) }}
         </small>
       </p>
-      <button v-if="report.mergeTalk" type="button" class="to-talk" @click="emit('showTalk')">
-        <span>
-          {{ t('browser.report.longestTalk') }}
-          <time>{{ talkRange }}</time>
-        </span>
-        <UIcon name="i-heroicons-chevron-right" class="shrink-0" />
-      </button>
       <div v-if="report.peakTopics.length" class="day-words">
         <small>{{ t('browser.report.highlights.periods') }}</small>
         <ol>
@@ -932,20 +916,6 @@ button {
   margin: auto 0 2.4cqh;
   padding-top: 1.2cqh;
 }
-.to-talk {
-  color: #a63314;
-  font-weight: 650;
-  font-size: var(--note);
-  display: flex;
-  text-align: left;
-  align-items: center;
-  gap: 0.4em;
-  min-height: 44px;
-}
-.to-talk time {
-  display: inline-block;
-  font-variant-numeric: tabular-nums;
-}
 .day-words {
   margin: auto 0 2.4cqh;
   padding-block: 1cqh;
@@ -1269,8 +1239,7 @@ button {
   .scopes + .dial i {
     transition: height 0.32s ease-out;
   }
-  [data-page='peak']:has(.day-words, .to-talk) > p,
-  .to-talk,
+  [data-page='peak']:has(.day-words) > p,
   .day-words > small {
     animation: appear 0.55s 0.58s ease-out backwards;
   }

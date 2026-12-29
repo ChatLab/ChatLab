@@ -184,8 +184,6 @@ async function readYear(
   const peakMonth = months.reduce((best, m) => (m.count > best.count ? m : best))
   const week = isPrivate ? busiestWeek(months.map((m) => m.daily)) : undefined
   const showMonth = !isPrivate || Math.max(...peakMonth.daily) * 2 <= peakMonth.count
-  const talk = facts?.conversation
-  const mergeTalk = !!talk && talk.endTs - talk.startTs >= 60 && (facts?.peakOverlap ?? 0) * 2 > peakDay.messageCount
   const voices = members.map(({ memberId, platformId, name, messageCount }) => ({
     memberId,
     platformId,
@@ -263,8 +261,7 @@ async function readYear(
     mutualMornings: facts?.mutualMornings ?? [],
     bothGreetings: facts?.bothGreetings,
     nightReply: facts?.nightReply,
-    conversation: talk,
-    mergeTalk,
+    conversation: facts?.conversation,
     peakTopics: facts?.peakTopics ?? [],
     firstDayCount: days[0].messageCount,
     lateDays: facts?.lateDays ?? [],

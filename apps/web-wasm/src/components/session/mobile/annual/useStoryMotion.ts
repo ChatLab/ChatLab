@@ -2,7 +2,7 @@ import { nextTick, onBeforeUnmount, ref, type Ref } from 'vue'
 
 export function useStoryMotion(
   scenes: Ref<string[]>,
-  opening: Ref<boolean>,
+  paused: Ref<boolean>,
   motion: Ref<string>,
   onForward: () => void | Promise<void>
 ) {
@@ -31,12 +31,12 @@ export function useStoryMotion(
   async function goTo(index: number) {
     const root = story.value
     const old = page.value
-    if (!root || opening.value || outgoing.value !== -1 || !scenes.value[index] || old === index) return
+    if (!root || paused.value || outgoing.value !== -1 || !scenes.value[index] || old === index) return
     const forward = index > old
     const pending = forward && onForward()
     if (pending) {
       await pending
-      if (root !== story.value || page.value !== old || outgoing.value !== -1 || opening.value) return
+      if (root !== story.value || page.value !== old || outgoing.value !== -1 || paused.value) return
     }
     const chapterTurn = Math.min(old, index) > 1
     duration.value = motion.value === 'reduce' ? 0 : chapterTurn ? 1050 : 1250
@@ -138,7 +138,7 @@ export function useStoryMotion(
     const box = scrollBox(e)
     const p = e.touches[0]
     touch =
-      e.touches.length === 1 && outgoing.value === -1 && !opening.value
+      e.touches.length === 1 && outgoing.value === -1 && !paused.value
         ? { x: p.clientX, y: p.clientY, scroll: box ?? undefined, top: box?.scrollTop ?? 0 }
         : undefined
   }

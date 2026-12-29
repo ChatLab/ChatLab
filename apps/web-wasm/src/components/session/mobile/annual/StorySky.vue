@@ -10,6 +10,7 @@ const props = defineProps<{ scene: string; focus: number; duration: number; repo
 const motion = usePreferredReducedMotion()
 const { t } = useI18n()
 const color = computed(() => {
+  if ((props.scene === 'almanac' || props.scene === 'almanacA') && !props.report.history?.terms) return 'folded'
   if (props.scene === 'seasons') return 'season' + Math.max(0, props.focus)
   if (
     props.scene === 'night' &&
@@ -114,7 +115,7 @@ onBeforeUnmount(() => {
 </script>
 <template>
   <div class="sky" :class="{ quiet: artwork === 'scatter' }" aria-hidden="true">
-    <Transition name="fade">
+    <Transition name="fade" :css="duration > 0">
       <div :key="color" class="wash" :class="color" />
     </Transition>
     <canvas ref="flat" />
@@ -151,10 +152,6 @@ canvas {
 }
 .fade-leave-to {
   opacity: 0;
-}
-.sky:has(.peak):has(.talk) .fade-leave-active {
-  opacity: 0;
-  transition: none;
 }
 canvas {
   z-index: 2;
@@ -281,16 +278,6 @@ canvas {
     radial-gradient(ellipse 90% 54% at 95% 70%, #ffc9a1, transparent),
     linear-gradient(155deg, #fff0d9, #fffdf1 46%, #e1d7ff);
 }
-.quotes {
-  background:
-    radial-gradient(ellipse 95% 50% at 12% 72%, #d6d9ff, transparent),
-    linear-gradient(150deg, #eee9ff, #fffaf0 60%, #ffe1c6);
-}
-.sharedLink {
-  background:
-    radial-gradient(ellipse 100% 45% at 90% 60%, #ffdab6, transparent),
-    linear-gradient(150deg, #ffebd2, #fff9ee 46%, #eae4ff);
-}
 .shower {
   background:
     radial-gradient(ellipse 85% 50% at 100% 80%, #ffdab1, transparent),
@@ -310,6 +297,12 @@ canvas {
   background:
     radial-gradient(ellipse 92% 58% at 10% 92%, #ffc6a1, transparent),
     linear-gradient(145deg, #fff2d9, #fff9ee 56%, #e6deff);
+}
+.folded {
+  background:
+    radial-gradient(ellipse 74% 52% at 103% 18%, #257571, transparent 90%),
+    radial-gradient(ellipse 68% 59% at 99% 70%, #185d59, transparent 91%),
+    linear-gradient(172deg, #001e21, #032a2d 42%, #00191c 82%);
 }
 .almanac,
 .oldReply {
