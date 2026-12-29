@@ -326,7 +326,13 @@
     },
     "receipt": {
       "legend": "有消息的月份各有一个气泡，越大聊得越多。",
-      "stamp": "{date}，今年的消息满 {count} 条了"
+      "stamp": "{date}，今年的消息满 {count} 条了",
+      "close": "原来，一年是这样聊过去的。",
+      "keep": "给这一年，留个纪念。",
+      "chars": "字",
+      "images": "张图片",
+      "daily": "条/日",
+      "active": "天"
     },
     "badges": {
       "title": "这一年，还解锁了这些",

@@ -870,8 +870,14 @@
       "clockRange": "{span}時"
     },
     "receipt": {
-      "legend": "記録のある月ごとに、件数が多いほど大きな吹き出し。",
-      "stamp": "{date}、今年のメッセージが {count} 件に"
+      "legend": "吹き出しの大きさは、その月の件数。",
+      "stamp": "{date}、今年のメッセージが {count} 件に",
+      "close": "こうして、話しながら一年が過ぎた。",
+      "keep": "この一年の、記念に。",
+      "chars": "文字",
+      "images": "枚の画像",
+      "daily": "件 / 日",
+      "active": "日"
     },
     "badges": {
       "title": "この年に獲得したバッジ",

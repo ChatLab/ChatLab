@@ -498,6 +498,11 @@ canvas {
   background:
     radial-gradient(ellipse at 9% 4%, #ffc683, transparent 55%), linear-gradient(156deg, #ffecb5, #fff1df 62%, #e4e0ff);
 }
+.private .summary {
+  background:
+    radial-gradient(ellipse 90% 60% at 0 0, #b9e3dc, transparent),
+    radial-gradient(ellipse 80% 54% at 105% 104%, #ffb78282, transparent), #fff1d9;
+}
 .summary {
   background:
     radial-gradient(ellipse 88% 60% at 105% 11%, #c7c4ff, transparent),

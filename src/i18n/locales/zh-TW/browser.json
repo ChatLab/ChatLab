@@ -326,7 +326,13 @@
     },
     "receipt": {
       "legend": "有訊息的月份各有一個氣泡，越大聊得越多。",
-      "stamp": "{date}，今年的訊息滿 {count} 則了"
+      "stamp": "{date}，今年的訊息滿 {count} 則了",
+      "close": "原來，一年是這樣聊過去的。",
+      "keep": "給這一年，留個紀念。",
+      "chars": "字",
+      "images": "張圖片",
+      "daily": "則/日",
+      "active": "天"
     },
     "badges": {
       "title": "這一年，還解鎖了這些",

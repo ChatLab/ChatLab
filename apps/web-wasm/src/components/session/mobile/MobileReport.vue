@@ -27,6 +27,7 @@ import WordPrint from './annual/WordPrint.vue'
 import TopicTides from './annual/TopicTides.vue'
 import MemoryScene from './annual/MemoryScene.vue'
 import FirstDay from './annual/FirstDay.vue'
+import AnnualPoster from './annual/AnnualPoster.vue'
 import Journey from './annual/Journey.vue'
 import StorySky from './annual/StorySky.vue'
 import { storyPlan } from './annual/storyPlan'
@@ -274,7 +275,7 @@ const summary = computed<[string, number][]>(() => {
       ? [t('analysis.overview.statCards.imageMessages'), data.images]
       : [t('analysis.overview.identity.dailyAvgMessages'), Math.round(data.total / data.activeDays)],
   ]
-  return isPrivate.value ? [days, ...details, total] : [days, total, ...details]
+  return [days, total, ...details]
 })
 
 function replay() {
@@ -485,13 +486,27 @@ async function savePoster() {
           />
         </div>
         <template v-else>
-          <div v-if="inView(index)" class="poster" :class="{ receipt: isPrivate, short: besidePoster }">
+          <AnnualPoster
+            v-if="isPrivate && inView(index)"
+            :report="report"
+            :name="session.name"
+            :dates="dates"
+            :title="title"
+            :peak="
+              t('browser.analysis.busiestHour', {
+                start: hour(report.peakHour.hour),
+                end: hour(report.peakHour.hour + 1),
+              })
+            "
+            :class="{ short: besidePoster }"
+          />
+          <div v-else-if="inView(index)" class="poster">
             <div class="brand">
               <img :src="logo" alt="" />
               ChatLab
               <span>{{ report.year }} · {{ t('browser.report.cover') }}</span>
             </div>
-            <h2 :class="isPrivate ? 'truncate' : 'line-clamp-2'">{{ session.name }}</h2>
+            <h2 class="line-clamp-2">{{ session.name }}</h2>
             <p>{{ dates }}</p>
             <svg class="artwork" viewBox="-25 -20 450 260" aria-hidden="true">
               <g v-for="item in posterMonths" :key="item.month" :transform="item.pose">
@@ -504,23 +519,13 @@ async function savePoster() {
                 <ellipse v-for="x in [-19, 19]" :key="x" :cx="x" rx="9" ry="14" fill="#fff9ed" />
               </g>
             </svg>
-            <small>{{ t(isPrivate ? 'browser.report.receipt.legend' : 'browser.report.monthBubbles') }}</small>
+            <small>{{ t('browser.report.monthBubbles') }}</small>
             <dl>
               <div v-for="[label, value] in summary" :key="label">
                 <dt>{{ label }}</dt>
                 <dd>{{ format(value) }}</dd>
               </div>
             </dl>
-            <p v-if="report.tenThousand" class="stamp">
-              {{
-                t('browser.report.receipt.stamp', {
-                  date: dayjs(report.tenThousand)
-                    .toDate()
-                    .toLocaleDateString(report.language, { month: 'short', day: 'numeric' }),
-                  count: format(10000),
-                })
-              }}
-            </p>
             <div class="signature">
               <b v-if="report.voices.length > 1">{{ title }}</b>
               <small>
@@ -1263,9 +1268,6 @@ section.history .chapter-body {
   letter-spacing: -0.04em;
   text-wrap: pretty;
 }
-.receipt h2 {
-  white-space: nowrap;
-}
 .poster p,
 .poster small {
   color: #544e52;
@@ -1303,7 +1305,7 @@ dd {
     sans-serif;
   letter-spacing: -0.045em;
 }
-.poster:not(.receipt) dl div:nth-child(-n + 2) dd {
+.poster dl div:nth-child(-n + 2) dd {
   color: var(--red);
 }
 .signature b {
@@ -1311,69 +1313,12 @@ dd {
   color: #493acd;
   font-weight: 750;
 }
-.receipt {
-  border-radius: 14px 14px 5px 5px;
-  font-variant-numeric: tabular-nums;
-  background: radial-gradient(ellipse 87% 33% at 91% 9%, #e6e4ff, transparent), #fffaf1;
+.summary.private {
+  color: #081d3e;
 }
-.receipt .brand {
-  white-space: nowrap;
-}
-.receipt dl {
-  display: flex;
-  flex-direction: column;
-  border-block: 1.5px dashed #544e5259;
-  gap: 0.3em;
-  padding-block: 0.8em;
-}
-.receipt dl div {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0.5em;
-}
-.receipt dt {
-  font-size: 1em;
-}
-.receipt dl dd {
-  white-space: nowrap;
-  font-size: 1.15em;
-  letter-spacing: -0.025em;
-  font-weight: 680;
-  color: #211f29;
-}
-.receipt dl div:last-child {
-  margin-top: 0.15em;
-  font-weight: 750;
-}
-.receipt dl div:last-child dd {
-  font-size: 2.18em;
-  color: #c73319;
-  font-weight: 830;
-  line-height: 1.07;
-}
-.receipt p.stamp {
-  width: fit-content;
-  max-width: 100%;
-  color: #bb321d;
-  border: 2px solid;
-  padding: 0.32em 0.72em;
-  border-radius: 0.35em;
-  margin: 0 auto 1em;
-  grid-column: 1/-1;
-  text-align: center;
-  font-weight: 730;
-  transform: rotate(-2deg);
-}
-.receipt.short .artwork {
-  height: min(10cqh, 31cqw);
-}
-.receipt.short dl {
-  margin-block: 0.55em;
-  padding-block: 0.5em;
-}
-.receipt.short {
-  padding-block: 0.9em;
+.summary.private .primary {
+  background: #071b3e;
+  color: #fff6e6;
 }
 .summary .actions {
   margin-top: 2.5cqh;
@@ -1397,28 +1342,7 @@ dd {
   font-size: 14px;
   cursor: pointer;
 }
-@container (height < 900px) {
-  .receipt:not(.short) .artwork {
-    height: min(18cqh, 40cqw);
-  }
-  .receipt h2 {
-    margin-top: 0.48em;
-  }
-}
 @container (height < 740px) {
-  .receipt h2 {
-    font-size: 1.5em;
-  }
-  .receipt dl {
-    padding-block: 0.4em;
-    gap: 0.15em;
-  }
-  .receipt p.stamp {
-    margin-bottom: 0.6em;
-  }
-  .receipt.short .artwork {
-    height: 9cqh;
-  }
   .poster {
     padding: 14px 18px;
   }
@@ -1485,15 +1409,6 @@ dd {
   }
 }
 @container (height < 610px) {
-  .receipt .signature {
-    font-size: 0.94em;
-  }
-  .receipt:not(.short) .artwork {
-    height: 14cqh;
-  }
-  .receipt .signature small {
-    line-height: 1.2;
-  }
   .summary:has(.short) {
     padding-block: calc(var(--top) - 6px) calc(env(safe-area-inset-bottom) + 3px);
   }
@@ -1512,18 +1427,6 @@ dd {
   .summary :deep(.compact .fact span) {
     max-width: 4em;
   }
-  .receipt.short h2 {
-    margin-top: 0.2em;
-  }
-  .receipt.short {
-    padding-block: 9px;
-  }
-  .receipt.short .artwork {
-    height: 7cqh;
-  }
-  .receipt.short dl {
-    margin-block: 0.35em;
-  }
   .poster {
     padding: 12px 16px;
   }
@@ -1539,49 +1442,19 @@ dd {
   }
 }
 @container (height < 540px) and (width >= 520px) {
-  .receipt dl {
-    justify-content: center;
-    gap: 0.3em;
-  }
-  .receipt dt {
-    font-size: 0.92em;
-    line-height: 1.2;
-  }
-  .receipt dl div {
-    gap: 0.25em;
-  }
-  .receipt dl div:last-child dt {
-    font-size: 0.9em;
-  }
-  .receipt dl div:last-child dd {
-    font-size: 1.65em;
-  }
-  .receipt.short .artwork {
-    height: 14cqh;
-  }
-  .receipt p.stamp {
-    margin-top: 0.45em;
-    margin-bottom: 0;
-    padding-block: 0.18em;
-    transform: rotate(-1deg);
-  }
   .summary:has(.receipt) {
     display: grid;
     grid-template-columns: minmax(0, 510px) minmax(150px, 31cqw);
+    grid-template-rows: minmax(0, 1fr) auto;
     column-gap: 2cqw;
     padding: calc(var(--top) - 5px) 3cqw calc(env(safe-area-inset-bottom) + 4px);
     align-content: safe center;
   }
-  .summary .poster.receipt {
+  .summary .receipt {
     grid-row: 1/3;
     width: 100%;
-    padding: 0.65em 0.9em;
-  }
-  .summary .receipt .artwork {
-    height: 14cqh;
-  }
-  .summary .receipt .signature {
-    padding-top: 0.35em;
+    height: 100%;
+    min-height: 0;
   }
   .summary:has(.receipt:not(.short)) .actions {
     grid-row: 1/3;
@@ -1708,18 +1581,6 @@ dd {
   }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .receipt .stamp {
-    animation: stamp 0.42s 1.14s ease-out backwards;
-  }
-  @keyframes stamp {
-    from {
-      opacity: 0;
-      scale: 1.24;
-    }
-    75% {
-      scale: 0.96;
-    }
-  }
   .joined .primary::before {
     animation: button-glint ease-in-out var(--trail-cycle);
     animation-play-state: var(--drift-state, running);

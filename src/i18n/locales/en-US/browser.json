@@ -871,7 +871,13 @@
     },
     "receipt": {
       "legend": "Bigger bubbles mean busier months.",
-      "stamp": "{date} · {count} messages this year"
+      "stamp": "{date} · {count} messages this year",
+      "close": "So this is how our year flew by.",
+      "keep": "A little keepsake from this year.",
+      "chars": "character | characters",
+      "images": "photo | photos",
+      "daily": "per active day",
+      "active": "day | days"
     },
     "badges": {
       "title": "More badges from this year",
