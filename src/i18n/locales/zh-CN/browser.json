@@ -453,7 +453,12 @@
       "firstMorning": "{date}，这个月第一次互道早安。",
       "morningRule": "一个点，代表同一天两个人都说过早安。",
       "eveningRule": "一颗星代表一晚，从正午算到次日正午。",
-      "both": "{date}，我们既互道了早安，也互道了晚安。"
+      "both": "{date}，我们既互道了早安，也互道了晚安。",
+      "bothStart": "有时是你，\n有时是我。",
+      "inYear": "这一年，{count} 段聊天",
+      "noTextFirst": "未分出先后或没有文字 {count} 天",
+      "dailyFirst": "每天第一条文字 · 天",
+      "messageTotal": "全部消息 · 条"
     },
     "expression": {
       "letters": "那些长消息",

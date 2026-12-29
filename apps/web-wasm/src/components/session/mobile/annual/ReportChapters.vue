@@ -15,7 +15,6 @@ const props = defineProps<{
   sessionId: string
   name: string
   isPrivate: boolean
-  compareOpenings: boolean
   calendarAward: boolean
   rightSpeakerId?: string
 }>()
@@ -230,26 +229,8 @@ const leadingShare = computed(() => Math.round((report.speakers[0].messageCount 
     </template>
     <template v-else-if="scene === 'voices'">
       <div class="chapter-label">{{ report.year }} · {{ t('browser.report.voices') }}</div>
-      <h2 class="chapter-title">{{ t(compareOpenings ? 'browser.report.opener' : 'browser.report.talkers') }}</h2>
-      <div v-if="compareOpenings" class="duet">
-        <div
-          v-for="voice in report.voices"
-          :key="voice.memberId"
-          :class="{ mine: voice.platformId === rightSpeakerId }"
-        >
-          <div class="share-line" aria-hidden="true">
-            <i :style="{ height: (voice.openings / report.activeDays) * 100 + '%' }" />
-          </div>
-          <span class="truncate">{{ voice.name }}</span>
-          <i18n-t keypath="browser.report.days" scope="global" :plural="voice.openings">
-            <template #days>
-              <b>{{ voice.openings }}</b>
-            </template>
-          </i18n-t>
-          <small>{{ messages(voice.messageCount) }}</small>
-        </div>
-      </div>
-      <div v-else class="ladder">
+      <h2 class="chapter-title">{{ t('browser.report.talkers') }}</h2>
+      <div class="ladder">
         <div v-for="(v, i) in report.voices.slice(0, 5)" :key="v.memberId" :style="{ '--rank': i }">
           <b>0{{ report.voices.findIndex((item) => item.messageCount === v.messageCount) + 1 }}</b>
           <span class="truncate">{{ v.name }}</span>
@@ -258,11 +239,7 @@ const leadingShare = computed(() => Math.round((report.speakers[0].messageCount 
         </div>
       </div>
       <p class="chapter-detail">
-        {{
-          compareOpenings
-            ? t('browser.report.openerRule')
-            : t('browser.report.participants', { count: format(report.memberCount) }, report.memberCount)
-        }}
+        {{ t('browser.report.participants', { count: format(report.memberCount) }, report.memberCount) }}
       </p>
     </template>
     <template v-else-if="scene === 'words' || scene === 'wordTrail'">
@@ -675,84 +652,6 @@ button {
 [data-page='weekend'] p:last-child::before {
   background: #eb8434;
 }
-.duet {
-  margin: auto 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4.5cqh;
-}
-.duet > div {
-  width: 81%;
-  position: relative;
-  background: #4e43cb;
-  color: white;
-  padding: 2.5cqh 7%;
-  border-radius: calc(9 * var(--u));
-}
-.duet > div::after {
-  content: '';
-  position: absolute;
-  width: 18%;
-  height: 24%;
-  bottom: -6%;
-  left: 3%;
-  background: inherit;
-  clip-path: polygon(32% 0, 0 100%, 100% 56%);
-}
-.duet .mine {
-  order: 1;
-  margin-left: auto;
-  text-align: right;
-  background: #ff643b;
-  color: #2d1523;
-}
-.duet .mine::after {
-  left: auto;
-  right: 3%;
-  scale: -1 1;
-}
-.duet span,
-.duet small {
-  display: block;
-  position: relative;
-  color: inherit;
-}
-.duet span {
-  font-weight: 650;
-  font-size: 1.14em;
-}
-.duet b {
-  font: 800 calc(14 * var(--u))/1.14 system-ui;
-  letter-spacing: -0.05em;
-}
-.duet small {
-  margin-top: 0.2em;
-}
-.share-line {
-  position: absolute;
-  top: 29%;
-  right: 8%;
-  height: 44%;
-  width: 5px;
-  background: #ffffff4a;
-  border-radius: 20px;
-  display: flex;
-  align-items: flex-end;
-}
-.share-line i {
-  display: block;
-  background: #ffda83;
-  width: 100%;
-  border-radius: 20px;
-}
-.mine .share-line {
-  left: 8%;
-  right: auto;
-}
-.mine .share-line i {
-  background: #442453;
-}
-.duet + p,
 .ladder + p {
   font-size: var(--note);
   color: var(--muted);
@@ -1099,9 +998,6 @@ button {
   .clock {
     margin-top: 3cqh;
   }
-  .duet {
-    gap: 3.5cqh;
-  }
   .share {
     height: 11cqh;
   }
@@ -1138,7 +1034,7 @@ button {
     grid-column: 1;
     min-width: 0;
   }
-  .chapter :is(.atlas, .dial, .ladder, .print, .duet, .week-ring, .tracks.list) {
+  .chapter :is(.atlas, .dial, .ladder, .print, .week-ring, .tracks.list) {
     grid-area: 1/2/-1/3;
     align-self: center;
     min-height: 0;
@@ -1210,15 +1106,6 @@ button {
     min-height: 34px;
     padding: 0.25em 0.6em;
   }
-  .chapter .duet {
-    padding: 1.4cqh 0 2.35cqh;
-  }
-  .duet > div {
-    padding: 1.7cqh 8%;
-  }
-  .duet b {
-    font-size: 8cqh;
-  }
   .chapter .ladder {
     padding-bottom: 4cqh;
   }
@@ -1252,12 +1139,6 @@ button {
   .dial i {
     transform-origin: center;
     animation: grow 0.58s calc(0.52s + var(--hour) * 0.026s) ease-out backwards;
-  }
-  .duet > div {
-    animation: reply 0.62s 0.64s cubic-bezier(0.2, 0.75, 0.2, 1) backwards;
-  }
-  .duet .mine {
-    animation-delay: 0.96s;
   }
   .ladder div,
   .day-words li,

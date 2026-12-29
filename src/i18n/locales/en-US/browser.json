@@ -998,7 +998,12 @@
       "firstMorning": "You first exchanged good mornings that month on {date}.",
       "morningRule": "Each dot marks a day you both said good morning.",
       "eveningRule": "Each star marks a night, counted from noon to noon.",
-      "both": "On {date}, you both said good morning and good night."
+      "both": "On {date}, you both said good morning and good night.",
+      "bothStart": "Sometimes you,\nsometimes me.",
+      "inYear": "{count} conversations this year",
+      "noTextFirst": "Tied or no texts on {count} days",
+      "dailyFirst": "First texts · days",
+      "messageTotal": "Messages"
     },
     "expression": {
       "letters": "Long messages",

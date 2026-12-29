@@ -998,7 +998,12 @@
       "firstMorning": "その月に初めておはようを交わしたのは{date}。",
       "morningRule": "点はふたりともおはようと言った日です。",
       "eveningRule": "星は正午から翌日の正午までを一晩として数えます。",
-      "both": "{date}は、おはようもおやすみも交わしました。"
+      "both": "{date}は、おはようもおやすみも交わしました。",
+      "bothStart": "あなたからも、\n私からも。",
+      "inYear": "この一年で {count} 回の会話",
+      "noTextFirst": "同時または文章なし {count} 日",
+      "dailyFirst": "最初の文章・日数",
+      "messageTotal": "メッセージ数"
     },
     "expression": {
       "letters": "長いメッセージ",

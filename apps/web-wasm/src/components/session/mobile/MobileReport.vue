@@ -13,6 +13,7 @@ import logo from '@/assets/images/logo.svg'
 import ReportOpening from './ReportOpening.vue'
 import ReportChapters from './annual/ReportChapters.vue'
 import ExpressionPages from './annual/ExpressionPages.vue'
+import ConversationEdges from './annual/ConversationEdges.vue'
 import ExchangePages from './annual/ExchangePages.vue'
 import SpeakingHabits from './annual/SpeakingHabits.vue'
 import HistoryPages from './annual/HistoryPages.vue'
@@ -442,8 +443,11 @@ async function savePoster() {
               @reveal="habitRevealed = true"
             />
           </template>
-          <template v-else-if="(scene === 'voices' && report.segments) || scene === 'replies'">
-            <ExchangePages v-if="inView(index)" :report="report" :scene="scene" />
+          <template v-else-if="scene === 'voices' && isPrivate && report.pair.length === 2">
+            <ConversationEdges v-if="inView(index)" :report="report" />
+          </template>
+          <template v-else-if="scene === 'replies'">
+            <ExchangePages v-if="inView(index)" :report="report" />
           </template>
           <template v-else-if="['letters', 'media', 'emoji'].includes(scene)">
             <ExpressionPages v-if="inView(index)" :report="report" :scene="scene" />
@@ -456,7 +460,6 @@ async function savePoster() {
             :name="session.name"
             :right-speaker-id="rightSpeakerId"
             :is-private="isPrivate"
-            :compare-openings="compareOpenings"
             :calendar-award="calendarAward"
             :scene="scene"
           />
@@ -1064,6 +1067,11 @@ section:not(.cover) {
   --muted: #d6d5e8;
   --accent: #ffdc9e;
   font-size: clamp(13px, 4 * var(--u), 19px);
+}
+section.voices.private {
+  color: #150e0a;
+  --muted: #503b2f;
+  --accent: #b43400;
 }
 section.habits {
   color: #0e2176;

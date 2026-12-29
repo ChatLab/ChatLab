@@ -231,6 +231,11 @@ canvas {
   background:
     radial-gradient(ellipse at 0 39%, #fffaf0, transparent 62%), linear-gradient(156deg, #ece6ff, #fff6e9 58%, #ffd0a6);
 }
+.private .voices {
+  background:
+    radial-gradient(ellipse at 70% 38%, #fff4e1, transparent 57%),
+    linear-gradient(125deg, #ffeed0, #fff2d7 57%, #ffebd5);
+}
 .replies {
   background:
     radial-gradient(ellipse 84% 57% at 4% 65%, #dcd7ff, transparent),
