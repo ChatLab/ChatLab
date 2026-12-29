@@ -388,6 +388,9 @@ footer:empty {
   .dial.rising svg {
     animation: crest 0.73s calc(0.52s + var(--i) * 0.022s) both cubic-bezier(0.24, 0.78, 0.21, 1);
   }
+  .dial.rising small {
+    animation: appear 0.28s 0.73s backwards;
+  }
   .dial.rising i {
     animation: appear 0.4s calc(0.96s + var(--i) * 0.022s) both;
   }
