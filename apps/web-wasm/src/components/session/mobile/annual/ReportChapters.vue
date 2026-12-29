@@ -279,16 +279,12 @@ const leadingShare = computed(() => Math.round((report.speakers[0].messageCount 
     <template v-else-if="scene === 'peak'">
       <div class="chapter-label">
         {{ report.year }} ·
-        {{
-          isPrivate && report.peakDays.length > 1
-            ? t('browser.report.tiedDays', { days: report.peakDays.length })
-            : t('browser.report.peakTitle')
-        }}
+        {{ t('browser.report.peakTitle') }}
       </div>
       <h2 class="chapter-title">{{ peakDate }}</h2>
       <p>
         {{
-          isPrivate || report.participantCount === 1
+          report.participantCount === 1
             ? t('browser.report.peak', { count: format(report.peakDay.messageCount) }, report.peakDay.messageCount)
             : t('browser.report.groupPeak', {
                 members: format(report.participantCount),
@@ -296,21 +292,11 @@ const leadingShare = computed(() => Math.round((report.speakers[0].messageCount 
               })
         }}
         <small v-if="peakStats">{{ peakStats }}</small>
-        <small v-if="!isPrivate && report.peakDays.length > 1">
+        <small v-if="report.peakDays.length > 1">
           {{ t('browser.report.tiedDays', { days: report.peakDays.length }) }}
         </small>
       </p>
-      <div v-if="report.peakTopics.length" class="day-words">
-        <small>{{ t('browser.report.highlights.periods') }}</small>
-        <ol>
-          <li v-for="(entry, i) in report.peakTopics" :key="entry.word" :style="{ '--rank': i }">
-            <time>{{ dayjs.unix(entry.ts).format('HH:mm') }}</time>
-            <b class="truncate" :title="entry.word">{{ entry.word }}</b>
-            <small>{{ t('browser.report.highlights.mentions', { count: format(entry.count) }, entry.count) }}</small>
-          </li>
-        </ol>
-      </div>
-      <div v-else-if="report.speakers.length <= 2" class="share" aria-hidden="true">
+      <div v-if="report.speakers.length <= 2" class="share" aria-hidden="true">
         <i
           v-for="(speaker, i) in report.speakers"
           :key="speaker.platformId"
@@ -742,41 +728,6 @@ button {
   margin: auto 0 2.4cqh;
   padding-top: 1.2cqh;
 }
-.day-words {
-  margin: auto 0 2.4cqh;
-  padding-block: 1cqh;
-}
-.day-words li {
-  display: grid;
-  align-items: center;
-  grid-template-columns: auto 1fr auto;
-  gap: 0.85em;
-  padding-block: 1.5cqh;
-}
-.day-words time {
-  font-size: var(--note);
-  font-variant-numeric: tabular-nums;
-  color: var(--muted);
-}
-.day-words b {
-  position: relative;
-  font-size: var(--headline);
-  padding-left: 0.8em;
-}
-.day-words b::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 50%;
-  translate: 0 -50%;
-  width: 0.38em;
-  aspect-ratio: 1;
-  border-radius: 50%;
-  background: var(--accent);
-}
-.day-words + .print .roll {
-  margin-bottom: 0;
-}
 .share i,
 .roll > div {
   --color: #f94b24;
@@ -899,13 +850,6 @@ button {
   .tracks.list {
     gap: 0.75cqh;
   }
-  .day-words li,
-  .day-words + .print .roll > div {
-    padding-block: 0.7cqh;
-  }
-  .day-words {
-    margin-bottom: 0.4cqh;
-  }
   .chapter {
     padding-block: 1.6cqh 1cqh;
   }
@@ -1009,13 +953,6 @@ button {
   .chapter .print {
     width: 100%;
   }
-  .chapter .day-words {
-    grid-column: 2;
-    grid-row: 1/4;
-  }
-  .chapter .day-words + .print {
-    grid-row: 4/-1;
-  }
   .chapter[data-page='rhythm'] .dial {
     height: 40cqh;
     overflow: visible;
@@ -1047,10 +984,6 @@ button {
   }
 }
 @media (prefers-reduced-motion: no-preference) {
-  [data-page='peak']:has(.day-words) > p,
-  .day-words > small {
-    animation: appear 0.55s 0.58s ease-out backwards;
-  }
   .atlas button {
     animation: appear 0.48s calc(0.65s + var(--month) * 0.042s) ease-out backwards;
   }
@@ -1062,7 +995,6 @@ button {
     animation: grow 0.58s calc(0.52s + var(--hour) * 0.026s) ease-out backwards;
   }
   .ladder div,
-  .day-words li,
   .roll > div,
   .share i {
     animation: reply 0.5s calc(0.67s + var(--rank) * 0.075s) ease-out backwards;

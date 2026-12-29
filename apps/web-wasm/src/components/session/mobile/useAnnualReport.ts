@@ -192,7 +192,7 @@ async function readYear(
     openings: facts?.openings[memberId] ?? 0,
     greetings: facts?.greetings[memberId] ?? 0,
   }))
-  const people = pair.map(({ memberId, name }) => {
+  const people = pair.map(({ memberId, platformId, name }) => {
     const turns = relationship?.members.find((m) => m.memberId === memberId)
     const interval = relationship?.responseLatency.find((m) => m.memberId === memberId)
     const samples =
@@ -202,6 +202,7 @@ async function readYear(
       ) ?? 0
     return {
       memberId,
+      platformId,
       name,
       emoji: facts?.emoji?.favorites[memberId],
       starts: turns?.totalInitiateCount ?? 0,

@@ -276,11 +276,18 @@ small {
     0 0 5px #100732;
 }
 .peak-flare {
+  opacity: 0;
+  translate: -50% 50%;
+  border-radius: 50%;
+  background: #ff9257;
+  box-shadow:
+    0 0 8px #fff3c5,
+    0 0 24px #ff8021;
   position: absolute;
   left: 50%;
   bottom: var(--level);
-  width: 1px;
-  height: 1px;
+  width: 11px;
+  height: 11px;
 }
 p {
   position: absolute;

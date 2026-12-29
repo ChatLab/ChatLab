@@ -864,7 +864,10 @@
       "unit": "message | messages",
       "topMonth": "{month}, the busiest month",
       "firstPlace": "{month}, tied for first",
-      "weekHint": "Tap a day to replay its firework"
+      "weekHint": "Tap a day to replay its firework",
+      "firstInPeriod": "First mention and count in this period",
+      "dayShares": "Share of messages that day",
+      "clockRange": "{span} h"
     },
     "receipt": {
       "legend": "Bigger bubbles mean busier months.",

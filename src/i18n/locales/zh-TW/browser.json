@@ -319,7 +319,10 @@
       "unit": "則",
       "topMonth": "{month}，訊息最多的月份",
       "firstPlace": "{month}，並列第一",
-      "weekHint": "點一下，再放一次煙花"
+      "weekHint": "點一下，再放一次煙花",
+      "firstInPeriod": "這一時段的首次提及和次數",
+      "dayShares": "這一天的發言佔比",
+      "clockRange": "{span} 時"
     },
     "receipt": {
       "legend": "有訊息的月份各有一個氣泡，越大聊得越多。",

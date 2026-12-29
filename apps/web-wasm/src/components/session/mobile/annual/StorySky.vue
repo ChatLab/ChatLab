@@ -418,6 +418,9 @@ canvas {
     radial-gradient(ellipse 85% 50% at 97% 14%, #f6b495, transparent),
     linear-gradient(150deg, #fff4e0, #fff6df 55%, #ffd5aa);
 }
+.private .peak {
+  background: #ffcfbc url('./daybreak-paper.webp') center center/100% 100% no-repeat;
+}
 .peak {
   background:
     radial-gradient(ellipse at 100% 42%, #ffce91, transparent 50%),

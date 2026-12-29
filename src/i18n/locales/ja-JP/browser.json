@@ -864,7 +864,10 @@
       "unit": "件",
       "topMonth": "{month}、一番にぎやかな月",
       "firstPlace": "{month}、同率1位",
-      "weekHint": "タップでもう一度打ち上げる"
+      "weekHint": "タップでもう一度打ち上げる",
+      "firstInPeriod": "この時間帯の初出と回数",
+      "dayShares": "この日の発言の割合",
+      "clockRange": "{span}時"
     },
     "receipt": {
       "legend": "記録のある月ごとに、件数が多いほど大きな吹き出し。",

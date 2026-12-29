@@ -13,6 +13,7 @@ import logo from '@/assets/images/logo.svg'
 import ReportOpening from './ReportOpening.vue'
 import ReportChapters from './annual/ReportChapters.vue'
 import WrittenLines from './annual/WrittenLines.vue'
+import PeakDay from './annual/PeakDay.vue'
 import BusiestDays from './annual/BusiestDays.vue'
 import NightLights from './annual/NightLights.vue'
 import HourWaves from './annual/HourWaves.vue'
@@ -456,6 +457,14 @@ async function savePoster() {
           <template v-else-if="scene === 'letters'"><WrittenLines v-if="inView(index)" :report="report" /></template>
           <template v-else-if="scene === 'media' && report.media">
             <MessageForms v-if="inView(index)" :report="report" :media="report.media" />
+          </template>
+          <template v-else-if="isPrivate && scene === 'peak'">
+            <PeakDay
+              v-if="inView(index)"
+              :report="report"
+              :session-id="session.id"
+              :right-speaker-id="rightSpeakerId"
+            />
           </template>
           <template v-else-if="isPrivate && scene === 'rhythm'">
             <HourWaves v-if="inView(index)" :report="report" />
@@ -1078,6 +1087,11 @@ section:not(.cover) {
   --muted: #d6d5e8;
   --accent: #ffdc9e;
   font-size: clamp(13px, 4 * var(--u), 19px);
+}
+section.peak.private {
+  color: #390e0a;
+  --accent: #711b0a;
+  --muted: #682410;
 }
 section.rhythm.private {
   color: #111014;

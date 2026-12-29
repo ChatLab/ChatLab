@@ -50,6 +50,30 @@ export function useStoryMotion(
     if (!duration.value) return finish()
     const direction = forward ? 1 : -1
     const options: KeyframeAnimationOptions = { duration: duration.value, fill: 'both', easing: 'ease-in-out' }
+    // Carry the real day's light across the dissolve only if that date was in view.
+    const spark = forward && before.querySelector<HTMLElement>('.peak-flare')
+    const sun = spark && after.querySelector<HTMLElement>('.date-stop')
+    if (spark && sun) {
+      const a = spark.getBoundingClientRect(),
+        b = sun.getBoundingClientRect()
+      const dx = a.left + a.width / 2 - b.left - b.width / 2,
+        dy = a.top + a.height / 2 - b.top - b.height / 2
+      const scale = b.width / a.width
+      animations.push(
+        spark.animate(
+          [
+            { transform: 'scale(.3)', opacity: 0 },
+            { transform: 'scale(1)', opacity: 1, offset: 0.12 },
+            { transform: `translate(${-dx}px,${-dy}px) scale(${scale})`, opacity: 1 },
+          ],
+          options
+        ),
+        sun.animate(
+          [{ transform: `translate(${dx}px,${dy}px) scale(${1 / scale})`, offset: 0.12 }, { transform: 'none' }],
+          options
+        )
+      )
+    }
     // Keep the first day's mark visible until the matching calendar dot takes over.
     const dot = before.querySelector<SVGCircleElement>('.day-dot')
     const day = dot && after.querySelector<HTMLElement>('.atlas [data-lit]')

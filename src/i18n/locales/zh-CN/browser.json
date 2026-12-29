@@ -319,7 +319,10 @@
       "unit": "条",
       "topMonth": "{month}，消息最多的月份",
       "firstPlace": "{month}，并列第一",
-      "weekHint": "点一下，再放一次烟花"
+      "weekHint": "点一下，再放一次烟花",
+      "firstInPeriod": "这一时段的首次提及和次数",
+      "dayShares": "这一天的发言占比",
+      "clockRange": "{span} 时"
     },
     "receipt": {
       "legend": "有消息的月份各有一个气泡，越大聊得越多。",
