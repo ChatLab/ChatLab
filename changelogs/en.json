@@ -1,5 +1,84 @@
 [
   {
+    "version": "0.38.1",
+    "date": "2026-12-30",
+    "summary": "Fix message deduplication across accounts and merged chats, and improve the activity heatmap, chat history viewer, and AI conversations.",
+    "changes": [
+      {
+        "type": "fix",
+        "items": [
+          {
+            "text": "Deduplicate exports of the same chat from different accounts without losing repeated messages or breaking reply links.",
+            "contributors": ["525300887039"]
+          },
+          {
+            "text": "Prevent a second round of deduplication from dropping messages when importing a merged chat."
+          },
+          {
+            "text": "Match older chats during incremental imports and apply the same deduplication rules to previews and imports."
+          },
+          {
+            "text": "Keep completed results and skip queued chats when a batch import is canceled."
+          },
+          {
+            "text": "Refresh member counts, the analysis date range, and chat history after an incremental import."
+          },
+          {
+            "text": "Show actual message counts by weekday and hour in the activity heatmap and recalculate local date totals after a time zone change."
+          },
+          {
+            "text": "Fix stale messages, unexpected scroll jumps, and misaligned outgoing messages when switching chats or filters."
+          },
+          {
+            "text": "Stop active fetches on unsubscribe and restore the subscription if the chat database cannot be deleted."
+          },
+          {
+            "text": "Ask for a different data directory if a database with the same name has different contents, so ChatLab does not switch to an outdated copy."
+          },
+          {
+            "text": "Prevent slow or failed startup reads from overwriting saved preferences with defaults."
+          },
+          {
+            "text": "Keep drafts, streaming replies, and edits in their original AI conversation when switching chats."
+          },
+          {
+            "text": "Stop preparing chat data and generating analysis plans when an AI response is canceled."
+          },
+          {
+            "text": "Keep thinking tags out of the answer even when a model varies their capitalization.",
+            "contributors": ["790395245"]
+          },
+          {
+            "text": "Save prompt snapshots only when AI debugging is enabled."
+          },
+          {
+            "text": "[Desktop] Exclude the original exchange when regenerating a reply after editing the first question."
+          },
+          {
+            "text": "[CLI Web] Report truncated uploads instead of importing incomplete chat history."
+          },
+          {
+            "text": "[Web WASM] Prevent duplicate messages from affecting the member list and last activity time."
+          },
+          {
+            "text": "[Codex] Query chat history only when the user explicitly invokes chatlab-analyze."
+          }
+        ]
+      },
+      {
+        "type": "refactor",
+        "items": [
+          {
+            "text": "[Desktop] Wait for pending writes, exports, and settings saves before quitting or restarting."
+          },
+          {
+            "text": "[CLI Web] Reuse uploaded files for chat selection, format confirmation, and incremental imports."
+          }
+        ]
+      }
+    ]
+  },
+  {
     "version": "0.38.0",
     "date": "2026-12-19",
     "summary": "Add local connectors and per-account sync management, with improved character counts, daily trends, and rankings.",

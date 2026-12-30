@@ -1,5 +1,35 @@
 # Changelog
 
+## v0.38.1 (2026-12-30)
+
+> Fix message deduplication across accounts and merged chats, and improve the activity heatmap, chat history viewer, and AI conversations.
+
+### 🐛 Bug Fixes
+
+- Deduplicate exports of the same chat from different accounts without losing repeated messages or breaking reply links. (by [@525300887039](https://github.com/525300887039))
+- Prevent a second round of deduplication from dropping messages when importing a merged chat.
+- Match older chats during incremental imports and apply the same deduplication rules to previews and imports.
+- Keep completed results and skip queued chats when a batch import is canceled.
+- Refresh member counts, the analysis date range, and chat history after an incremental import.
+- Show actual message counts by weekday and hour in the activity heatmap and recalculate local date totals after a time zone change.
+- Fix stale messages, unexpected scroll jumps, and misaligned outgoing messages when switching chats or filters.
+- Stop active fetches on unsubscribe and restore the subscription if the chat database cannot be deleted.
+- Ask for a different data directory if a database with the same name has different contents, so ChatLab does not switch to an outdated copy.
+- Prevent slow or failed startup reads from overwriting saved preferences with defaults.
+- Keep drafts, streaming replies, and edits in their original AI conversation when switching chats.
+- Stop preparing chat data and generating analysis plans when an AI response is canceled.
+- Keep thinking tags out of the answer even when a model varies their capitalization. (by [@790395245](https://github.com/790395245))
+- Save prompt snapshots only when AI debugging is enabled.
+- [Desktop] Exclude the original exchange when regenerating a reply after editing the first question.
+- [CLI Web] Report truncated uploads instead of importing incomplete chat history.
+- [Web WASM] Prevent duplicate messages from affecting the member list and last activity time.
+- [Codex] Query chat history only when the user explicitly invokes chatlab-analyze.
+
+### ♻️ Refactoring
+
+- [Desktop] Wait for pending writes, exports, and settings saves before quitting or restarting.
+- [CLI Web] Reuse uploaded files for chat selection, format confirmation, and incremental imports.
+
 ## v0.38.0 (2026-12-19)
 
 > Add local connectors and per-account sync management, with improved character counts, daily trends, and rankings.
