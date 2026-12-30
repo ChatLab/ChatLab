@@ -17,13 +17,14 @@ npx skills add ChatLab/ChatLab --skill chatlab-analyze -g
 
 各语言共用同一个技能，可以直接用中文提出需求。曾安装 `chatlab-analyze-cn` 时，请先保留自定义改动，再安装上面的统一版本，并通过原安装工具移除旧入口，避免重复显示。
 
-安装后，可以在 Codex、Claude Code、Cursor 等外部 Agent 中直接说：
+需要查阅聊天记录时，请主动调用 `chatlab-analyze`。在 Codex 中，输入 `$chatlab-analyze` 并写明需求，例如：
 
 ```text
-chatlab-analyze 帮我分析我和小红的聊天记录
+$chatlab-analyze 我和小红最后约好哪天见面？
+$chatlab-analyze 按之前和设计师聊好的方案，帮我核对这份报价单。
 ```
 
-这个技能会引导 Agent 先执行 `clb manifest` 获取机读命令清单，再用安全的 `--format agent/json` 查询聊天记录。
+此技能在 Codex 中关闭了自动调用。其他 Agent 请使用各自的技能调用方式。
 
 `chatlab-analyze` 始终只读。如果你希望 Agent 导入新的聊天导出文件，请改用独立的 `chatlab-import` Skill；它会先预览导入计划，再自动新建或增量导入，详见[导入聊天记录指南](/cn/usage/how-to-import)。
 
@@ -37,7 +38,7 @@ clb members history              # 成员改名历史
 clb messages list                # 按时间窗口列消息
 clb messages search <关键词...>   # 关键词搜索（支持多词、上下文、翻页）
 clb messages context --id <id>   # 查看某条消息前后现场
-clb messages between             # 两个成员之间的对话
+clb messages between             # 筛选两名成员的发言，群聊中不一定是相互回复
 clb stats overview               # 会话概览统计
 clb stats activity               # 成员活跃度排行
 clb stats time --by day          # 时间分布（hour/weekday/day/month）
