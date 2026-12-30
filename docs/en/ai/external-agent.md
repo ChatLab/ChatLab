@@ -17,13 +17,14 @@ npx skills add ChatLab/ChatLab --skill chatlab-analyze -g
 
 The same skill works across languages; ask in your preferred language.
 
-After installation, ask Codex, Claude Code, Cursor, or another external agent:
+Invoke `chatlab-analyze` explicitly when you want to consult chat history. In Codex, type `$chatlab-analyze` followed by your request:
 
 ```text
-chatlab-analyze help me analyze my chat history with Alice
+$chatlab-analyze What day did Alice and I finally agree to meet?
+$chatlab-analyze Check this quote against the plan I discussed with the designer.
 ```
 
-The skill tells the agent to run `clb manifest` first, then query chat records safely with explicit `--format agent/json` commands.
+Automatic invocation is disabled for this skill in Codex. In other agents, use their own skill invocation syntax.
 
 `chatlab-analyze` always remains read-only. To let an agent import a new chat export, use the separate `chatlab-import` skill; it previews the import, then automatically creates or incrementally updates a session. See the [Import Chat Records Guide](/usage/how-to-import).
 
@@ -37,7 +38,7 @@ clb members history              # Member name history
 clb messages list                # List messages in a time window
 clb messages search <keywords...> # Keyword search (multi-word, context, paging)
 clb messages context --id <id>   # Messages around a specific id
-clb messages between             # Conversation between two members
+clb messages between             # Messages from two members, not necessarily replies to each other
 clb stats overview               # Session overview
 clb stats activity               # Member activity ranking
 clb stats time --by day          # Time distribution (hour/weekday/day/month)
